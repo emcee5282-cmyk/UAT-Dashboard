@@ -344,6 +344,13 @@
       "when": 1793200000000,
       "tag": "0048_add_estimated_txn_wallet_sums",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1793300000000,
+      "tag": "0049_leader_requests",
+      "breakpoints": true
     }
   ]
 }
