@@ -337,6 +337,19 @@ async function visibleTexts(scope, selector) {
  * is any visible popup/error text, collected best-effort for the reply's
  * "reason" field only, never used to decide pass/fail.
  */
+// checkMakeUpDeposit replies {"status":"200","message":"<JSON string>"},
+// the inner JSON holding detailList[].errorMsg per failing row. Returns
+// those messages, or [] when there are none / the reply isn't parseable.
+function checkErrorMessages(replyText) {
+  try {
+    const outer = JSON.parse(replyText);
+    const inner = typeof outer.message === "string" ? JSON.parse(outer.message) : outer.message;
+    return (inner?.detailList || []).map((d) => d?.errorMsg).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 async function makeupDeposit(page, req) {
   const messages = [];
 
@@ -374,9 +387,20 @@ async function makeupDeposit(page, req) {
     await modal.getByPlaceholder(selectors.makeupDpIdPlaceholder).fill(req.tid);
     await modal.getByPlaceholder(selectors.makeupReferencePlaceholder).fill(req.reference);
     await modal.getByPlaceholder(selectors.makeupAmountPlaceholder).fill(String(req.amount));
-    if (selectors.makeupRemark) {
-      await modal.locator("textarea").first().fill(selectors.makeupRemark).catch(() => {});
+    // TG "Remarks:" goes into the Remark box when given; otherwise the default.
+    const remark = req.remarks || selectors.makeupRemark;
+    if (remark) {
+      await modal.locator("textarea").first().fill(remark).catch(() => {});
     }
+
+    // SBO's own Check reply (checkMakeUpDeposit) carries the real rejection
+    // reason in detailList[].errorMsg, e.g. "The amount needs to meet the
+    // minimum deposit amount 300" — shown in a separate Detail popup the
+    // errorTextSelectors don't catch. null = SBO never replied.
+    const checkReply = page
+      .waitForResponse((r) => r.url().includes("checkMakeUpDeposit"), { timeout: CHECK_WAIT_MS + 15000 })
+      .then((r) => r.text())
+      .catch(() => null);
 
     await modal.getByRole("button", { name: selectors.makeupCheckButtonText, exact: true }).click();
     await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
@@ -405,6 +429,14 @@ async function makeupDeposit(page, req) {
 
     if (!submitEnabled) {
       console.log(`[STEP 3] Check did not pass — Submit button ${submitVisible ? "is disabled" : "did not appear"}.`);
+      const replyText = await checkReply;
+      const sboErrors = checkErrorMessages(replyText);
+      if (sboErrors.length) {
+        console.log(`[STEP 3] SBO Check reason: ${sboErrors.join(" | ")}`);
+        messages.unshift(...sboErrors);
+      } else if (replyText === null && messages.length === 0) {
+        messages.push("Check did not pass — no reply from SBO, try again later.");
+      }
       if (await modal.isVisible().catch(() => false)) {
         await page.keyboard.press("Escape").catch(() => {});
       }
@@ -460,7 +492,15 @@ async function processApproval(req) {
     console.log("[STEP 1] RefCode not already approved — continuing to STEP 2.");
 
     // STEP 2 — DP ID (TG Transaction ID).
-    const byDp = await search(2, "dpId", req.tid);
+    // Retried on 0 rows — under load SBO's results table can read empty for
+    // a deposit that exists (seen 2026-10-30: D1453155582 found by RefCode
+    // in STEP 1, then 0 rows by DP ID seconds later). Search is read-only.
+    let byDp = await search(2, "dpId", req.tid);
+    for (let attempt = 2; attempt <= VERIFY_ATTEMPTS && byDp.matches.length === 0; attempt++) {
+      console.log(`[STEP 2] DP ID not found yet — retrying (${attempt}/${VERIFY_ATTEMPTS}).`);
+      await byDp.page.waitForTimeout(VERIFY_RETRY_DELAY_MS);
+      byDp = await search(2, "dpId", req.tid);
+    }
     if (byDp.matches.length === 0) {
       console.log("[STEP 2] DP ID not found — stopping, no action taken.");
       return {

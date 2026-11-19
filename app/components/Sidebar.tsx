@@ -82,6 +82,20 @@ const IconSettings = ({ size = 15, strokeWidth = 1.3, className }: IconProps) =>
     <path d="M19 12a7 7 0 00-.14-1.4l2-1.55-2-3.46-2.36.95a7 7 0 00-2.42-1.4L13.6 3h-4l-.48 2.14a7 7 0 00-2.42 1.4l-2.36-.95-2 3.46 2 1.55a7 7 0 000 2.8l-2 1.55 2 3.46 2.36-.95a7 7 0 002.42 1.4L9.6 21h4l.48-2.14a7 7 0 002.42-1.4l2.36.95 2-3.46-2-1.55c.09-.46.14-.93.14-1.4z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
   </svg>
 );
+const IconReport = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
+  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
+    <rect x="4" y="3" width="16" height="18" rx="2" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <path d="M8 17v-3M12 17v-6M16 17V8" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+  </svg>
+);
+// Percent sign in the same line-art style — REPORT → Commission Rates.
+const IconRate = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
+  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
+    <path d="M18 6 6 18" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="7.5" cy="7.5" r="2.5" stroke="currentColor" strokeWidth={strokeWidth} />
+    <circle cx="16.5" cy="16.5" r="2.5" stroke="currentColor" strokeWidth={strokeWidth} />
+  </svg>
+);
 // Staff/admin-only nav entry (see role fetch below) — a speech-bubble
 // shape, matching this dock's existing simple line-art icon convention.
 const IconTickets = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
@@ -243,6 +257,12 @@ const MONITORING_ITEMS = [
 // so it matches the existing outline style without a bespoke SVG.
 const PENDING_BALANCE_ITEM = { href: '/monitoring/pending-balance', label: 'Pending Balance', icon: Hourglass };
 
+// Per-product like Balance (Cashout /reports/agent-report ↔ Send Money
+// /sendmoney/reports/agent-report via ROUTE_MAP), so it goes through
+// resolveHref() like the Operations/Monitoring items.
+const REPORT_ITEM = { href: '/reports/agent-report', label: 'Agent Report', icon: IconReport };
+const COMMISSION_RATES_ITEM = { href: '/reports/commission-rates', label: 'Commission Rates', icon: IconRate };
+
 // Staff/admin only — the leader-facing ticket flow (/tickets, /tickets/create)
 // stays a completely separate standalone destination, not in this nav.
 const SUPPORT_ITEMS = [{ href: '/staff/tickets', label: 'Tickets', icon: IconTickets }];
@@ -334,6 +354,11 @@ export default function Sidebar() {
   const canSeeDashboard = canSee(overviewHref);
   const visibleOperations = OPERATIONS_ITEMS.filter((item) => canSee(resolveHref(item.href)));
   const visibleMonitoring = MONITORING_ITEMS.filter((item) => canSee(resolveHref(item.href)));
+  const reportHref = resolveHref(REPORT_ITEM.href);
+  const commissionHref = resolveHref(COMMISSION_RATES_ITEM.href);
+  const canSeeAgentReport = canSee(reportHref);
+  const canSeeCommission = canSee(commissionHref);
+  const canSeeReport = canSeeAgentReport || canSeeCommission;
 
   return (
     <>
@@ -442,6 +467,34 @@ export default function Sidebar() {
                   tooltip={false}
                   onClick={() => setMobileOpen(false)}
                 />
+              )}
+
+              {canSeeReport && (
+                <>
+                  <NavSection label="Report" expanded />
+                  {canSeeAgentReport && (
+                    <DockRow
+                      href={reportHref}
+                      icon={REPORT_ITEM.icon}
+                      label={REPORT_ITEM.label}
+                      active={pathname === reportHref || pathname.startsWith(`${reportHref}/`)}
+                      expanded
+                      tooltip={false}
+                      onClick={() => setMobileOpen(false)}
+                    />
+                  )}
+                  {canSeeCommission && (
+                    <DockRow
+                      href={commissionHref}
+                      icon={COMMISSION_RATES_ITEM.icon}
+                      label={COMMISSION_RATES_ITEM.label}
+                      active={pathname === commissionHref}
+                      expanded
+                      tooltip={false}
+                      onClick={() => setMobileOpen(false)}
+                    />
+                  )}
+                </>
               )}
 
               {canSeeTickets && (
@@ -589,6 +642,30 @@ export default function Sidebar() {
                   active={pathname === PENDING_BALANCE_ITEM.href}
                   expanded={panelOpen}
                 />
+              )}
+
+              {canSeeReport && (
+                <>
+                  <NavSection label="Report" expanded={panelOpen} />
+                  {canSeeAgentReport && (
+                    <DockRow
+                      href={reportHref}
+                      icon={REPORT_ITEM.icon}
+                      label={REPORT_ITEM.label}
+                      active={pathname === reportHref || pathname.startsWith(`${reportHref}/`)}
+                      expanded={panelOpen}
+                    />
+                  )}
+                  {canSeeCommission && (
+                    <DockRow
+                      href={commissionHref}
+                      icon={COMMISSION_RATES_ITEM.icon}
+                      label={COMMISSION_RATES_ITEM.label}
+                      active={pathname === commissionHref}
+                      expanded={panelOpen}
+                    />
+                  )}
+                </>
               )}
 
               {canSeeTickets && (

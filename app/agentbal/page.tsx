@@ -1154,8 +1154,27 @@ export default function AgentBalance() {
       // (a shop's ONE combined row, where "every wallet" is correct).
       const walletTypeValuesByWallet = new Map<string, string[]>();
       const walletStatusValuesByWallet = new Map<string, string[]>();
+      // Wallet-row counts per shop / per shop-wallet — a key with 2+ rows is
+      // a merged shop (see the exclusion comment below).
+      const walletRowCountByShop = new Map<string, number>();
+      const walletRowCountByWallet = new Map<string, number>();
+      balRows.forEach((bal) => {
+        walletRowCountByShop.set(bal.agentCode, (walletRowCountByShop.get(bal.agentCode) ?? 0) + 1);
+        const suffix = WALLET_TYPE_ABBREVIATIONS[bal.walletType];
+        if (suffix) {
+          const k = `${bal.agentCode}-${suffix}`;
+          walletRowCountByWallet.set(k, (walletRowCountByWallet.get(k) ?? 0) + 1);
+        }
+      });
       balRows.forEach((bal) => {
         const name = bal.agentCode;
+        // CORRECTED 2026-11-16 — merged shops (2+ wallet rows under the same
+        // key, e.g. KJ008's BK + NG) count EVERY wallet's DP/WD toward Total
+        // DP/WD, including a locked/Disable or Login=No wallet (it still
+        // reads as its own wallet type) — per explicit instruction, its DP
+        // is real activity of the combined shop. Applies to FADE050 too.
+        // A single-wallet key (one row) keeps the per-wallet rule below.
+        //
         // A wallet that's Disconnected (Login=No) or Disable no longer
         // contributes its DP/WD to the shop's Total DP/WD — per explicit
         // instruction, its own historical figures are stale/frozen and
@@ -1168,7 +1187,7 @@ export default function AgentBalance() {
         // (opening + totalDP + topUp − totalWD − settlement) benefits
         // automatically since it's derived from these totals.
         const excludedFromDpWd = !bal.isLoggedIn || bal.accountStatus === 'Disable';
-        if (!excludedFromDpWd) {
+        if (!excludedFromDpWd || (walletRowCountByShop.get(name) ?? 0) > 1) {
           const existing = balanceTotals.get(name) ?? { dp: 0, wd: 0 };
           balanceTotals.set(name, {
             dp: existing.dp + bal.totalDP,
@@ -1177,7 +1196,7 @@ export default function AgentBalance() {
         }
 
         const walletSuffix = WALLET_TYPE_ABBREVIATIONS[bal.walletType];
-        if (walletSuffix && !excludedFromDpWd) {
+        if (walletSuffix && (!excludedFromDpWd || (walletRowCountByWallet.get(`${name}-${walletSuffix}`) ?? 0) > 1)) {
           const walletKey = `${name}-${walletSuffix}`;
           const existingWallet = balanceTotalsByWallet.get(walletKey) ?? { dp: 0, wd: 0 };
           balanceTotalsByWallet.set(walletKey, {

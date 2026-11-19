@@ -1180,7 +1180,7 @@ export const dailyTxnPgBalanceEntry = pgTable(
   'daily_txn_pg_balance_entry',
   {
     id: serial('id').primaryKey(),
-    pgKey: text('pg_key').notNull(), // 'autopay' | 'expay' | 'ssp1' | 'ssp2' | 'essPg' | 'hkpay'
+    pgKey: text('pg_key').notNull(), // 'autopay' | 'expay' | 'ssp1' | 'ssp2' | 'essPg' | 'hkpay' | 'phbpay' | 'htpayCo' | 'htpaySm'
     brand: text('brand').notNull(),
     businessDate: date('business_date').notNull(),
     amount: numeric('amount', { precision: 18, scale: 2 }),
@@ -1320,6 +1320,41 @@ export const ticketMessages = pgTable(
   (t) => [
     index('ticket_messages_ticket_id_idx').on(t.ticketId),
   ]
+);
+
+// ---------------------------------------------------------------------------
+// REPORT → Commission Rates. Append-only: every save inserts a row and rows
+// are never updated or deleted, so the table is also the rate history.
+// A target's rate for day D = its latest row with effective_from <= D (ties
+// broken by created_at). dp_rate / wd_rate null = "no own rate, follow the
+// level above". wallet null = the rate for all wallets; a wallet code is an
+// optional per-wallet rate on that same level. Lookup: shop's wallet rate →
+// shop → group's wallet rate → group → leader's wallet rate → leader; no
+// line default (nothing set = no rate). Rates are percent: 0.40 means
+// 0.40%. tl_rate only on a leader's all-wallet rows, never inherited.
+// See app/lib/commissionRates.ts for the resolver.
+// ---------------------------------------------------------------------------
+
+export const commissionRateLevelEnum = pgEnum('commission_rate_level', ['leader', 'group', 'shop']);
+export const commissionRateWalletEnum = pgEnum('commission_rate_wallet', ['BK', 'NG', 'RK', 'UP']);
+
+export const commissionRates = pgTable(
+  'commission_rates',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    line: productEnum('line').notNull(),
+    level: commissionRateLevelEnum('level').notNull(),
+    targetKey: text('target_key').notNull(), // leader name / group code / shop code (uppercase)
+    wallet: commissionRateWalletEnum('wallet'), // null = all wallets
+    dpRate: numeric('dp_rate', { precision: 7, scale: 4 }),
+    wdRate: numeric('wd_rate', { precision: 7, scale: 4 }),
+    tlRate: numeric('tl_rate', { precision: 7, scale: 4 }), // TL Comm. — one rate, leader all-wallet rows only
+    effectiveFrom: date('effective_from', { mode: 'string' }).notNull(),
+    note: text('note'),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('commission_rates_target_idx').on(t.line, t.level, t.targetKey, t.wallet, t.effectiveFrom)]
 );
 
 // ---------------------------------------------------------------------------

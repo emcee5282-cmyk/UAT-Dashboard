@@ -62,6 +62,10 @@ const safety = {
   // skips it (optional feature, no error if not configured).
   webhookUrl: process.env.WEBHOOK_URL || null,
 
+  // Additional condition: a request carrying "PG: ESS" is sent back to this
+  // webhook instead of WEBHOOK_URL. Requests without PG: ESS are unchanged.
+  essWebhookUrl: process.env.ESS_WEBHOOK_URL || "https://api.247cs.live/webhook/6afd1e04ea355d04ed1c6961",
+
   // Telegram blocks a bot from ever seeing a message sent by ANOTHER bot
   // account in a group (confirmed live — Ops Support Team's bot-sent
   // messages never reached this bot, an identical human-sent copy did).

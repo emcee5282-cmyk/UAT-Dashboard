@@ -1045,15 +1045,23 @@ export default function SendMoneyAgentBalance() {
       const balanceInsideTotals = new Map<string, number>();
       const walletStatusValues = new Map<string, string[]>();
       const brandGroups = new Map<string, string[]>();
+      // Rows per shop key — 2+ rows means a merged shop (see below).
+      const walletRowCountByShop = new Map<string, number>();
+      balRows.forEach((bal) => walletRowCountByShop.set(bal.agentCode, (walletRowCountByShop.get(bal.agentCode) ?? 0) + 1));
       balRows.forEach((bal) => {
         const name = bal.agentCode;
+        // CORRECTED 2026-11-16 — a merged shop (2+ wallet rows under the
+        // same key) counts EVERY row's DP/WD, including a locked/Disable or
+        // Login=No one, per explicit instruction (same as app/agentbal).
+        // A single-row key keeps the rule below.
+        //
         // A wallet that's Disconnected (Login=No) or Disable no longer
         // contributes its DP/WD to the shop's Total DP/WD — per explicit
         // instruction, its own historical figures are stale/frozen and
         // must not inflate the live-looking total (same fix as
         // app/agentbal/page.tsx, confirmed live there via FADE050).
         const excludedFromDpWd = !bal.isLoggedIn || bal.accountStatus === 'Disable';
-        if (!excludedFromDpWd) {
+        if (!excludedFromDpWd || (walletRowCountByShop.get(name) ?? 0) > 1) {
           const existing = balanceTotals.get(name) ?? { dp: 0, wd: 0 };
           balanceTotals.set(name, {
             dp: existing.dp + bal.totalDP,

@@ -26,6 +26,8 @@ export const ROUTE_MAP: RoutePair[] = [
   { cashout: '/topup', sendmoney: '/sendmoney/topup' },
   { cashout: '/transfer-queue', sendmoney: '/sendmoney/transfer-queue' },
   { cashout: '/wallet-status', sendmoney: '/sendmoney/wallet-status' },
+  { cashout: '/reports/agent-report', sendmoney: '/sendmoney/reports/agent-report' },
+  { cashout: '/reports/commission-rates', sendmoney: '/sendmoney/reports/commission-rates' },
   // The redesigned Dashboard combines both products on one page — self-mapped
   // so it never redirects away when the Cashout/Send Money switcher is
   // toggled. Absorbed the old '/balance-overview' (Cashout) and '/sendmoney'

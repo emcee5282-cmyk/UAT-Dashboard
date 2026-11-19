@@ -65,6 +65,7 @@ const WEBHOOK_STATUS_LABEL = {
 function buildWebhookPayload(req, result) {
   const base = {
     Status: WEBHOOK_STATUS_LABEL[result.status] || result.status,
+    ...(req.pg ? { PG: req.pg } : {}),
     Brand: req.brand || "-",
     RefCode: req.reference,
     Amount: req.amount,
@@ -87,11 +88,18 @@ function buildWebhookPayload(req, result) {
 }
 
 // Never blocks or fails the Telegram reply — logged and swallowed on error.
+// Additional condition: "PG: ESS" requests go to the ESS webhook;
+// everything else keeps the same WEBHOOK_URL as before.
+function webhookUrlFor(req) {
+  return req.pg === "ESS" ? safety.essWebhookUrl : safety.webhookUrl;
+}
+
 async function sendWebhook(req, result) {
-  if (!safety.webhookUrl || !WEBHOOK_STATUSES.has(result.status)) return;
+  const url = webhookUrlFor(req);
+  if (!url || !WEBHOOK_STATUSES.has(result.status)) return;
   const payload = buildWebhookPayload(req, result);
   try {
-    const res = await fetch(safety.webhookUrl, {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -130,7 +138,8 @@ function buildReply(req, result) {
     `Brand: ${req.brand || "-"}\n` +
     `RefCode: ${req.reference}\n` +
     `Amount: ${fmtAmount(req.amount)}\n` +
-    `Transaction ID: ${req.tid}\n`;
+    `Transaction ID: ${req.tid}\n` +
+    (req.remarks ? `Remarks: ${req.remarks}\n` : "");
 
   switch (result.status) {
     case "APPROVED":

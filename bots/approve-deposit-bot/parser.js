@@ -14,9 +14,11 @@
 
 const LABELS = {
   brand: /^(brand)$/i,
+  pg: /^(pg|payment ?gateway)$/i,
   reference: /^(ref ?code|reference|ref|ref no|reference no|trx ?id|trxid)$/i,
   amount: /^(amount|amt)$/i,
-  tid: /^(transaction ?id|trans ?id|txn ?id|tid|dp ?id|dpid|deposit ?id)$/i
+  tid: /^(transaction ?id|trans ?id|txn ?id|tid|dp ?id|dpid|deposit ?id)$/i,
+  remarks: /^(remarks?|rmks?)$/i
 };
 
 // Used only to recognize a "Secret Key" (or similarly-labeled) line so it
@@ -47,7 +49,7 @@ function containsSecretKey(text, secretKey) {
 }
 
 function parseBlock(lines) {
-  const req = { brand: null, reference: null, amount: null, tid: null };
+  const req = { brand: null, pg: null, reference: null, amount: null, tid: null, remarks: null };
   const unlabeled = [];
 
   for (const line of lines) {
@@ -80,11 +82,21 @@ function parseBlock(lines) {
 
   return {
     brand: req.brand ? req.brand.replace(/\s+/g, "") : null,
+    pg: req.pg ? req.pg.replace(/\s+/g, "").toUpperCase() : null,
     reference: req.reference.replace(/\s+/g, ""),
     amount,
     amountRaw: req.amount,
-    tid: req.tid.replace(/\s+/g, "")
+    tid: req.tid.replace(/\s+/g, ""),
+    remarks: req.remarks || null
   };
+}
+
+// A block holding nothing but a "Remarks: ..." line — sent after a blank
+// line below the RefCode/Amount/TID block. Returns the remark text, or null.
+function remarksOnlyBlock(lines) {
+  if (lines.length !== 1) return null;
+  const m = lines[0].match(/^\s*([A-Za-z .]+?)\s*[:：\-=]\s*(.+)$/);
+  return m && LABELS.remarks.test(m[1].trim()) ? m[2].trim() : null;
 }
 
 // A "Secret Key: ..." line (label alone, or label + value) is a
@@ -99,7 +111,20 @@ function parseRequests(text) {
     .map((b) => b.split("\n").map((l) => l.trim()).filter(Boolean))
     .filter((b) => b.length > 0 && !(b.length === 1 && (SECRET_KEY_LABEL_LINE.test(b[0]) || /^for approval:?$/i.test(b[0]))));
 
-  return blocks.map(parseBlock).filter(Boolean);
+  // Remarks are optional. A remarks-only block attaches to the request
+  // right before it (if that request has no remarks of its own yet).
+  const requests = [];
+  for (const block of blocks) {
+    const remarks = remarksOnlyBlock(block);
+    if (remarks !== null) {
+      const prev = requests[requests.length - 1];
+      if (prev && !prev.remarks) prev.remarks = remarks;
+      continue;
+    }
+    const req = parseBlock(block);
+    if (req) requests.push(req);
+  }
+  return requests;
 }
 
 module.exports = { parseRequests, cleanAmount, containsSecretKey };
