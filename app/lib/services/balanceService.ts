@@ -515,6 +515,18 @@ export async function getAgentBalancesForBalancePage(product: Product, options?:
   return agentBalancesForBalancePageCache.get(balanceCacheKey(product), () => getAgentBalancesForBalancePageUncached(product), options?.force ?? false);
 }
 
+// Total DP / Total WD exactly as the Balance tab shows them (unfiltered) —
+// a plain sum of the very rows that tab renders. The ONE source for these
+// totals: any other page showing "Total DP/WD" (e.g. Dashboard's Today's
+// Insights) must read this instead of re-summing agent_wallets its own way.
+// A separate per-wallet-type sum on the Dashboard silently dropped every
+// wallet whose bank isn't one of its 4 tiles (confirmed live 2026-11-22:
+// 2 BRAK wallets, 1,995,000.00 DP / 1,889,000.00 WD missing).
+export async function getBalanceTabTotals(product: Product, options?: { force?: boolean }): Promise<{ totalDp: number; totalWd: number }> {
+  const rows = await getAgentBalancesForBalancePage(product, options);
+  return rows.reduce((t, r) => ({ totalDp: t.totalDp + r.totalDp, totalWd: t.totalWd + r.totalWd }), { totalDp: 0, totalWd: 0 });
+}
+
 async function getAgentBalancesForBalancePageUncached(product: Product): Promise<AgentBalanceSplitRow[]> {
   const db = getDb();
   const businessToday = getBusinessToday();

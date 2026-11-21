@@ -11,7 +11,7 @@ import { readDashboardManualBalancesPg } from '@/app/lib/db/read/dashboardOvervi
 import { getDailyTxnLedgerEntriesForDate } from '@/app/lib/db/read/dailyTxnLedger';
 import { getLatestPgBalanceSnapshot } from '@/app/lib/db/read/dailyTxnPgBalance';
 import { computeClosingTotal, DAILY_TXN_LEDGER_BRANDS } from '@/app/lib/services/dailyTxnRolloverService';
-import { getAgentBalances, getLatestOpeningImportCutoff } from '@/app/lib/services/balanceService';
+import { getAgentBalances, getBalanceTabTotals, getLatestOpeningImportCutoff } from '@/app/lib/services/balanceService';
 import { getAgentWalletRawRows } from '@/app/lib/db/read/agentWalletRaw';
 import { getBalanceLimitLastImport } from '@/app/lib/db/read/balanceLimit';
 import { isLockedStatus } from '@/app/lib/balanceEngine';
@@ -281,6 +281,7 @@ export async function GET(request: Request) {
       openingTrendCashout, openingTrendSendMoney,
       cashoutAgentBalances, sendMoneyAgentBalances,
       cashoutOpeningImportCutoff, sendMoneyOpeningImportCutoff,
+      cashoutBalanceTabTotals,
     ] = await Promise.all([
       // Wallet Summary — PostgreSQL (dashboard_manual_balances), not the
       // "Dashboard Overview" sheet. readDashboardManualBalancesPg() already
@@ -354,6 +355,9 @@ export async function GET(request: Request) {
       // the very last Google Sheets read anywhere in this route.
       getLatestOpeningImportCutoff('cashout'),
       getLatestOpeningImportCutoff('sendmoney'),
+      // Today's Insights' Deposit/Withdrawal — the Balance tab's own totals
+      // (one source, see getBalanceTabTotals' comment), not a re-sum here.
+      getBalanceTabTotals('cashout'),
     ]);
 
     const cutoff = getBusinessToday();
@@ -597,9 +601,13 @@ export async function GET(request: Request) {
     const cashoutProgressLabel = cashoutHasTodayBalanceData ? 'Today' : formatShortDateLabel(yesterday);
 
     const cashoutDataRows = cashoutWallets.filter((r) => r.wallet.toLowerCase() !== 'total');
-    const cashoutTotalDP = cashoutDataRows.reduce((s, r) => s + r.totalDP, 0);
-    const cashoutTotalWD = cashoutDataRows.reduce((s, r) => s + Math.abs(r.totalWD), 0);
-    const cashoutTotalWDSigned = cashoutDataRows.reduce((s, r) => s + r.totalWD, 0);
+    // Deposit/Withdrawal = the Balance tab's own Total DP/WD (one source).
+    // NOT a sum of the wallet tiles below: those only cover the 4 tile
+    // wallet types, so any other bank (e.g. BRAK) silently fell out of the
+    // total — the exact mismatch vs the Balance tab this replaces.
+    const cashoutTotalDP = cashoutBalanceTabTotals.totalDp;
+    const cashoutTotalWD = cashoutBalanceTabTotals.totalWd;
+    const cashoutTotalWDSigned = -cashoutBalanceTabTotals.totalWd;
     const cashoutTotalTopUp = cashoutDataRows.reduce((s, r) => s + r.bdTransferIn, 0);
     const cashoutTotalStlm = cashoutDataRows.reduce((s, r) => s + r.stlm, 0);
     const cashoutActualTotal = cashoutDataRows.reduce((s, r) => s + r.actualBal, 0);
