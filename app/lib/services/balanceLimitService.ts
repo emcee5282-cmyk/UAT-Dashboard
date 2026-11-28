@@ -45,6 +45,7 @@ import { resolveOrCreateLeaderId } from './openingActionsService';
 import { extractShopFamily, extractRawWalletFamily, extractShopSeriesFamily } from '../realShopName';
 import { buildFamilyLeaderMap, buildSeriesFamilyLeaderMap } from './importService';
 import { invalidateBalanceCache } from './balanceService';
+import { applyBalanceTxnTotals } from './balanceTxnService';
 
 // The literal sentinel this whole app understands as "auto-created by the
 // Balance Limit upload, not a real roster shop yet" — a real Leader row
@@ -315,8 +316,11 @@ export async function importBalanceLimitFile(params: {
           groupCode: row.group || null,
           rawAccount: row.rawAccount || null,
           balance: String(n(row.balance)),
-          totalDp: String(n(row.totalDP)),
-          totalWd: String(n(row.totalWD)),
+          // Send Money's Total DP/WD come only from the Deposit/Payout
+          // transaction uploads (balanceTxnService.ts) — put back right
+          // after the insert below, never taken from this file.
+          totalDp: params.product === 'sendmoney' ? '0' : String(n(row.totalDP)),
+          totalWd: params.product === 'sendmoney' ? '0' : String(n(row.totalWD)),
           dpLimit: String(n(row.dpLimit)),
           // Balance Inside/Actual Balance gate is the raw "Login" cell only
           // — "Connected" and "Login" are this file's own real values for a
@@ -398,6 +402,24 @@ export async function importBalanceLimitFile(params: {
         await tx.update(schema.walletStatusHistory).set({ walletId: null }).where(inArray(schema.walletStatusHistory.id, affectedHistory.map((r) => r.id)));
       }
 
+      // Send Money: the current Total DP/WD (+ counts) per wallet, so a
+      // side with no transaction upload yet keeps its previous values
+      // through this delete-and-reinsert (see restore after the insert).
+      const previousTotals = params.product === 'sendmoney' && preExistingAgentIds.length > 0
+        ? await tx
+            .select({
+              agentId: schema.agentWallets.agentId,
+              rawAccount: schema.agentWallets.rawAccount,
+              walletTypeId: schema.agentWallets.walletTypeId,
+              totalDp: schema.agentWallets.totalDp,
+              totalWd: schema.agentWallets.totalWd,
+              totalDpCount: schema.agentWallets.totalDpCount,
+              totalWdCount: schema.agentWallets.totalWdCount,
+            })
+            .from(schema.agentWallets)
+            .where(inArray(schema.agentWallets.agentId, preExistingAgentIds))
+        : [];
+
       console.time('[BalanceLimit] delete existing wallets');
       if (preExistingAgentIds.length > 0) {
         await tx.delete(schema.agentWallets).where(inArray(schema.agentWallets.agentId, preExistingAgentIds));
@@ -405,15 +427,24 @@ export async function importBalanceLimitFile(params: {
       console.timeEnd('[BalanceLimit] delete existing wallets');
 
       console.time('[BalanceLimit] insert wallets');
-      const insertedWallets: { id: number; agentId: number; walletTypeId: number | null }[] = [];
+      const insertedWallets: { id: number; agentId: number; walletTypeId: number | null; rawAccount: string | null }[] = [];
       for (let i = 0; i < toInsert.length; i += INSERT_CHUNK_SIZE) {
         const inserted = await tx
           .insert(schema.agentWallets)
           .values(toInsert.slice(i, i + INSERT_CHUNK_SIZE))
-          .returning({ id: schema.agentWallets.id, agentId: schema.agentWallets.agentId, walletTypeId: schema.agentWallets.walletTypeId });
+          .returning({ id: schema.agentWallets.id, agentId: schema.agentWallets.agentId, walletTypeId: schema.agentWallets.walletTypeId, rawAccount: schema.agentWallets.rawAccount });
         insertedWallets.push(...inserted);
       }
       console.timeEnd('[BalanceLimit] insert wallets');
+
+      if (params.product === 'sendmoney') {
+        console.time('[BalanceLimit] apply DP/WD transaction totals');
+        for (const kind of ['dp', 'wd'] as const) {
+          const applied = await applyBalanceTxnTotals(tx, params.product, kind);
+          if (applied === null) await restorePreviousTotals(tx, kind, previousTotals, insertedWallets);
+        }
+        console.timeEnd('[BalanceLimit] apply DP/WD transaction totals');
+      }
 
       // Cashout per-wallet stagnant clear (see cashoutWalletWdClears' own
       // declaration above) — only ever touches a row that's CURRENTLY
@@ -567,6 +598,50 @@ function validateRow(row: BalanceLimitRow): ValidationEntry | null {
     return { row: row.row, shopCode: row.shopCode, field: 'DP Limit', value: row.dpLimit, issue: 'Invalid number format' };
   }
   return null;
+}
+
+// Send Money, for a side (DP or WD) with no transaction upload yet: put
+// each new wallet's previous Total + count back, matched by the same raw
+// Account first, then same shop + wallet type. A wallet with no previous
+// row stays 0.
+type PreviousTotals = { agentId: number; rawAccount: string | null; walletTypeId: number | null; totalDp: string | null; totalWd: string | null; totalDpCount: number | null; totalWdCount: number | null };
+async function restorePreviousTotals(
+  tx: Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0],
+  kind: 'dp' | 'wd',
+  previous: PreviousTotals[],
+  inserted: { id: number; agentId: number; walletTypeId: number | null; rawAccount: string | null }[]
+): Promise<void> {
+  const byAccount = new Map<string, PreviousTotals>();
+  const byType = new Map<string, PreviousTotals>();
+  for (const p of previous) {
+    if (p.rawAccount && !byAccount.has(`${p.agentId}\u0000${p.rawAccount}`)) byAccount.set(`${p.agentId}\u0000${p.rawAccount}`, p);
+    if (!byType.has(`${p.agentId}\u0000${p.walletTypeId}`)) byType.set(`${p.agentId}\u0000${p.walletTypeId}`, p);
+  }
+  const used = new Set<PreviousTotals>();
+  const values: { id: number; amount: string; count: number | null }[] = [];
+  for (const w of inserted) {
+    let p = w.rawAccount ? byAccount.get(`${w.agentId}\u0000${w.rawAccount}`) : undefined;
+    if (!p) {
+      const candidate = byType.get(`${w.agentId}\u0000${w.walletTypeId}`);
+      if (candidate && !used.has(candidate)) p = candidate;
+    }
+    if (!p || used.has(p)) continue;
+    used.add(p);
+    const amount = kind === 'dp' ? p.totalDp : p.totalWd;
+    const count = kind === 'dp' ? p.totalDpCount : p.totalWdCount;
+    if ((amount === null || Number(amount) === 0) && count === null) continue;
+    values.push({ id: w.id, amount: amount ?? '0', count });
+  }
+  const amountCol = kind === 'dp' ? 'total_dp' : 'total_wd';
+  const countCol = kind === 'dp' ? 'total_dp_count' : 'total_wd_count';
+  for (let i = 0; i < values.length; i += 500) {
+    const rows = sql.join(values.slice(i, i + 500).map((v) => sql`(${v.id}::integer, ${v.amount}::numeric, ${v.count}::integer)`), sql`, `);
+    await tx.execute(sql`
+      UPDATE agent_wallets AS aw SET ${sql.raw(amountCol)} = v.amount, ${sql.raw(countCol)} = v.cnt
+      FROM (VALUES ${rows}) AS v(id, amount, cnt)
+      WHERE aw.id = v.id
+    `);
+  }
 }
 
 // Find-or-create, matching openingActionsService.ts's own leader/brand

@@ -630,7 +630,7 @@ export async function getEstimateShopWallets(product: Product): Promise<Estimate
   return result;
 }
 
-function isWalletSum(v: unknown): v is EstimateWalletSum {
+export function isWalletSum(v: unknown): v is EstimateWalletSum {
   if (!v || typeof v !== 'object') return false;
   const w = v as Record<string, unknown>;
   return typeof w.account === 'string' && w.account.trim() !== ''

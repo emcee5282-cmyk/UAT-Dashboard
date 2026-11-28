@@ -36,6 +36,7 @@ import { parseEstimateTransactions, previousDay, formatEstimateDay, ESTIMATE_KIN
 import type { RecordFormField } from './RecordFormModal';
 import RowIssueEditModal from './RowIssueEditModal';
 import EstimateLastImportRow from './EstimateLastImportRow';
+import BalanceUploadKindPicker from './BalanceUploadKindPicker';
 
 // A single wizard implementation serves Settlement's row shape
 // (brand/agentName/wallet/amount/remarks/date), Top Up's
@@ -355,6 +356,17 @@ type BulkImportModalProps = {
   // the caller can refetch its own table data — mirrors UploadExcelModal's
   // own onImported contract.
   onImported?: () => void;
+  // 'balanceTotals' = Send Money Balance page's Deposit (DP) / Payout (WD)
+  // upload for Total DP/WD (app/lib/services/balanceTxnService.ts): same
+  // Estimate Mode wizard, but always on (no checkbox), the Balance Limit /
+  // DP / WD picker instead of the DP/WD-only one, counts the CURRENT
+  // business day (not D-1), and estimateApiBasePath is the single GET/POST
+  // endpoint itself. Requires allowEstimateMode.
+  estimateVariant?: 'opening' | 'balanceTotals';
+  initialEstimateKind?: EstimateKind;
+  // balanceTotals only — "Balance Limit" picked; the page swaps back to
+  // BalanceLimitUploadModal.
+  onPickBalanceLimit?: () => void;
 };
 
 export default function BulkImportModal({
@@ -376,7 +388,14 @@ export default function BulkImportModal({
   importApiBasePath,
   product,
   onImported,
+  estimateVariant = 'opening',
+  initialEstimateKind,
+  onPickBalanceLimit,
 }: BulkImportModalProps) {
+  const isBalanceTotals = estimateVariant === 'balanceTotals';
+  // Opening's own route pair vs the balance-totals single endpoint.
+  const estimateShopsUrl = isBalanceTotals ? `${estimateApiBasePath}` : `${estimateApiBasePath}/upload-estimated-balance`;
+  const estimateLastImportUrl = isBalanceTotals ? `${estimateApiBasePath}` : `${estimateApiBasePath}/estimated-balance`;
   const [step, setStep] = useState<Step>('upload');
   const [dragActive, setDragActive] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -477,6 +496,7 @@ export default function BulkImportModal({
   const [estimateImportError, setEstimateImportError] = useState<string | null>(null);
   const [estimateImportResult, setEstimateImportResult] = useState<EstimateImportRecord | null>(null);
   const [lastImport, setLastImport] = useState<EstimateImportRecord | null>(null);
+  const [balanceLastImports, setBalanceLastImports] = useState<Record<EstimateKind, EstimateImportRecord | null>>({ dp: null, wd: null });
   const estimateProgressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Per-row Skip/Edit for Estimate Mode, keyed by the sheet's own row number
   // (EstimateRowError.row). Skipped rows are left out of the upload; an edit
@@ -509,9 +529,11 @@ export default function BulkImportModal({
   // same rule; this only warns early and blocks a file with none.
   const estimateActivityDate = useMemo(() => {
     const { year, month, day } = manilaFields(getBusinessToday());
-    return previousDay(`${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+    const today = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    // Balance totals count today's business day; Opening's estimate, D-1.
+    return isBalanceTotals ? today : previousDay(today);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [estimateParsed]);
+  }, [estimateParsed, isBalanceTotals]);
   const estimateActivityCount = estimateCountByDate[estimateActivityDate] ?? 0;
   // Estimate Mode needs a DP/WD choice before any file can be picked.
   const uploadLocked = estimateMode && estimateKind === null;
@@ -522,16 +544,29 @@ export default function BulkImportModal({
   // same as the old standalone UploadExcelModal's own effect.
   useEffect(() => {
     if (!isOpen || !allowEstimateMode || !estimateApiBasePath) return;
-    fetch(`${estimateApiBasePath}/estimated-balance?t=${Date.now()}`)
+    fetch(`${estimateLastImportUrl}?t=${Date.now()}`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { lastImport: EstimateImportRecord | null } | null) => {
+      .then((data: { lastImport?: EstimateImportRecord | null; lastImports?: Record<EstimateKind, EstimateImportRecord | null> } | null) => {
+        if (data?.lastImports) setBalanceLastImports(data.lastImports);
         if (data?.lastImport) setLastImport(data.lastImport);
       })
       .catch(() => {
         // Couldn't reach the server — just skip showing Last Import rather
         // than blocking the modal from opening.
       });
-  }, [isOpen, allowEstimateMode, estimateApiBasePath]);
+  }, [isOpen, allowEstimateMode, estimateApiBasePath, estimateLastImportUrl]);
+
+  // Balance totals: Estimate Mode is the whole wizard (no checkbox), opened
+  // with the DP/WD choice the page's picker already made.
+  useEffect(() => {
+    if (!isOpen || !isBalanceTotals) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- seeds the wizard's mode/kind each time it opens (same reset-on-open pattern as the scan effect below)
+    setEstimateMode(true);
+    setEstimateKind(initialEstimateKind ?? null);
+  }, [isOpen, isBalanceTotals, initialEstimateKind]);
+
+  // Balance totals keep a Last Import per kind — show the chosen kind's.
+  const shownLastImport = isBalanceTotals ? (estimateKind ? balanceLastImports[estimateKind] : null) : lastImport;
 
   const validationConfig: ValidationConfig & TopUpValidationConfig & OpeningValidationConfig = useMemo(() => ({
     brandOptions,
@@ -812,7 +847,9 @@ export default function BulkImportModal({
       clearInterval(importProgressTimerRef.current);
       importProgressTimerRef.current = null;
     }
-    setEstimateMode(false);
+    // Balance totals is Estimate Mode only — "Import Another File" stays on
+    // it (kind cleared so the user picks again).
+    setEstimateMode(isBalanceTotals);
     setEstimateKind(null);
     setEstimateShopCount(0);
     setEstimateCountByDate({});
@@ -833,7 +870,7 @@ export default function BulkImportModal({
       clearInterval(estimateProgressTimerRef.current);
       estimateProgressTimerRef.current = null;
     }
-  }, []);
+  }, [isBalanceTotals]);
 
   const requestClose = useCallback(() => {
     cancelImportRef.current();
@@ -891,7 +928,7 @@ export default function BulkImportModal({
           parsedDataRows = dataRows;
           // Without the shop list a can't-be-added transaction would slip
           // through unflagged, so the scan stops instead.
-          const shopsRes = await fetch(`${estimateApiBasePath}/upload-estimated-balance?t=${Date.now()}`);
+          const shopsRes = await fetch(`${estimateShopsUrl}?t=${Date.now()}`);
           const shopsBody: { shops?: EstimateShopCheck['shops'] } | null = shopsRes.ok ? await shopsRes.json().catch(() => null) : null;
           if (!shopsBody?.shops) throw new Error('Could not load the shop list to check this file. Please try again.');
           shopCheck = { activityDate: estimateActivityDate, shops: shopsBody.shops };
@@ -1340,7 +1377,7 @@ export default function BulkImportModal({
     }, 250);
 
     try {
-      const res = await fetch(`${estimateApiBasePath}/upload-estimated-balance`, {
+      const res = await fetch(estimateShopsUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kind: estimateKind, wallets: sums, fileName: file.name }),
@@ -1366,6 +1403,7 @@ export default function BulkImportModal({
       };
       setEstimateImportResult(record);
       setLastImport(record);
+      if (isBalanceTotals) setBalanceLastImports((prev) => ({ ...prev, [estimateKind]: record }));
       setStep('complete');
       onImported?.();
     } catch (err) {
@@ -1376,7 +1414,7 @@ export default function BulkImportModal({
       setEstimateImportError(err instanceof Error ? err.message : 'Import failed.');
       setStep('validation');
     }
-  }, [estimateParsed, estimateSkippedRows, file, estimateApiBasePath, onImported, estimateKind, estimateExtractShopName, estimateAllowedWalletTypes, estimateShopCheck]);
+  }, [estimateParsed, estimateSkippedRows, file, estimateApiBasePath, onImported, estimateKind, estimateExtractShopName, estimateAllowedWalletTypes, estimateShopCheck, estimateShopsUrl, isBalanceTotals]);
 
   // Opening's real template (public/templates/opening-*-template.xlsx) has
   // a non-flat layout — summary cells (Updated Time, AG Total Opening
@@ -1568,10 +1606,10 @@ export default function BulkImportModal({
   const validationIsFullyClean = !estimateMode && activeErrorCount === 0 && duplicateOnlyRowGroups.length === 0 && datesNeedingConfirmation.length === 0;
 
   const footerNote = step !== 'complete' ? (
-    estimateMode && lastImport ? (
+    estimateMode && shownLastImport ? (
       <div className="min-w-0 flex-1 pr-4">
         <p className="mb-1 text-[10px] font-semibold text-muted-foreground">Last Import:</p>
-        <EstimateLastImportRow record={lastImport} />
+        <EstimateLastImportRow record={shownLastImport} />
       </div>
     ) : (
       <div className="min-w-0 flex-1 pr-4">
@@ -1662,7 +1700,18 @@ export default function BulkImportModal({
         <div key={step} className="dt-step-fade-in min-h-0 flex-1 overflow-y-auto border-t border-border px-6 py-4">
           {step === 'upload' && (
             <>
-              {allowEstimateMode && (
+              {isBalanceTotals && (
+                <BalanceUploadKindPicker
+                  value={estimateKind}
+                  onChange={(kind) => {
+                    setScanError(null);
+                    if (kind === 'balancelimit') onPickBalanceLimit?.();
+                    else setEstimateKind(kind);
+                  }}
+                />
+              )}
+
+              {allowEstimateMode && !isBalanceTotals && (
                 <label className={`mb-2.5 flex cursor-pointer items-start gap-3 rounded-[14px] border p-3.5 transition-colors ${
                   estimateMode ? 'border-[color:var(--ui-accent)] bg-[color:var(--ui-accent-soft)]' : 'border-border bg-muted/20 hover:border-muted-foreground/40'
                 }`}>
@@ -1681,7 +1730,7 @@ export default function BulkImportModal({
                 </label>
               )}
 
-              {allowEstimateMode && estimateMode && (
+              {allowEstimateMode && estimateMode && !isBalanceTotals && (
                 <div className="mb-3.5">
                   <p className="mb-1.5 text-[11px] font-semibold text-muted-foreground">What is this file? <span className="text-rose-600 dark:text-rose-400">*</span></p>
                   <div role="radiogroup" aria-label="Estimate file type" className="grid grid-cols-2 gap-2">
@@ -2630,9 +2679,11 @@ export default function BulkImportModal({
                 <div className="mx-auto flex h-[52px] w-[52px] items-center justify-center rounded-full bg-emerald-50 text-emerald-600 shadow-[0_4px_14px_-2px_rgba(16,185,129,0.35)] dark:bg-emerald-500/15 dark:text-emerald-400">
                   <CheckCircle2 size={22} />
                 </div>
-                <p className="mt-3 text-[14px] font-bold text-foreground">Opening Balance imported successfully!</p>
-                <p className="mt-0.5 text-[12px] text-muted-foreground">{estimateImportResult.shopCount} shops imported.</p>
-                {!estimateOtherSideUploaded && estimateKind && (
+                <p className="mt-3 text-[14px] font-bold text-foreground">
+                  {isBalanceTotals ? `${estimateKind === 'wd' ? 'Total WD' : 'Total DP'} updated successfully!` : 'Opening Balance imported successfully!'}
+                </p>
+                <p className="mt-0.5 text-[12px] text-muted-foreground">{estimateImportResult.shopCount} shops {isBalanceTotals ? 'updated' : 'imported'}.</p>
+                {!isBalanceTotals && !estimateOtherSideUploaded && estimateKind && (
                   <p className="mt-1 text-[12px] font-medium text-amber-700 dark:text-amber-400">
                     {estimateKind === 'dp' ? 'Withdrawal (WD)' : 'Deposit (DP)'} for this day isn&apos;t uploaded yet — upload the {estimateKind === 'dp' ? 'Payout' : 'Deposit'} export too.
                   </p>

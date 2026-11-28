@@ -30,6 +30,7 @@ import {
 import { parseWorkbookFile } from '../lib/xlsxParser';
 import { mapBalanceLimitRows, mergeOldRows, type BalanceLimitRow } from '../lib/balanceLimitParser';
 import { isValidNumericCell } from '../lib/uploadValidation';
+import BalanceUploadKindPicker from './BalanceUploadKindPicker';
 
 type Product = 'cashout' | 'sendmoney';
 type Step = 'upload' | 'scanning' | 'validation' | 'importing' | 'complete';
@@ -81,6 +82,13 @@ type BalanceLimitUploadModalProps = {
   agentRoster: string[];
   accentButtonClassName: string;
   onImported?: () => void;
+  // Send Money: show the Balance Limit / Deposit (DP) / Withdrawal (WD)
+  // picker on the Upload step. Picking DP or WD calls onPickTxnKind so the
+  // page swaps to the transaction upload wizard (BulkImportModal).
+  onPickTxnKind?: (kind: 'dp' | 'wd') => void;
+  // Opened by switching back from the DP/WD wizard — Balance Limit is
+  // already the chosen kind.
+  preselectBalanceLimit?: boolean;
 };
 
 export default function BalanceLimitUploadModal({
@@ -91,7 +99,12 @@ export default function BalanceLimitUploadModal({
   agentRoster,
   accentButtonClassName,
   onImported,
+  onPickTxnKind,
+  preselectBalanceLimit = false,
 }: BalanceLimitUploadModalProps) {
+  const showKindPicker = onPickTxnKind !== undefined;
+  const [balanceLimitPicked, setBalanceLimitPicked] = useState(preselectBalanceLimit);
+  const uploadLocked = showKindPicker && !balanceLimitPicked;
   const [step, setStep] = useState<Step>('upload');
   const [dragActive, setDragActive] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -139,6 +152,7 @@ export default function BalanceLimitUploadModal({
     if (isOpen) {
       setRendered(true);
       setClosing(false);
+      setBalanceLimitPicked(preselectBalanceLimit);
     } else if (rendered) {
       setClosing(true);
       const timer = setTimeout(() => { setRendered(false); resetWizardState(); }, 120);
@@ -220,10 +234,10 @@ export default function BalanceLimitUploadModal({
   }, [step, file]);
 
   const handleFileSelected = useCallback((selected: File | undefined | null) => {
-    if (!selected) return;
+    if (!selected || uploadLocked) return;
     setFile(selected);
     setStep('scanning');
-  }, []);
+  }, [uploadLocked]);
 
   const handleDrop = useCallback((event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -373,13 +387,24 @@ export default function BalanceLimitUploadModal({
         <div key={step} className="dt-step-fade-in min-h-0 flex-1 overflow-y-auto border-t border-border px-6 py-4">
           {step === 'upload' && (
             <>
+              {showKindPicker && (
+                <BalanceUploadKindPicker
+                  value={balanceLimitPicked ? 'balancelimit' : null}
+                  onChange={(kind) => {
+                    setScanError(null);
+                    if (kind === 'balancelimit') setBalanceLimitPicked(true);
+                    else onPickTxnKind?.(kind);
+                  }}
+                />
+              )}
               <div
+                aria-disabled={uploadLocked}
                 onDragEnter={(e) => { e.preventDefault(); setDragActive(true); }}
                 onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
                 onDragLeave={(e) => { e.preventDefault(); setDragActive(false); }}
                 onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
-                className={`flex h-[130px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[14px] border-[1.5px] border-dashed px-4 text-center transition-colors ${
+                onClick={() => { if (!uploadLocked) fileInputRef.current?.click(); }}
+                className={`flex h-[130px] ${uploadLocked ? 'pointer-events-none cursor-not-allowed opacity-50' : 'cursor-pointer'} flex-col items-center justify-center gap-1.5 rounded-[14px] border-[1.5px] border-dashed px-4 text-center transition-colors ${
                   dragActive ? 'border-[color:var(--ui-accent)] bg-[color:var(--ui-accent-soft)]' : 'border-border bg-muted/20 hover:border-[color:var(--ui-accent)] hover:bg-[color:var(--ui-accent-soft)]'
                 }`}
               >
