@@ -44,8 +44,11 @@ function fmtAmount(n) {
 // cases (STOPPED, MAKEUP_FAILED, ERROR). Deliberately excludes
 // DP_NOT_FOUND/DP_AMBIGUOUS (not a resolved outcome — needs manual look)
 // and DRY_RUN/BUSY (not a makeup attempt at all).
+// DP_NOT_FOUND added per explicit instruction — posted as "MAKE UP FAILED"
+// with Remarks "Trx ID (<tid>) Not Found".
 const WEBHOOK_STATUSES = new Set([
-  "APPROVED", "ALREADY_APPROVED_REFERENCE", "ALREADY_APPROVED_DP", "STOPPED", "MAKEUP_FAILED", "ERROR"
+  "APPROVED", "ALREADY_APPROVED_REFERENCE", "ALREADY_APPROVED_DP", "STOPPED", "MAKEUP_FAILED", "ERROR",
+  "DP_NOT_FOUND"
 ]);
 
 const WEBHOOK_STATUS_LABEL = {
@@ -54,6 +57,7 @@ const WEBHOOK_STATUS_LABEL = {
   ALREADY_APPROVED_DP: "ALREADY APPROVED",
   STOPPED: "STOPPED",
   MAKEUP_FAILED: "MAKE UP FAILED",
+  DP_NOT_FOUND: "MAKE UP FAILED",
   ERROR: "ERROR"
 };
 
@@ -79,6 +83,9 @@ function buildWebhookPayload(req, result) {
   }
   if (result.status === "ALREADY_APPROVED_DP") {
     return { ...base, "Success DP ID": result.sboDpId || req.tid, Remarks: "No action taken." };
+  }
+  if (result.status === "DP_NOT_FOUND") {
+    return { ...base, Remarks: `Trx ID (${req.tid}) Not Found` };
   }
   if (result.status === "ERROR") {
     return { ...base, Remarks: result.error || "Unknown error" };
