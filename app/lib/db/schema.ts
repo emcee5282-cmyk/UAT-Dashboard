@@ -244,6 +244,12 @@ export const agentWallets = pgTable(
     balance: numeric('balance', { precision: 18, scale: 2 }),
     totalDp: numeric('total_dp', { precision: 18, scale: 2 }),
     totalWd: numeric('total_wd', { precision: 18, scale: 2 }),
+    // Send Money only: how many Successful transactions make up totalDp /
+    // totalWd. Send Money's Total DP/WD come from the Deposit/Payout
+    // transaction uploads (balanceTxnService.ts), never the Balance Limit
+    // file. null = not set by a transaction upload yet.
+    totalDpCount: integer('total_dp_count'),
+    totalWdCount: integer('total_wd_count'),
     // The Balance Limit upload's own "DP Limit" cell — the real per-wallet
     // Daily Limit, replacing the old staff-editable balanceLimitOverride/
     // flat-default fallback on the Wallet Status pages (Daily Limit is no
@@ -994,6 +1000,31 @@ export const estimatedTxnWalletSums = pgTable(
     uploadedAt: timestamp('uploaded_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('estimated_txn_wallet_sums_day_idx').on(t.product, t.activityDate, t.kind)]
+);
+
+// Balance page Total DP / Total WD (Send Money) — the latest Deposit (DP)
+// or Payout (WD) transaction upload, per raw Account (= per wallet), for
+// the business day it was uploaded. Only the latest upload of each kind is
+// kept: a new DP upload replaces every DP row, WD likewise. Applied onto
+// agent_wallets.total_dp/total_wd (+ counts) by balanceTxnService.ts, and
+// re-applied after every Balance Limit upload (which no longer supplies
+// Send Money's Total DP/WD itself).
+export const balanceTxnWalletSums = pgTable(
+  'balance_txn_wallet_sums',
+  {
+    id: serial('id').primaryKey(),
+    product: productEnum('product').notNull(),
+    kind: text('kind').notNull(), // 'dp' | 'wd'
+    businessDate: date('business_date').notNull(),
+    rawAccount: text('raw_account').notNull(),
+    bank: text('bank').notNull(),
+    amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+    txnCount: integer('txn_count').notNull(),
+    fileName: text('file_name'),
+    uploadedBy: text('uploaded_by'),
+    uploadedAt: timestamp('uploaded_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('balance_txn_wallet_sums_kind_idx').on(t.product, t.kind)]
 );
 
 // Pending Balance > Stagnant Balances — one row per agent, a running streak

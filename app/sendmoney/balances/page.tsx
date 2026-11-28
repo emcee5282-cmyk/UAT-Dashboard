@@ -18,6 +18,8 @@ import TableLoadingSpinner from '@/app/components/TableLoadingSpinner';
 import FilterDropdown from '@/app/components/FilterDropdown';
 import ColumnsDropdown from '@/app/components/ColumnsDropdown';
 import BalanceLimitUploadModal from '@/app/components/BalanceLimitUploadModal';
+import BulkImportModal from '@/app/components/BulkImportModal';
+import { extractSendMoneyShopName } from '@/app/lib/realShopName';
 import { classifyFetchError, type ClassifiedError, assertAllOk } from '@/app/lib/errors';
 import { rawVal, fmt, fmtAbbrev, exportNum } from '@/app/lib/format';
 import { parseCsvLines } from '@/app/lib/csv';
@@ -80,6 +82,10 @@ type OpeningRow = {
 type MergedRow = OpeningRow & {
   agentTotalDP: number;
   agentTotalWD: number;
+  // Successful transactions behind Total DP / Total WD (Deposit / Payout
+  // uploads, app/lib/services/balanceTxnService.ts).
+  agentDpCount: number;
+  agentWdCount: number;
   totalTopUp: number;
   totalStlm: number;
   balanceInside: number;
@@ -90,6 +96,11 @@ type MergedRow = OpeningRow & {
   brand: string;
   walletType: string;
 };
+
+// Transaction count — whole number with thousands separators, "−" for 0.
+function displayCount(val: number): string {
+  return val > 0 ? val.toLocaleString('en-US') : '−';
+}
 
 function displayNum(val: string | number | null | undefined): string {
   if (val === null || val === undefined) return '−';
@@ -199,7 +210,9 @@ const COLUMN_IDS = {
   SDP: 'sdp',
   OPENING: 'opening',
   TOTAL_DP: 'totalDP',
+  DP_COUNT: 'dpCount',
   TOTAL_WD: 'totalWD',
+  WD_COUNT: 'wdCount',
   TOP_UP: 'topUp',
   SETTLEMENT: 'settlement',
   COMPANY_BALANCE: 'companyBalance',
@@ -233,7 +246,9 @@ const DEFAULT_COLUMNS: ColumnDef[] = [
   { key: COLUMN_IDS.SDP, label: 'SDP', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.SDP), sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.OPENING, label: 'Opening', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.OPENING), sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.TOTAL_DP, label: 'Total DP', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.TOTAL_DP), sortable: true, hideable: true, align: 'right' },
+  { key: COLUMN_IDS.DP_COUNT, label: 'DP Count', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.DP_COUNT), sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.TOTAL_WD, label: 'Total WD', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.TOTAL_WD), sortable: true, hideable: true, align: 'right' },
+  { key: COLUMN_IDS.WD_COUNT, label: 'WD Count', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.WD_COUNT), sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.TOP_UP, label: 'Top Up', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.TOP_UP), sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.SETTLEMENT, label: 'Settlement', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.SETTLEMENT), sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.COMPANY_BALANCE, label: 'Company Balance', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.COMPANY_BALANCE), sortable: true, hideable: true, align: 'right' },
@@ -305,6 +320,8 @@ function getColumnDisplayText(row: MergedRow, key: ColumnKey): string {
     case 'opening': return displayNum(row.openingBal);
     case 'totalDP': return displayNum(row.agentTotalDP);
     case 'totalWD': return displayNum(row.agentTotalWD);
+    case 'dpCount': return displayCount(row.agentDpCount);
+    case 'wdCount': return displayCount(row.agentWdCount);
     case 'topUp': return displayNum(row.totalTopUp);
     case 'settlement': return displayNum(row.totalStlm);
     case 'balanceInside': return displayNum(String(row.balanceInside ?? 0));
@@ -753,6 +770,10 @@ function renderCell(row: MergedRow, key: ColumnKey, colWidthsPx?: Partial<Record
       const color = isZero ? 'text-[#111827] dark:text-[#E5E7EB]' : 'text-rose-600 dark:text-rose-400';
       return <td key={key} style={cellStyle} className={`${baseNoColor} tabular-nums ${color}`}>{isZero ? formatted : `-${formatted}`}</td>;
     }
+    case 'dpCount':
+      return <td key={key} style={cellStyle} className={`${base} tabular-nums`}>{displayCount(row.agentDpCount)}</td>;
+    case 'wdCount':
+      return <td key={key} style={cellStyle} className={`${base} tabular-nums`}>{displayCount(row.agentWdCount)}</td>;
     case 'topUp': {
       const formatted = displayNum(row.totalTopUp);
       return <td key={key} style={cellStyle} className={`${base} tabular-nums`}>{formatted}</td>;
@@ -830,6 +851,11 @@ export default function SendMoneyAgentBalance() {
   // product='sendmoney' here. rows' agentName is row.agentCode (see below),
   // the same roster agents.agent_code was seeded from for this product.
   const [balanceLimitModalOpen, setBalanceLimitModalOpen] = useState(false);
+  // Upload = Balance Limit / Deposit (DP) / Withdrawal (WD). The picker in
+  // each wizard swaps between BalanceLimitUploadModal and the DP/WD
+  // transaction wizard (BulkImportModal, balanceTotals variant).
+  const [txnUploadKind, setTxnUploadKind] = useState<'dp' | 'wd' | null>(null);
+  const [balanceLimitPreselected, setBalanceLimitPreselected] = useState(false);
 
   const [walletStatusFilter, setWalletStatusFilter] = useState<Record<string, boolean>>(
     () => Object.fromEntries(SENDMONEY_WALLET_STATUS_OPTIONS.map((status) => [status, true]))
@@ -932,6 +958,8 @@ export default function SendMoneyAgentBalance() {
           leader: row.leader,
           agentTotalDP: row.totalDp,
           agentTotalWD: row.totalWd,
+          agentDpCount: row.totalDpCount ?? 0,
+          agentWdCount: row.totalWdCount ?? 0,
           totalTopUp: row.totalTopUp,
           totalStlm: row.totalSettlement,
           balanceInside: row.balanceInside,
@@ -1111,6 +1139,9 @@ export default function SendMoneyAgentBalance() {
           ...opening,
           agentTotalDP: totals.dp,
           agentTotalWD: totals.wd,
+          // Sheets path (not the live Postgres path) has no count source.
+          agentDpCount: 0,
+          agentWdCount: 0,
           totalTopUp,
           totalStlm,
           balanceInside,
@@ -1414,6 +1445,10 @@ export default function SendMoneyAgentBalance() {
             return row.agentTotalDP;
           case 'totalWD':
             return row.agentTotalWD;
+          case 'dpCount':
+            return row.agentDpCount;
+          case 'wdCount':
+            return row.agentWdCount;
           case 'topUp':
             return row.totalTopUp;
           case 'settlement':
@@ -1472,6 +1507,10 @@ export default function SendMoneyAgentBalance() {
           return exportNum(row.agentTotalDP);
         case 'totalWD':
           return exportNum(row.agentTotalWD);
+        case 'dpCount':
+          return row.agentDpCount;
+        case 'wdCount':
+          return row.agentWdCount;
         case 'topUp':
           return exportNum(row.totalTopUp);
         case 'settlement':
@@ -1729,7 +1768,7 @@ export default function SendMoneyAgentBalance() {
                 <div className="ml-[10px] flex shrink-0 items-center gap-[10px]">
                   {canUpload && (
                     <div className="relative">
-                      <button type="button" ref={uploadButtonRef} onClick={() => setBalanceLimitModalOpen(true)} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
+                      <button type="button" ref={uploadButtonRef} onClick={() => { setBalanceLimitPreselected(false); setBalanceLimitModalOpen(true); }} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
                         <Upload size={13} />
                         <span className="hidden @min-[1000px]/toolbar:inline">Upload</span>
                       </button>
@@ -1996,6 +2035,29 @@ export default function SendMoneyAgentBalance() {
         agentRoster={rows.map((row) => row.agentName)}
         accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
         onImported={fetchData}
+        preselectBalanceLimit={balanceLimitPreselected}
+        onPickTxnKind={(kind) => { setBalanceLimitModalOpen(false); setTxnUploadKind(kind); }}
+      />
+
+      <BulkImportModal
+        isOpen={txnUploadKind !== null}
+        onClose={() => setTxnUploadKind(null)}
+        moduleLabel="Total DP / WD"
+        templateModule="openingSendMoney"
+        accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
+        dataProduct="sendmoney"
+        brandOptions={[]}
+        walletOptions={[]}
+        agentRoster={[]}
+        moduleKind="opening"
+        allowEstimateMode
+        estimateVariant="balanceTotals"
+        initialEstimateKind={txnUploadKind ?? undefined}
+        estimateApiBasePath="/api/v2/sendmoney/balance-txn"
+        estimateExtractShopName={extractSendMoneyShopName}
+        product="sendmoney"
+        onImported={fetchData}
+        onPickBalanceLimit={() => { setTxnUploadKind(null); setBalanceLimitPreselected(true); setBalanceLimitModalOpen(true); }}
       />
     </div>
   );

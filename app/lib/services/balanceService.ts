@@ -223,6 +223,10 @@ export type AgentBalanceRow = {
   openingBalance: number;
   totalDp: number;
   totalWd: number;
+  // Successful transactions behind totalDp/totalWd — Send Money only (from
+  // the Deposit/Payout uploads, balanceTxnService.ts); 0 for Cashout.
+  totalDpCount: number;
+  totalWdCount: number;
   totalTopUp: number;
   totalSettlement: number;
   companyBalance: number;
@@ -296,6 +300,8 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
       balance: schema.agentWallets.balance,
       totalDp: schema.agentWallets.totalDp,
       totalWd: schema.agentWallets.totalWd,
+      totalDpCount: schema.agentWallets.totalDpCount,
+      totalWdCount: schema.agentWallets.totalWdCount,
       isLoggedIn: schema.agentWallets.isLoggedIn,
       accountStatus: schema.agentWallets.accountStatus,
       walletTypeCode: schema.walletTypes.code,
@@ -345,6 +351,8 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
     const wallets = walletsByAgent.get(agent.id) ?? [];
     const totalDp = wallets.reduce((sum, w) => sum + n(w.totalDp), 0);
     const totalWd = wallets.reduce((sum, w) => sum + n(w.totalWd), 0);
+    const totalDpCount = wallets.reduce((sum, w) => sum + (w.totalDpCount ?? 0), 0);
+    const totalWdCount = wallets.reduce((sum, w) => sum + (w.totalWdCount ?? 0), 0);
     // agent_wallets.is_logged_in is already a clean boolean (parsed once
     // at sync time via isLoggedIn() against the raw "Login" cell) — no
     // need to round-trip it back through that same string-based helper.
@@ -405,6 +413,8 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
       openingBalance: opening,
       totalDp,
       totalWd,
+      totalDpCount,
+      totalWdCount,
       totalTopUp: tx.topUp,
       totalSettlement: tx.settlement,
       companyBalance,
@@ -443,6 +453,8 @@ type WalletRowForCalc = {
   balance: string | null;
   totalDp: string | null;
   totalWd: string | null;
+  totalDpCount: number | null;
+  totalWdCount: number | null;
   isLoggedIn: boolean;
   accountStatus: string | null;
   walletTypeCode: string | null;
@@ -467,6 +479,8 @@ function computeBalanceFields(params: {
   const { opening, sdp, sdpRawText, leaderName, wallets, tx, excludedSdpLeaders, product } = params;
   const totalDp = wallets.reduce((sum, w) => sum + n(w.totalDp), 0);
   const totalWd = wallets.reduce((sum, w) => sum + n(w.totalWd), 0);
+  const totalDpCount = wallets.reduce((sum, w) => sum + (w.totalDpCount ?? 0), 0);
+  const totalWdCount = wallets.reduce((sum, w) => sum + (w.totalWdCount ?? 0), 0);
   // Login=Yes alone isn't enough — a wallet whose own Account Status reads
   // "Locked" is excluded from Balance Inside regardless (same gate as
   // getAgentBalances' own inline version above).
@@ -487,7 +501,7 @@ function computeBalanceFields(params: {
     wallets.filter((w) => w.isLoggedIn && w.walletTypeCode).map((w) => w.walletTypeCode as string)
   ));
 
-  return { totalDp, totalWd, totalTopUp: tx.topUp, totalSettlement: tx.settlement, balanceInside, companyBalance, agentWithdrawal, baseLimit, frozenAmount, availableLimit, sdpVsBalance, walletStatus, walletType };
+  return { totalDp, totalWd, totalDpCount, totalWdCount, totalTopUp: tx.topUp, totalSettlement: tx.settlement, balanceInside, companyBalance, agentWithdrawal, baseLimit, frozenAmount, availableLimit, sdpVsBalance, walletStatus, walletType };
 }
 
 // A Balance-page-only row: identical to AgentBalanceRow, plus displayName
@@ -539,6 +553,8 @@ async function getAgentBalancesForBalancePageUncached(product: Product): Promise
       balance: schema.agentWallets.balance,
       totalDp: schema.agentWallets.totalDp,
       totalWd: schema.agentWallets.totalWd,
+      totalDpCount: schema.agentWallets.totalDpCount,
+      totalWdCount: schema.agentWallets.totalWdCount,
       isLoggedIn: schema.agentWallets.isLoggedIn,
       accountStatus: schema.agentWallets.accountStatus,
       walletTypeCode: schema.walletTypes.code,
