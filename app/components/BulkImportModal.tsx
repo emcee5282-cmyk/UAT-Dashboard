@@ -1407,7 +1407,11 @@ export default function BulkImportModal({
       };
       setEstimateImportResult(record);
       setLastImport(record);
-      if (isBalanceTotals) setBalanceLastImports((prev) => ({ ...prev, [estimateKind]: record }));
+      if (isBalanceTotals) {
+        // Server cleared the other side (its last upload was over 20 min ago).
+        const otherKind: EstimateKind = estimateKind === 'dp' ? 'wd' : 'dp';
+        setBalanceLastImports((prev) => ({ ...prev, [estimateKind]: record, ...(result.otherSideUploaded ? {} : { [otherKind]: null }) }));
+      }
       setStep('complete');
       onImported?.();
     } catch (err) {
@@ -2697,6 +2701,11 @@ export default function BulkImportModal({
                   {isBalanceTotals ? `${estimateKind === 'wd' ? 'Total WD' : 'Total DP'} updated successfully!` : 'Opening Balance imported successfully!'}
                 </p>
                 <p className="mt-0.5 text-[12px] text-muted-foreground">{estimateImportResult.shopCount} shops {isBalanceTotals ? 'updated' : 'imported'}.</p>
+                {isBalanceTotals && !estimateOtherSideUploaded && estimateKind && (
+                  <p className="mt-1 text-[12px] font-medium text-amber-700 dark:text-amber-400">
+                    {estimateKind === 'dp' ? 'Total WD' : 'Total DP'} was cleared — its last upload was more than 20 minutes ago. Upload the {estimateKind === 'dp' ? 'Payout' : 'Deposit'} export too.
+                  </p>
+                )}
                 {!isBalanceTotals && !estimateOtherSideUploaded && estimateKind && (
                   <p className="mt-1 text-[12px] font-medium text-amber-700 dark:text-amber-400">
                     {estimateKind === 'dp' ? 'Withdrawal (WD)' : 'Deposit (DP)'} for this day isn&apos;t uploaded yet — upload the {estimateKind === 'dp' ? 'Payout' : 'Deposit'} export too.
