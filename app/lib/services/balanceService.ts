@@ -227,6 +227,10 @@ export type AgentBalanceRow = {
   // the Deposit/Payout uploads, balanceTxnService.ts); 0 for Cashout.
   totalDpCount: number;
   totalWdCount: number;
+  // Send Money only: Min DP from the "Manage Accounts" upload
+  // (account_min_dp, matched by Account Name = agentCode). null = not in
+  // the last uploaded file / never uploaded; always null for Cashout.
+  minDp: number | null;
   totalTopUp: number;
   totalSettlement: number;
   companyBalance: number;
@@ -270,6 +274,17 @@ function balanceCacheKey(product: Product): string {
 export function invalidateBalanceCache(): void {
   agentBalancesCache.invalidate();
   agentBalancesForBalancePageCache.invalidate();
+}
+
+// Send Money only — account_min_dp keyed by Account Name (accountMinDpService.ts
+// writes it; read here directly to avoid a circular import).
+async function readMinDpByAccount(product: Product): Promise<Map<string, number>> {
+  if (product !== 'sendmoney') return new Map();
+  const rows = await getDb()
+    .select({ accountName: schema.accountMinDp.accountName, minDp: schema.accountMinDp.minDp })
+    .from(schema.accountMinDp)
+    .where(eq(schema.accountMinDp.product, product));
+  return new Map(rows.map((r) => [r.accountName, Number(r.minDp)]));
 }
 
 export async function getAgentBalances(product: Product, options?: { force?: boolean }): Promise<AgentBalanceRow[]> {
@@ -347,6 +362,8 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
     txByAgent.set(t.agentId, bucket);
   }
 
+  const minDpByAccount = await readMinDpByAccount(product);
+
   return agentRows.map((agent) => {
     const wallets = walletsByAgent.get(agent.id) ?? [];
     const totalDp = wallets.reduce((sum, w) => sum + n(w.totalDp), 0);
@@ -415,6 +432,7 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
       totalWd,
       totalDpCount,
       totalWdCount,
+      minDp: minDpByAccount.get(agent.agentCode) ?? null,
       totalTopUp: tx.topUp,
       totalSettlement: tx.settlement,
       companyBalance,
@@ -639,6 +657,7 @@ async function getAgentBalancesForBalancePageUncached(product: Product): Promise
     linesByAgent.get(l.agentId)!.push(l);
   }
 
+  const minDpByAccount = await readMinDpByAccount(product);
   const results: AgentBalanceSplitRow[] = [];
 
   for (const agent of agentRows) {
@@ -675,6 +694,7 @@ async function getAgentBalancesForBalancePageUncached(product: Product): Promise
         sdp,
         openingBalance: opening,
         ...fields,
+        minDp: minDpByAccount.get(agent.agentCode) ?? null,
       });
       continue;
     }
@@ -714,6 +734,7 @@ async function getAgentBalancesForBalancePageUncached(product: Product): Promise
         sdp,
         openingBalance: opening,
         ...fields,
+        minDp: minDpByAccount.get(line.rawAgentName) ?? minDpByAccount.get(agent.agentCode) ?? null,
       });
     }
 
@@ -762,6 +783,7 @@ async function getAgentBalancesForBalancePageUncached(product: Product): Promise
           sdp: 0,
           openingBalance: 0,
           ...fields,
+          minDp: null,
         });
       }
     }

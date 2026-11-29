@@ -1027,6 +1027,25 @@ export const balanceTxnWalletSums = pgTable(
   (t) => [index('balance_txn_wallet_sums_kind_idx').on(t.product, t.kind)]
 );
 
+// Balance tab > Upload > "Manage Accounts" (Send Money) — each account's
+// Min DP Amount Limit from the Account-Ebanking export, keyed by the file's
+// own "Account Name" (= the Balance tab's Shop Name / agents.agent_code).
+// Blank / "N/A" in the file is stored as 300 (per instruction). The whole
+// product's set is replaced on every upload.
+export const accountMinDp = pgTable(
+  'account_min_dp',
+  {
+    id: serial('id').primaryKey(),
+    product: productEnum('product').notNull(),
+    accountName: text('account_name').notNull(),
+    minDp: numeric('min_dp', { precision: 18, scale: 2 }).notNull(),
+    fileName: text('file_name'),
+    uploadedBy: text('uploaded_by'),
+    uploadedAt: timestamp('uploaded_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('account_min_dp_product_account_uq').on(t.product, t.accountName)]
+);
+
 // Pending Balance > Stagnant Balances — one row per agent, a running streak
 // of consecutive Estimated Balance uploads where THIS agent's own upload
 // row had Withdrawal at 0 (or no row at all that upload). Deposit plays no

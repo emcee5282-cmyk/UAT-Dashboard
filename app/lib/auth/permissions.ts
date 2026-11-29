@@ -257,6 +257,7 @@ export const API_RULES: ApiRule[] = [
   { prefix: '/api/v2/import/topup', read: [act('topup', 'upload')], write: [act('topup', 'upload')] },
   { prefix: '/api/v2/import/balance-limit', read: [act('balance', 'upload')], write: [act('balance', 'upload')] },
   { prefix: '/api/v2/sendmoney/balance-txn', read: [act('balance', 'upload')], write: [act('balance', 'upload')] },
+  { prefix: '/api/v2/sendmoney/account-min-dp', read: [act('balance', 'upload')], write: [act('balance', 'upload')] },
   {
     prefix: '/api/v2/import/existing-records',
     read: [act('opening', 'upload'), act('settlement', 'upload'), act('topup', 'upload'), act('balance', 'upload')],
