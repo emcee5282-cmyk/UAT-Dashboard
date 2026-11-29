@@ -58,12 +58,7 @@ const WEBHOOK_STATUS_LABEL = {
   STOPPED: "STOPPED",
   MAKEUP_FAILED: "MAKE UP FAILED",
   DP_NOT_FOUND: "MAKE UP FAILED",
-  ERROR: "ERROR",
-  // Never posted to the webhook (not in WEBHOOK_STATUSES) — only seen in
-  // the HTTP /approve response, which uses the same payload shape.
-  DP_AMBIGUOUS: "CHECK MANUALLY",
-  DRY_RUN: "TEST ONLY",
-  BUSY: "ALREADY PROCESSING"
+  ERROR: "ERROR"
 };
 
 // Structured per-field JSON (not the raw Telegram reply text) — so a
@@ -95,17 +90,26 @@ function buildWebhookPayload(req, result) {
   if (result.status === "ERROR") {
     return { ...base, Remarks: result.error || "Unknown error" };
   }
-  if (result.status === "DP_AMBIGUOUS") {
-    return { ...base, Remarks: `${result.count} deposits match this Transaction ID. No action taken.` };
-  }
-  if (result.status === "DRY_RUN") {
-    return { ...base, Remarks: `Test only — would make up. SBO status: ${result.sboStatusBefore || "-"}` };
-  }
-  if (result.status === "BUSY") {
-    return { ...base, Remarks: "This request is already being processed." };
-  }
   // STOPPED / MAKEUP_FAILED
   return { ...base, Remarks: result.reason };
+}
+
+// HTTP /approve response only (the webhook keeps buildWebhookPayload):
+//   { "Status": "ALREADY APPROVED | No action taken.", "Success DP ID": "D1444889966" }
+// "Status" = webhook label + " | " + webhook Remarks; "Success DP ID" only
+// when the outcome has one (approved / already approved).
+function buildHttpResult(req, result) {
+  const extra = {
+    DP_AMBIGUOUS: ["CHECK MANUALLY", `${result.count} deposits match this Transaction ID. No action taken.`],
+    DRY_RUN: ["TEST ONLY", `Would make up. SBO status: ${result.sboStatusBefore || "-"}`],
+    BUSY: ["ALREADY PROCESSING", "This request is already being processed."]
+  }[result.status];
+  const payload = buildWebhookPayload(req, result);
+  const label = extra ? extra[0] : payload.Status;
+  const remarks = extra ? extra[1] : (payload.Remarks || "-");
+  const out = { Status: `${label} | ${remarks}` };
+  if (payload["Success DP ID"] !== undefined) out["Success DP ID"] = payload["Success DP ID"];
+  return out;
 }
 
 // Never blocks or fails the Telegram reply — logged and swallowed on error.
@@ -287,7 +291,7 @@ if (safety.httpPort) {
         const requests = parseRequests(body);
         if (requests.length === 0) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ Status: "ERROR", Remarks: "No valid RefCode/Amount/Transaction ID request found in the body." }));
+          res.end(JSON.stringify({ error: "No valid RefCode/Amount/Transaction ID request found in the body." }));
           return;
         }
 
@@ -297,7 +301,7 @@ if (safety.httpPort) {
         if (!safety.secretKey || !containsSecretKey(body, safety.secretKey)) {
           console.log("[BOT] Rejected HTTP request — secret key mismatch.");
           res.writeHead(401, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ Status: "ERROR", Remarks: "Unauthorized." }));
+          res.end(JSON.stringify({ error: "Unauthorized." }));
           return;
         }
 
@@ -322,15 +326,14 @@ if (safety.httpPort) {
           }
         }
 
-        // Same flat shape as the webhook callback (buildWebhookPayload):
-        // one request -> one object, several -> an array of them.
-        const payloads = results.map(({ request, result }) => buildWebhookPayload(request, result));
+        // One request -> one object; several -> an array of them.
+        const out = results.map(({ request, result }) => buildHttpResult(request, result));
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(payloads.length === 1 ? payloads[0] : payloads));
+        res.end(JSON.stringify(out.length === 1 ? out[0] : out));
       } catch (error) {
         console.error("[BOT] HTTP handler error:", error);
         res.writeHead(500, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ Status: "ERROR", Remarks: "Internal error." }));
+        res.end(JSON.stringify({ error: "Internal error." }));
       }
     });
   });
