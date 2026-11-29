@@ -364,9 +364,9 @@ type BulkImportModalProps = {
   // endpoint itself. Requires allowEstimateMode.
   estimateVariant?: 'opening' | 'balanceTotals';
   initialEstimateKind?: EstimateKind;
-  // balanceTotals only — "Balance Limit" picked; the page swaps back to
-  // BalanceLimitUploadModal.
-  onPickBalanceLimit?: () => void;
+  // balanceTotals only — "Balance Limit" or "Manage Accounts" picked; the
+  // page swaps back to BalanceLimitUploadModal with that choice selected.
+  onPickBalanceLimit?: (kind: 'balancelimit' | 'accounts') => void;
 };
 
 export default function BulkImportModal({
@@ -1713,7 +1713,7 @@ export default function BulkImportModal({
                   value={estimateKind}
                   onChange={(kind) => {
                     setScanError(null);
-                    if (kind === 'balancelimit') onPickBalanceLimit?.();
+                    if (kind === 'balancelimit' || kind === 'accounts') onPickBalanceLimit?.(kind);
                     else setEstimateKind(kind);
                   }}
                 />

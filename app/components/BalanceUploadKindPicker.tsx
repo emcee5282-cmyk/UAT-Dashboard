@@ -1,24 +1,25 @@
 'use client';
 
-// Send Money Balance page upload — "What is this file?" with 3 choices. Shown
+// Send Money Balance page upload — "What is this file?" with 4 choices. Shown
 // at the top of both upload wizards (BalanceLimitUploadModal for Balance
-// Limit, BulkImportModal's balance-totals variant for DP/WD) so switching
+// Limit + Manage Accounts, BulkImportModal's balance-totals variant for DP/WD) so switching
 // choice swaps the wizard underneath. Same card look as the Estimated
 // Balance DP/WD picker (BulkImportModal). Nothing is preselected: a file
 // can't be chosen until one is picked.
-export type BalanceUploadKind = 'balancelimit' | 'dp' | 'wd';
+export type BalanceUploadKind = 'balancelimit' | 'dp' | 'wd' | 'accounts';
 
 const OPTIONS: { kind: BalanceUploadKind; label: string }[] = [
   { kind: 'balancelimit', label: 'Balance Limit' },
   { kind: 'dp', label: 'Deposit (DP)' },
   { kind: 'wd', label: 'Withdrawal (WD)' },
+  { kind: 'accounts', label: 'Manage Accounts' },
 ];
 
 export default function BalanceUploadKindPicker({ value, onChange }: { value: BalanceUploadKind | null; onChange: (kind: BalanceUploadKind) => void }) {
   return (
     <div className="mb-3.5">
       <p className="mb-1.5 text-[11px] font-semibold text-muted-foreground">What is this file? <span className="text-rose-600 dark:text-rose-400">*</span></p>
-      <div role="radiogroup" aria-label="Upload file type" className="grid grid-cols-3 gap-2">
+      <div role="radiogroup" aria-label="Upload file type" className="grid grid-cols-4 gap-2">
         {OPTIONS.map(({ kind, label }) => {
           const selected = value === kind;
           return (

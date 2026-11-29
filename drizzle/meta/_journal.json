@@ -344,6 +344,13 @@
       "when": 1793400000000,
       "tag": "0050_balance_txn_wallet_sums",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1793500000000,
+      "tag": "0051_account_min_dp",
+      "breakpoints": true
     }
   ]
 }

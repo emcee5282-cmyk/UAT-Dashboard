@@ -86,6 +86,9 @@ type MergedRow = OpeningRow & {
   // uploads, app/lib/services/balanceTxnService.ts).
   agentDpCount: number;
   agentWdCount: number;
+  // Min DP from Upload > Manage Accounts (Account-Ebanking export; blank/N/A
+  // there = 300). null = shop not in the last uploaded file.
+  minDp: number | null;
   totalTopUp: number;
   totalStlm: number;
   balanceInside: number;
@@ -100,6 +103,12 @@ type MergedRow = OpeningRow & {
 // Transaction count — whole number with thousands separators, "−" for 0.
 function displayCount(val: number): string {
   return val > 0 ? val.toLocaleString('en-US') : '−';
+}
+
+// Min DP: whole amount as uploaded ("5,000"); "−" when the shop isn't in the
+// last Manage Accounts file.
+function displayMinDp(val: number | null): string {
+  return val === null ? '−' : val.toLocaleString('en-US', { maximumFractionDigits: 2 });
 }
 
 function displayNum(val: string | number | null | undefined): string {
@@ -206,6 +215,7 @@ const COLUMN_IDS = {
   BRAND: 'brand',
   LEADER: 'leader',
   WALLET_NAME: 'walletName',
+  MIN_DP: 'minDp',
   WALLET_TYPE: 'walletType',
   SDP: 'sdp',
   OPENING: 'opening',
@@ -242,6 +252,7 @@ const DEFAULT_COLUMNS: ColumnDef[] = [
   { key: COLUMN_IDS.BRAND, label: 'Brand', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.BRAND), sortable: true, hideable: true, align: 'left' },
   { key: COLUMN_IDS.LEADER, label: 'Leader', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.LEADER), sortable: true, hideable: true, align: 'left' },
   { key: COLUMN_IDS.WALLET_NAME, label: 'Shop Name', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.WALLET_NAME), sortable: true, hideable: true, align: 'left' },
+  { key: COLUMN_IDS.MIN_DP, label: 'Min DP', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.MIN_DP), sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.WALLET_TYPE, label: 'Type', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.WALLET_TYPE), sortable: true, hideable: true, align: 'left' },
   { key: COLUMN_IDS.SDP, label: 'SDP', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.SDP), sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.OPENING, label: 'Opening', visible: !DEFAULT_HIDDEN.includes(COLUMN_IDS.OPENING), sortable: true, hideable: true, align: 'right' },
@@ -315,6 +326,7 @@ function getColumnDisplayText(row: MergedRow, key: ColumnKey): string {
     case 'brand': return displayBrand(row.brand);
     case 'leader': return toProperCase(row.leader);
     case 'walletName': return row.agentName;
+    case 'minDp': return displayMinDp(row.minDp);
     case 'walletType': return row.walletType;
     case 'sdp': return sdpDisplay(row);
     case 'opening': return displayNum(row.openingBal);
@@ -770,6 +782,8 @@ function renderCell(row: MergedRow, key: ColumnKey, colWidthsPx?: Partial<Record
       const color = isZero ? 'text-[#111827] dark:text-[#E5E7EB]' : 'text-rose-600 dark:text-rose-400';
       return <td key={key} style={cellStyle} className={`${baseNoColor} tabular-nums ${color}`}>{isZero ? formatted : `-${formatted}`}</td>;
     }
+    case 'minDp':
+      return <td key={key} style={cellStyle} className={`${base} tabular-nums`}>{displayMinDp(row.minDp)}</td>;
     case 'dpCount':
       return <td key={key} style={cellStyle} className={`${base} tabular-nums`}>{displayCount(row.agentDpCount)}</td>;
     case 'wdCount':
@@ -855,7 +869,7 @@ export default function SendMoneyAgentBalance() {
   // each wizard swaps between BalanceLimitUploadModal and the DP/WD
   // transaction wizard (BulkImportModal, balanceTotals variant).
   const [txnUploadKind, setTxnUploadKind] = useState<'dp' | 'wd' | null>(null);
-  const [balanceLimitPreselected, setBalanceLimitPreselected] = useState(false);
+  const [balanceLimitPreselected, setBalanceLimitPreselected] = useState<'balancelimit' | 'accounts' | null>(null);
 
   const [walletStatusFilter, setWalletStatusFilter] = useState<Record<string, boolean>>(
     () => Object.fromEntries(SENDMONEY_WALLET_STATUS_OPTIONS.map((status) => [status, true]))
@@ -960,6 +974,7 @@ export default function SendMoneyAgentBalance() {
           agentTotalWD: row.totalWd,
           agentDpCount: row.totalDpCount ?? 0,
           agentWdCount: row.totalWdCount ?? 0,
+          minDp: row.minDp ?? null,
           totalTopUp: row.totalTopUp,
           totalStlm: row.totalSettlement,
           balanceInside: row.balanceInside,
@@ -1142,6 +1157,7 @@ export default function SendMoneyAgentBalance() {
           // Sheets path (not the live Postgres path) has no count source.
           agentDpCount: 0,
           agentWdCount: 0,
+          minDp: null,
           totalTopUp,
           totalStlm,
           balanceInside,
@@ -1445,6 +1461,8 @@ export default function SendMoneyAgentBalance() {
             return row.agentTotalDP;
           case 'totalWD':
             return row.agentTotalWD;
+          case 'minDp':
+            return row.minDp ?? -1;
           case 'dpCount':
             return row.agentDpCount;
           case 'wdCount':
@@ -1507,6 +1525,8 @@ export default function SendMoneyAgentBalance() {
           return exportNum(row.agentTotalDP);
         case 'totalWD':
           return exportNum(row.agentTotalWD);
+        case 'minDp':
+          return row.minDp ?? '';
         case 'dpCount':
           return row.agentDpCount;
         case 'wdCount':
@@ -1768,7 +1788,7 @@ export default function SendMoneyAgentBalance() {
                 <div className="ml-[10px] flex shrink-0 items-center gap-[10px]">
                   {canUpload && (
                     <div className="relative">
-                      <button type="button" ref={uploadButtonRef} onClick={() => { setBalanceLimitPreselected(false); setBalanceLimitModalOpen(true); }} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
+                      <button type="button" ref={uploadButtonRef} onClick={() => { setBalanceLimitPreselected(null); setBalanceLimitModalOpen(true); }} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
                         <Upload size={13} />
                         <span className="hidden @min-[1000px]/toolbar:inline">Upload</span>
                       </button>
@@ -2035,7 +2055,7 @@ export default function SendMoneyAgentBalance() {
         agentRoster={rows.map((row) => row.agentName)}
         accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
         onImported={fetchData}
-        preselectBalanceLimit={balanceLimitPreselected}
+        preselectKind={balanceLimitPreselected}
         onPickTxnKind={(kind) => { setBalanceLimitModalOpen(false); setTxnUploadKind(kind); }}
       />
 
@@ -2057,7 +2077,7 @@ export default function SendMoneyAgentBalance() {
         estimateExtractShopName={extractSendMoneyShopName}
         product="sendmoney"
         onImported={fetchData}
-        onPickBalanceLimit={() => { setTxnUploadKind(null); setBalanceLimitPreselected(true); setBalanceLimitModalOpen(true); }}
+        onPickBalanceLimit={(kind) => { setTxnUploadKind(null); setBalanceLimitPreselected(kind); setBalanceLimitModalOpen(true); }}
       />
     </div>
   );

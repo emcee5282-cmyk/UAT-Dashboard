@@ -31,6 +31,11 @@ import { parseWorkbookFile } from '../lib/xlsxParser';
 import { mapBalanceLimitRows, mergeOldRows, type BalanceLimitRow } from '../lib/balanceLimitParser';
 import { isValidNumericCell } from '../lib/uploadValidation';
 import BalanceUploadKindPicker from './BalanceUploadKindPicker';
+import { parseAccountMinDp, DEFAULT_MIN_DP, type ParsedAccountMinDp } from '../lib/accountMinDpParser';
+
+// Send Money's picker also offers "Manage Accounts" (Min DP per account,
+// Account-Ebanking export) — same wizard, its own parse/preview/import.
+type WizardKind = 'balancelimit' | 'accounts';
 
 type Product = 'cashout' | 'sendmoney';
 type Step = 'upload' | 'scanning' | 'validation' | 'importing' | 'complete';
@@ -86,9 +91,9 @@ type BalanceLimitUploadModalProps = {
   // picker on the Upload step. Picking DP or WD calls onPickTxnKind so the
   // page swaps to the transaction upload wizard (BulkImportModal).
   onPickTxnKind?: (kind: 'dp' | 'wd') => void;
-  // Opened by switching back from the DP/WD wizard — Balance Limit is
-  // already the chosen kind.
-  preselectBalanceLimit?: boolean;
+  // Opened by switching back from the DP/WD wizard — that choice (Balance
+  // Limit or Manage Accounts) is already picked.
+  preselectKind?: WizardKind | null;
 };
 
 export default function BalanceLimitUploadModal({
@@ -100,11 +105,14 @@ export default function BalanceLimitUploadModal({
   accentButtonClassName,
   onImported,
   onPickTxnKind,
-  preselectBalanceLimit = false,
+  preselectKind = null,
 }: BalanceLimitUploadModalProps) {
   const showKindPicker = onPickTxnKind !== undefined;
-  const [balanceLimitPicked, setBalanceLimitPicked] = useState(preselectBalanceLimit);
-  const uploadLocked = showKindPicker && !balanceLimitPicked;
+  const [pickedKind, setPickedKind] = useState<WizardKind | null>(preselectKind);
+  const uploadLocked = showKindPicker && pickedKind === null;
+  const isAccounts = showKindPicker && pickedKind === 'accounts';
+  const [accountsParsed, setAccountsParsed] = useState<ParsedAccountMinDp | null>(null);
+  const [accountsResult, setAccountsResult] = useState<{ savedCount: number; matchedCount: number; unmatchedCount: number } | null>(null);
   const [step, setStep] = useState<Step>('upload');
   const [dragActive, setDragActive] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -138,6 +146,8 @@ export default function BalanceLimitUploadModal({
     setIssuesExpanded(false);
     setImportError(null);
     setImportResult(null);
+    setAccountsParsed(null);
+    setAccountsResult(null);
     setImportedAt(null);
     setImportProgress(0);
     if (importProgressTimerRef.current) {
@@ -152,7 +162,7 @@ export default function BalanceLimitUploadModal({
     if (isOpen) {
       setRendered(true);
       setClosing(false);
-      setBalanceLimitPicked(preselectBalanceLimit);
+      setPickedKind(preselectKind);
     } else if (rendered) {
       setClosing(true);
       const timer = setTimeout(() => { setRendered(false); resetWizardState(); }, 120);
@@ -166,6 +176,39 @@ export default function BalanceLimitUploadModal({
     let cancelled = false;
     setScanMessageIndex(0);
     setScanError(null);
+
+    if (isAccounts) {
+      (async () => {
+        let parsedAccounts: ParsedAccountMinDp | null = null;
+        let failure: string | null = null;
+        try {
+          const { allRows } = await parseWorkbookFile(file);
+          parsedAccounts = parseAccountMinDp(allRows[0] ?? [], allRows.slice(1));
+          if (parsedAccounts.accounts.length === 0 && parsedAccounts.invalid.length === 0) {
+            throw new Error('No Send Money accounts found in this file — upload the Account-Ebanking export for CPS_G3.');
+          }
+        } catch (err) {
+          failure = err instanceof Error ? err.message : 'Could not read this file.';
+        }
+        for (let i = 0; i < SCAN_MESSAGES.length; i++) {
+          if (cancelled) return;
+          setScanMessageIndex(i);
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((resolve) => setTimeout(resolve, 180));
+        }
+        if (cancelled) return;
+        if (failure || !parsedAccounts) {
+          setScanError(failure ?? 'Could not read this file.');
+          setStep('upload');
+          return;
+        }
+        setAccountsParsed(parsedAccounts);
+        setRows([]);
+        setIssues(parsedAccounts.invalid.map((x) => ({ row: x.row, shopCode: x.name, field: 'Min DP Amount Limit', value: x.value, issue: 'Invalid number format' })));
+        setStep('validation');
+      })();
+      return () => { cancelled = true; };
+    }
 
     (async () => {
       let parsedRows: BalanceLimitRow[] = [];
@@ -245,8 +288,9 @@ export default function BalanceLimitUploadModal({
     handleFileSelected(event.dataTransfer.files?.[0]);
   }, [handleFileSelected]);
 
-  const readyCount = rows.length - issues.length;
-  const canContinue = issues.length === 0 && rows.length > 0;
+  const totalCount = isAccounts ? (accountsParsed ? accountsParsed.accounts.length + accountsParsed.invalid.length : 0) : rows.length;
+  const readyCount = totalCount - issues.length;
+  const canContinue = issues.length === 0 && totalCount > 0;
 
   const handleImportStart = useCallback(async () => {
     if (!file) return;
@@ -267,6 +311,29 @@ export default function BalanceLimitUploadModal({
     // server processing (parse/validate/write) as one wall-clock number;
     // the server's own console.time breakdown (balanceLimitService.ts)
     // shows where inside that time actually goes.
+    if (isAccounts) {
+      try {
+        const res = await fetch('/api/v2/sendmoney/account-min-dp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accounts: accountsParsed?.accounts ?? [], fileName: file.name }),
+        });
+        const result = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(result?.error || 'Import failed.');
+        if (importProgressTimerRef.current) { clearInterval(importProgressTimerRef.current); importProgressTimerRef.current = null; }
+        setImportProgress(100);
+        setAccountsResult({ savedCount: result.savedCount, matchedCount: result.matchedCount, unmatchedCount: result.unmatchedCount });
+        setImportedAt(new Date());
+        setStep('complete');
+        onImported?.();
+      } catch (err) {
+        if (importProgressTimerRef.current) { clearInterval(importProgressTimerRef.current); importProgressTimerRef.current = null; }
+        setImportError(err instanceof Error ? err.message : 'Import failed.');
+        setStep('validation');
+      }
+      return;
+    }
+
     console.time('[BalanceLimit] upload+import round-trip');
     try {
       const formData = new FormData();
@@ -296,7 +363,7 @@ export default function BalanceLimitUploadModal({
       setImportError(err instanceof Error ? err.message : 'Import failed.');
       setStep('validation');
     }
-  }, [file, product, onImported]);
+  }, [file, product, onImported, isAccounts, accountsParsed]);
 
   const downloadReport = useCallback(() => {
     const headers = ['Row', 'Shop Code', 'Field', 'Invalid Value', 'Issue'];
@@ -332,7 +399,7 @@ export default function BalanceLimitUploadModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Bulk Import Balance Limit"
+        aria-label={isAccounts ? 'Manage Accounts' : 'Bulk Import Balance Limit'}
         onClick={(e) => e.stopPropagation()}
         className={MODAL_WIDE_CARD_CLASS(closing)}
         style={{ '--product-accent': '#4f46e5', '--product-accent-soft': 'rgba(79, 70, 229, 0.08)' } as CSSProperties}
@@ -341,7 +408,7 @@ export default function BalanceLimitUploadModal({
           <div className="flex items-center gap-2.5">
             <span className={MODAL_GLYPH_CLASS} style={MODAL_GLYPH_STYLE}><Upload size={16} /></span>
             <div>
-              <h2 className="text-[16px] font-bold text-foreground">Bulk Import Balance Limit</h2>
+              <h2 className="text-[16px] font-bold text-foreground">{isAccounts ? 'Manage Accounts' : 'Bulk Import Balance Limit'}</h2>
               <p className="mt-0.5 text-[12px] text-muted-foreground">
                 {{
                   upload: 'Upload a spreadsheet to begin.',
@@ -389,10 +456,10 @@ export default function BalanceLimitUploadModal({
             <>
               {showKindPicker && (
                 <BalanceUploadKindPicker
-                  value={balanceLimitPicked ? 'balancelimit' : null}
+                  value={pickedKind}
                   onChange={(kind) => {
                     setScanError(null);
-                    if (kind === 'balancelimit') setBalanceLimitPicked(true);
+                    if (kind === 'balancelimit' || kind === 'accounts') setPickedKind(kind);
                     else onPickTxnKind?.(kind);
                   }}
                 />
@@ -410,7 +477,11 @@ export default function BalanceLimitUploadModal({
               >
                 <span className={MODAL_GLYPH_CLASS} style={MODAL_GLYPH_STYLE}><Upload size={17} /></span>
                 <p className="mt-1 text-[13.5px] font-bold text-foreground">Drag &amp; drop your Excel file here</p>
-                <p className="text-[11.5px] text-muted-foreground">or click to browse · Supports Balance Limit ({product === 'cashout' ? 'Cashout' : 'Send Money'}) (.xlsx)</p>
+                <p className="text-[11.5px] text-muted-foreground">
+                  {isAccounts
+                    ? 'or click to browse · Supports Account-Ebanking export (Send Money) (.xlsx)'
+                    : `or click to browse · Supports Balance Limit (${product === 'cashout' ? 'Cashout' : 'Send Money'}) (.xlsx)`}
+                </p>
                 <input ref={fileInputRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={(e) => handleFileSelected(e.target.files?.[0])} />
               </div>
               {scanError && (
@@ -438,7 +509,7 @@ export default function BalanceLimitUploadModal({
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white"><FileSpreadsheet size={18} /></div>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-semibold text-foreground">{file?.name}</p>
-                  <p className="text-[11px] text-muted-foreground">{file ? (file.size / 1024).toFixed(0) : 0} KB · {rows.length} rows · Modified {file ? new Date(file.lastModified).toLocaleDateString() : ''}</p>
+                  <p className="text-[11px] text-muted-foreground">{file ? (file.size / 1024).toFixed(0) : 0} KB · {totalCount.toLocaleString()} {isAccounts ? 'accounts' : 'rows'} · Modified {file ? new Date(file.lastModified).toLocaleDateString() : ''}</p>
                 </div>
                 <button type="button" onClick={resetWizardState} aria-label="Remove file" className="shrink-0 rounded-lg p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
                   <X size={16} />
@@ -448,7 +519,7 @@ export default function BalanceLimitUploadModal({
               <div className="mt-2.5 grid grid-cols-3 gap-2">
                 <div className="flex items-center gap-2 rounded-[14px] border border-border p-1.5">
                   <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground"><FileSpreadsheet size={12} /></div>
-                  <div className="min-w-0"><p className="text-[14px] font-bold tabular-nums text-foreground">{rows.length.toLocaleString()}</p><p className="text-[10px] text-muted-foreground">Total Records</p></div>
+                  <div className="min-w-0"><p className="text-[14px] font-bold tabular-nums text-foreground">{totalCount.toLocaleString()}</p><p className="text-[10px] text-muted-foreground">{isAccounts ? 'Total Accounts' : 'Total Records'}</p></div>
                 </div>
                 <div className="flex items-center gap-2 rounded-[14px] border border-border p-1.5">
                   <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400"><CheckCircle2 size={12} /></div>
@@ -521,9 +592,21 @@ export default function BalanceLimitUploadModal({
                 </div>
               )}
 
+              {isAccounts && accountsParsed && (
+                <div className="mt-3 rounded-lg border border-border bg-muted/20 px-3 py-2 text-[11px] leading-relaxed text-foreground">
+                  <p>Min DP is read from the <span className="font-semibold">Min DP Amount Limit</span> column.</p>
+                  <p className="text-muted-foreground">
+                    {accountsParsed.defaultedCount.toLocaleString()} account{accountsParsed.defaultedCount === 1 ? '' : 's'} with a blank or N/A Min DP will show {DEFAULT_MIN_DP}.
+                    {accountsParsed.skippedCount > 0 && ` ${accountsParsed.skippedCount.toLocaleString()} non-Send Money row${accountsParsed.skippedCount === 1 ? '' : 's'} left out.`}
+                  </p>
+                </div>
+              )}
+
               <div className="mt-3 flex items-center gap-1.5 rounded-lg bg-yellow-50 px-3 py-2 text-[11px] font-medium text-yellow-700 dark:bg-yellow-500/10 dark:text-yellow-400">
                 <AlertCircle size={13} className="shrink-0" />
-                This replaces the entire current Balance Limit dataset for {product === 'cashout' ? 'Cashout' : 'Send Money'} — any shop not in this file will show no wallet data after import.
+                {isAccounts
+                  ? 'This replaces every current Min DP for Send Money — a shop not in this file will show “−” after import.'
+                  : `This replaces the entire current Balance Limit dataset for ${product === 'cashout' ? 'Cashout' : 'Send Money'} — any shop not in this file will show no wallet data after import.`}
               </div>
             </div>
           )}
@@ -542,6 +625,23 @@ export default function BalanceLimitUploadModal({
               <p className="mt-2 text-[11px] font-semibold tabular-nums text-[color:var(--ui-accent)]">
                 {Math.round(Math.min(importProgress, 100))}%
               </p>
+            </div>
+          )}
+
+          {step === 'complete' && accountsResult && (
+            <div className="flex h-full flex-col">
+              <div className="flex flex-col items-center justify-center gap-1.5 pb-4 pt-2 text-center">
+                <div className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-indigo-50 text-indigo-600 shadow-[0_4px_14px_-2px_rgba(79,70,229,0.35)] dark:bg-indigo-500/15 dark:text-indigo-400">
+                  <CheckCircle2 size={22} />
+                </div>
+                <p className="text-[15px] font-bold text-foreground">Min DP Updated</p>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-[14px] border border-border p-3"><p className="text-[10px] text-muted-foreground">Shops Updated</p><p className="mt-0.5 text-[14px] font-bold tabular-nums text-foreground">{accountsResult.matchedCount.toLocaleString()}</p></div>
+                <div className="rounded-[14px] border border-border p-3"><p className="text-[10px] text-muted-foreground">Not on Balance Tab</p><p className="mt-0.5 text-[14px] font-bold tabular-nums text-foreground">{accountsResult.unmatchedCount.toLocaleString()}</p></div>
+                <div className="rounded-[14px] border border-border p-3"><p className="text-[10px] text-muted-foreground">Accounts Saved</p><p className="mt-0.5 text-[13px] font-semibold tabular-nums text-foreground">{accountsResult.savedCount.toLocaleString()}</p></div>
+                <div className="rounded-[14px] border border-border p-3"><p className="text-[10px] text-muted-foreground">Imported At</p><p className="mt-0.5 text-[13px] font-semibold text-foreground">{importedAt ? importedAt.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}</p></div>
+              </div>
             </div>
           )}
 
