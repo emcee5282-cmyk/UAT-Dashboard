@@ -534,10 +534,14 @@ export default function BulkImportModal({
     return isBalanceTotals ? today : previousDay(today);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [estimateParsed, isBalanceTotals]);
-  const estimateActivityCount = estimateCountByDate[estimateActivityDate] ?? 0;
+  // Send Money Total DP/WD counts every Successful row, whatever its date —
+  // an upload after the 2 AM rollover still takes yesterday's export.
+  const estimateActivityCount = isBalanceTotals
+    ? Object.values(estimateCountByDate).reduce((s, c) => s + c, 0)
+    : (estimateCountByDate[estimateActivityDate] ?? 0);
   // Estimate Mode needs a DP/WD choice before any file can be picked.
   const uploadLocked = estimateMode && estimateKind === null;
-  const estimateOtherDateCount = Object.entries(estimateCountByDate).reduce((s, [d, c]) => (d === estimateActivityDate ? s : s + c), 0);
+  const estimateOtherDateCount = isBalanceTotals ? 0 : Object.entries(estimateCountByDate).reduce((s, [d, c]) => (d === estimateActivityDate ? s : s + c), 0);
 
   // Fetched as soon as the modal opens (not gated behind ticking the
   // checkbox) so Last Import is ready the instant Estimate Mode is checked —
@@ -931,7 +935,7 @@ export default function BulkImportModal({
           const shopsRes = await fetch(`${estimateShopsUrl}?t=${Date.now()}`);
           const shopsBody: { shops?: EstimateShopCheck['shops'] } | null = shopsRes.ok ? await shopsRes.json().catch(() => null) : null;
           if (!shopsBody?.shops) throw new Error('Could not load the shop list to check this file. Please try again.');
-          shopCheck = { activityDate: estimateActivityDate, shops: shopsBody.shops };
+          shopCheck = { activityDate: isBalanceTotals ? null : estimateActivityDate, shops: shopsBody.shops };
           result = parseEstimateTransactions(headerRow, dataRows, estimateKind, estimateExtractShopName!, estimateAllowedWalletTypes, new Set(), shopCheck);
         } catch (err) {
           failure = err instanceof Error ? err.message : 'Could not read this file.';
@@ -1908,11 +1912,21 @@ export default function BulkImportModal({
                   ? 'border-border bg-muted/20 text-foreground'
                   : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400'
               }`}>
-                <p>
-                  Counts for <span className="font-semibold">{formatEstimateDay(estimateActivityDate)}</span>
-                  {' '}(by Updated Time): <span className="font-semibold tabular-nums">{estimateActivityCount.toLocaleString()}</span> transactions.
-                </p>
-                {estimateActivityCount === 0 && (
+                {isBalanceTotals ? (
+                  <p>
+                    Counts every Successful transaction in the file:{' '}
+                    <span className="font-semibold tabular-nums">{estimateActivityCount.toLocaleString()}</span> transactions.
+                  </p>
+                ) : (
+                  <p>
+                    Counts for <span className="font-semibold">{formatEstimateDay(estimateActivityDate)}</span>
+                    {' '}(by Updated Time): <span className="font-semibold tabular-nums">{estimateActivityCount.toLocaleString()}</span> transactions.
+                  </p>
+                )}
+                {isBalanceTotals && estimateActivityCount === 0 && (
+                  <p className="mt-0.5">No Successful transactions in this file — nothing to import.</p>
+                )}
+                {!isBalanceTotals && estimateActivityCount === 0 && (
                   <p className="mt-0.5">No transactions in this file are dated {formatEstimateDay(estimateActivityDate)} — nothing to import. Dates found: {Object.keys(estimateCountByDate).sort().map(formatEstimateDay).join(', ') || 'none'}.</p>
                 )}
                 {estimateOtherDateCount > 0 && (

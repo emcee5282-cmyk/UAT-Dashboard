@@ -138,3 +138,12 @@ test('Deposit P2P rows (Vendor/Deposit Type "P2P", "-" or blank To Account) and 
   assert.equal(r.notSuccessfulCount, 3);
   assert.equal(r.detectedErrors, 0);
 });
+
+test('shopCheck with activityDate null flags unaddable rows on every day', () => {
+  const rows = [
+    dep('01712345678 - D-M1AG-L1-ZZ999-BK', 100, '15/11/2026 10:00:00'),
+    dep('01712345678 - D-M1AG-L1-ZZ998-BK', 100, '16/11/2026 10:00:00'),
+  ];
+  const r = parseEstimateTransactions(DEP, rows, 'dp', extract, undefined, new Set(), { activityDate: null, shops: {} });
+  assert.equal(r.detectedErrors, 2);
+});

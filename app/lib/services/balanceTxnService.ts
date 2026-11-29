@@ -13,7 +13,7 @@
 import { eq, and, sql } from 'drizzle-orm';
 import { getDb } from '../db/client';
 import * as schema from '../db/schema';
-import { formatEstimateDay, type EstimateKind } from '../estimateTransactions';
+import { type EstimateKind } from '../estimateTransactions';
 import { formatUploadTimestamp } from '../estimatedOpening';
 import { resolveOldAccount } from '../balanceLimitParser';
 import { extractRealShopName, extractSendMoneyShopName, extractOpeningWalletTypeSuffix } from '../realShopName';
@@ -170,8 +170,8 @@ export async function applyBalanceTxnTotals(tx: Tx, product: Product, kind: Esti
   return { walletCount: entries.length, unattachedCount, shopCount: shops.size };
 }
 
-// Body from the browser: one export's per-wallet, per-day sums. Only the
-// current business day's sums are kept; a file with none is rejected.
+// Body from the browser: one export's per-wallet, per-day sums. Every
+// Successful row counts regardless of date; a file with none is rejected.
 export async function importBalanceTxnUpload(
   product: Product,
   kind: unknown,
@@ -184,13 +184,11 @@ export async function importBalanceTxnUpload(
 
   const uploadedAtDate = new Date();
   const businessDate = toDateOnlyString(uploadedAtDate);
-  const dayWallets = wallets.filter((w) => w.date === businessDate);
-  if (dayWallets.length === 0) {
-    const countByDate = new Map<string, number>();
-    for (const w of wallets) countByDate.set(w.date, (countByDate.get(w.date) ?? 0) + w.count);
-    const found = Array.from(countByDate.entries()).sort().map(([d, c]) => `${formatEstimateDay(d)} (${c.toLocaleString()})`).join(', ');
-    throw new Error(`No transactions in this file have an Updated Time on ${formatEstimateDay(businessDate)} (today's business day). Dates in this file: ${found || 'none'}.`);
-  }
+  // No date filter: every Successful transaction in the file counts, so an
+  // upload after the 2 AM rollover still takes yesterday's export. Each row
+  // keeps its own Updated Time day in business_date for reference.
+  const dayWallets = wallets;
+  if (dayWallets.length === 0) throw new Error('No Successful transactions in this file — nothing to import.');
 
   // Wrong-product guard, same as the Estimated upload: Cashout wallets read
   // "...-M1AG-..." and Send Money's "...-M1PS3-...".
@@ -203,7 +201,7 @@ export async function importBalanceTxnUpload(
   const applied = await db.transaction(async (tx) => {
     await tx.delete(schema.balanceTxnWalletSums).where(and(eq(schema.balanceTxnWalletSums.product, product), eq(schema.balanceTxnWalletSums.kind, kind)));
     const rows = dayWallets.map((w) => ({
-      product, kind, businessDate, rawAccount: w.account, bank: w.bank,
+      product, kind, businessDate: w.date, rawAccount: w.account, bank: w.bank,
       amount: w.amount.toFixed(2), txnCount: w.count, fileName, uploadedBy, uploadedAt: uploadedAtDate,
     }));
     for (let i = 0; i < rows.length; i += 500) {
