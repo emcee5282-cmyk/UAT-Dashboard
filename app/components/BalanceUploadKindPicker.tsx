@@ -12,7 +12,7 @@ const OPTIONS: { kind: BalanceUploadKind; label: string }[] = [
   { kind: 'balancelimit', label: 'Balance Limit' },
   { kind: 'dp', label: 'Deposit (DP)' },
   { kind: 'wd', label: 'Withdrawal (WD)' },
-  { kind: 'accounts', label: 'Manage Accounts' },
+  { kind: 'accounts', label: 'Manage Acc' },
 ];
 
 export default function BalanceUploadKindPicker({ value, onChange }: { value: BalanceUploadKind | null; onChange: (kind: BalanceUploadKind) => void }) {
@@ -29,11 +29,11 @@ export default function BalanceUploadKindPicker({ value, onChange }: { value: Ba
               role="radio"
               aria-checked={selected}
               onClick={() => onChange(kind)}
-              className={`rounded-[12px] border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)] ${
+              className={`rounded-[12px] border px-2.5 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)] ${
                 selected ? 'border-[color:var(--ui-accent)] bg-[color:var(--ui-accent-soft)]' : 'border-border bg-muted/20 hover:border-muted-foreground/40'
               }`}
             >
-              <p className="text-[12.5px] font-bold text-foreground">{label}</p>
+              <p className="whitespace-nowrap text-[12px] font-bold text-foreground">{label}</p>
             </button>
           );
         })}
