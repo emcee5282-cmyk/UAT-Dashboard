@@ -42,7 +42,7 @@ export type BalanceTxnUploadResult = {
 // DP and WD are meant to be uploaded together. An upload keeps the other
 // side only if that side was uploaded within this window; otherwise the
 // other side's stored sums and wallet totals are cleared to 0.
-const STALE_OTHER_SIDE_MS = 20 * 60 * 1000;
+const STALE_OTHER_SIDE_MS = 10 * 60 * 1000;
 
 const COLUMNS: Record<EstimateKind, { amount: string; count: string }> = {
   dp: { amount: 'total_dp', count: 'total_dp_count' },
