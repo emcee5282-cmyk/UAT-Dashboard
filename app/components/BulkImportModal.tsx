@@ -367,6 +367,10 @@ type BulkImportModalProps = {
   // balanceTotals only — "Balance Limit" or "Manage Accounts" picked; the
   // page swaps back to BalanceLimitUploadModal with that choice selected.
   onPickBalanceLimit?: (kind: 'balancelimit' | 'accounts') => void;
+  // Open/close without the pop-in / fade-out — set by the page while it
+  // swaps between this and BalanceLimitUploadModal, so the swap looks like
+  // one dialog changing content.
+  instant?: boolean;
 };
 
 export default function BulkImportModal({
@@ -391,6 +395,7 @@ export default function BulkImportModal({
   estimateVariant = 'opening',
   initialEstimateKind,
   onPickBalanceLimit,
+  instant = false,
 }: BulkImportModalProps) {
   const isBalanceTotals = estimateVariant === 'balanceTotals';
   // Opening's own route pair vs the balance-totals single endpoint.
@@ -467,6 +472,8 @@ export default function BulkImportModal({
   // of the component unmounting mid-transition.
   const [rendered, setRendered] = useState(isOpen);
   const [closing, setClosing] = useState(false);
+  // Opened by a swap from the Balance Limit wizard (`instant`): no pop-in.
+  const [skipEnterAnimation, setSkipEnterAnimation] = useState(false);
 
   // Estimate Mode (Opening Balance only) — a completely separate client-side
   // pipeline from the mock rows/entries/summary state above: raw wallet-level
@@ -886,7 +893,15 @@ export default function BulkImportModal({
       // eslint-disable-next-line react-hooks/set-state-in-effect -- drives the open/close CSS transition, not a derived-state anti-pattern
       setRendered(true);
       setClosing(false);
+      setSkipEnterAnimation(instant);
     } else if (rendered) {
+      if (instant) {
+        // Swapped for the Balance Limit wizard — vanish at once so the swap
+        // reads as one dialog, not a close + open.
+        setRendered(false);
+        resetWizardState();
+        return;
+      }
       setClosing(true);
       const timer = setTimeout(() => {
         setRendered(false);
@@ -1636,7 +1651,7 @@ export default function BulkImportModal({
       {createPortal(
         <div
           data-product={dataProduct}
-          className={MODAL_OVERLAY_CLASS(closing)}
+          className={skipEnterAnimation && !closing ? MODAL_OVERLAY_CLASS(false).replace('dt-modal-overlay-in', '') : MODAL_OVERLAY_CLASS(closing)}
           onClick={requestClose}
         >
       <div
@@ -1644,7 +1659,7 @@ export default function BulkImportModal({
         aria-modal="true"
         aria-label={`Bulk Import ${moduleLabel}`}
         onClick={(event) => event.stopPropagation()}
-        className={MODAL_WIDE_CARD_CLASS(closing)}
+        className={skipEnterAnimation && !closing ? MODAL_WIDE_CARD_CLASS(false).replace('dt-modal-card-in', '') : MODAL_WIDE_CARD_CLASS(closing)}
         // Send Money Balance upload (DP/WD): same indigo as the Balance Limit /
         // Manage Accounts wizard it swaps with (BalanceLimitUploadModal), so
         // the one "What is this file?" dialog never changes color.

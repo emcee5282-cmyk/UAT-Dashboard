@@ -870,6 +870,10 @@ export default function SendMoneyAgentBalance() {
   // transaction wizard (BulkImportModal, balanceTotals variant).
   const [txnUploadKind, setTxnUploadKind] = useState<'dp' | 'wd' | null>(null);
   const [balanceLimitPreselected, setBalanceLimitPreselected] = useState<'balancelimit' | 'accounts' | null>(null);
+  // True while swapping between the two upload wizards (Balance Limit / Manage
+  // Accounts <-> DP / WD): both skip their open/close animation so the swap
+  // looks like one dialog. Reset on a normal open (Upload button) or close.
+  const [uploadSwapping, setUploadSwapping] = useState(false);
 
   const [walletStatusFilter, setWalletStatusFilter] = useState<Record<string, boolean>>(
     () => Object.fromEntries(SENDMONEY_WALLET_STATUS_OPTIONS.map((status) => [status, true]))
@@ -1796,7 +1800,7 @@ export default function SendMoneyAgentBalance() {
                 <div className="ml-[10px] flex shrink-0 items-center gap-[10px]">
                   {canUpload && (
                     <div className="relative">
-                      <button type="button" ref={uploadButtonRef} onClick={() => { setBalanceLimitPreselected(null); setBalanceLimitModalOpen(true); }} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
+                      <button type="button" ref={uploadButtonRef} onClick={() => { setUploadSwapping(false); setBalanceLimitPreselected(null); setBalanceLimitModalOpen(true); }} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
                         <Upload size={13} />
                         <span className="hidden @min-[1000px]/toolbar:inline">Upload</span>
                       </button>
@@ -2057,19 +2061,21 @@ export default function SendMoneyAgentBalance() {
 
       <BalanceLimitUploadModal
         isOpen={balanceLimitModalOpen}
-        onClose={() => setBalanceLimitModalOpen(false)}
+        onClose={() => { setUploadSwapping(false); setBalanceLimitModalOpen(false); }}
+        instant={uploadSwapping}
         product="sendmoney"
         dataProduct="sendmoney"
         agentRoster={rows.map((row) => row.agentName)}
         accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
         onImported={fetchData}
         preselectKind={balanceLimitPreselected}
-        onPickTxnKind={(kind) => { setBalanceLimitModalOpen(false); setTxnUploadKind(kind); }}
+        onPickTxnKind={(kind) => { setUploadSwapping(true); setBalanceLimitModalOpen(false); setTxnUploadKind(kind); }}
       />
 
       <BulkImportModal
         isOpen={txnUploadKind !== null}
-        onClose={() => setTxnUploadKind(null)}
+        onClose={() => { setUploadSwapping(false); setTxnUploadKind(null); }}
+        instant={uploadSwapping}
         moduleLabel="Total DP / WD"
         templateModule="openingSendMoney"
         accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
@@ -2085,7 +2091,7 @@ export default function SendMoneyAgentBalance() {
         estimateExtractShopName={extractSendMoneyShopName}
         product="sendmoney"
         onImported={fetchData}
-        onPickBalanceLimit={(kind) => { setTxnUploadKind(null); setBalanceLimitPreselected(kind); setBalanceLimitModalOpen(true); }}
+        onPickBalanceLimit={(kind) => { setUploadSwapping(true); setTxnUploadKind(null); setBalanceLimitPreselected(kind); setBalanceLimitModalOpen(true); }}
       />
     </div>
   );

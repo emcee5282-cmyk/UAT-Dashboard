@@ -94,6 +94,10 @@ type BalanceLimitUploadModalProps = {
   // Opened by switching back from the DP/WD wizard — that choice (Balance
   // Limit or Manage Accounts) is already picked.
   preselectKind?: WizardKind | null;
+  // Open/close without the pop-in / fade-out — set by the page while it
+  // swaps between this and the DP/WD wizard, so the swap looks like one
+  // dialog changing content.
+  instant?: boolean;
 };
 
 export default function BalanceLimitUploadModal({
@@ -106,6 +110,7 @@ export default function BalanceLimitUploadModal({
   onImported,
   onPickTxnKind,
   preselectKind = null,
+  instant = false,
 }: BalanceLimitUploadModalProps) {
   const showKindPicker = onPickTxnKind !== undefined;
   const [pickedKind, setPickedKind] = useState<WizardKind | null>(preselectKind);
@@ -134,6 +139,8 @@ export default function BalanceLimitUploadModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [rendered, setRendered] = useState(isOpen);
   const [closing, setClosing] = useState(false);
+  // Opened by a swap from the DP/WD wizard (`instant`): no pop-in.
+  const [skipEnterAnimation, setSkipEnterAnimation] = useState(false);
 
   const resetWizardState = useCallback(() => {
     setStep('upload');
@@ -163,7 +170,14 @@ export default function BalanceLimitUploadModal({
       setRendered(true);
       setClosing(false);
       setPickedKind(preselectKind);
+      setSkipEnterAnimation(instant);
     } else if (rendered) {
+      if (instant) {
+        // Swapped for the DP/WD wizard — vanish at once (see `instant`).
+        setRendered(false);
+        resetWizardState();
+        return;
+      }
       setClosing(true);
       const timer = setTimeout(() => { setRendered(false); resetWizardState(); }, 120);
       return () => clearTimeout(timer);
@@ -388,7 +402,7 @@ export default function BalanceLimitUploadModal({
   const activeStepIndex = wizardStepIndex(step);
 
   return createPortal(
-    <div data-product={dataProduct} className={MODAL_OVERLAY_CLASS(closing)} onClick={requestClose}>
+    <div data-product={dataProduct} className={skipEnterAnimation && !closing ? MODAL_OVERLAY_CLASS(false).replace('dt-modal-overlay-in', '') : MODAL_OVERLAY_CLASS(closing)} onClick={requestClose}>
       {/* Per explicit instruction this modal is only ever indigo + yellow,
           never the per-product teal Send Money otherwise gets (modalTheme.ts's
           own MODAL_GLYPH_CLASS/STYLE and card ring read var(--product-accent),
@@ -401,7 +415,7 @@ export default function BalanceLimitUploadModal({
         aria-modal="true"
         aria-label={isAccounts ? 'Manage Accounts' : 'Bulk Import Balance Limit'}
         onClick={(e) => e.stopPropagation()}
-        className={MODAL_WIDE_CARD_CLASS(closing)}
+        className={skipEnterAnimation && !closing ? MODAL_WIDE_CARD_CLASS(false).replace('dt-modal-card-in', '') : MODAL_WIDE_CARD_CLASS(closing)}
         style={{ '--product-accent': '#4f46e5', '--product-accent-soft': 'rgba(79, 70, 229, 0.08)' } as CSSProperties}
       >
         <div className="flex items-start justify-between gap-3 p-6 pb-0">
