@@ -8,10 +8,10 @@
 // can't be chosen until one is picked.
 export type BalanceUploadKind = 'balancelimit' | 'dp' | 'wd';
 
-const OPTIONS: { kind: BalanceUploadKind; label: string; hint: string }[] = [
-  { kind: 'balancelimit', label: 'Balance Limit', hint: 'Balance, Login, Status' },
-  { kind: 'dp', label: 'Deposit (DP)', hint: 'Export Deposit → Total DP' },
-  { kind: 'wd', label: 'Withdrawal (WD)', hint: 'Export Payout → Total WD' },
+const OPTIONS: { kind: BalanceUploadKind; label: string }[] = [
+  { kind: 'balancelimit', label: 'Balance Limit' },
+  { kind: 'dp', label: 'Deposit (DP)' },
+  { kind: 'wd', label: 'Withdrawal (WD)' },
 ];
 
 export default function BalanceUploadKindPicker({ value, onChange }: { value: BalanceUploadKind | null; onChange: (kind: BalanceUploadKind) => void }) {
@@ -19,7 +19,7 @@ export default function BalanceUploadKindPicker({ value, onChange }: { value: Ba
     <div className="mb-3.5">
       <p className="mb-1.5 text-[11px] font-semibold text-muted-foreground">What is this file? <span className="text-rose-600 dark:text-rose-400">*</span></p>
       <div role="radiogroup" aria-label="Upload file type" className="grid grid-cols-3 gap-2">
-        {OPTIONS.map(({ kind, label, hint }) => {
+        {OPTIONS.map(({ kind, label }) => {
           const selected = value === kind;
           return (
             <button
@@ -33,7 +33,6 @@ export default function BalanceUploadKindPicker({ value, onChange }: { value: Ba
               }`}
             >
               <p className="text-[12.5px] font-bold text-foreground">{label}</p>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">{hint}</p>
             </button>
           );
         })}

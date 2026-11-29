@@ -34,7 +34,15 @@ export type BalanceTxnUploadResult = {
   txnCount: number;
   walletCount: number;
   unattachedCount: number;
+  // false = the other side (WD for a DP upload, DP for a WD upload) was
+  // cleared because its last upload was over STALE_OTHER_SIDE_MS ago.
+  otherSideUploaded: boolean;
 };
+
+// DP and WD are meant to be uploaded together. An upload keeps the other
+// side only if that side was uploaded within this window; otherwise the
+// other side's stored sums and wallet totals are cleared to 0.
+const STALE_OTHER_SIDE_MS = 20 * 60 * 1000;
 
 const COLUMNS: Record<EstimateKind, { amount: string; count: string }> = {
   dp: { amount: 'total_dp', count: 'total_dp_count' },
@@ -207,7 +215,27 @@ export async function importBalanceTxnUpload(
     for (let i = 0; i < rows.length; i += 500) {
       await tx.insert(schema.balanceTxnWalletSums).values(rows.slice(i, i + 500));
     }
-    return applyBalanceTxnTotals(tx, product, kind);
+
+    // Other side stale (or never uploaded) -> clear it, so the page never
+    // pairs a fresh DP with an old WD (or vice versa).
+    const otherKind: EstimateKind = kind === 'dp' ? 'wd' : 'dp';
+    const [last] = await tx
+      .select({ at: sql<string | null>`max(${schema.balanceTxnWalletSums.uploadedAt})` })
+      .from(schema.balanceTxnWalletSums)
+      .where(and(eq(schema.balanceTxnWalletSums.product, product), eq(schema.balanceTxnWalletSums.kind, otherKind)));
+    const lastOtherAt = last?.at ? new Date(last.at) : null;
+    const keepOther = lastOtherAt !== null && uploadedAtDate.getTime() - lastOtherAt.getTime() <= STALE_OTHER_SIDE_MS;
+    if (!keepOther) {
+      await tx.delete(schema.balanceTxnWalletSums).where(and(eq(schema.balanceTxnWalletSums.product, product), eq(schema.balanceTxnWalletSums.kind, otherKind)));
+      const { amount: otherAmount, count: otherCount } = COLUMNS[otherKind];
+      await tx.execute(sql`
+        UPDATE agent_wallets SET ${sql.raw(otherAmount)} = 0, ${sql.raw(otherCount)} = 0
+        WHERE agent_id IN (SELECT id FROM agents WHERE product = ${product})
+      `);
+    }
+
+    const result = await applyBalanceTxnTotals(tx, product, kind);
+    return { result, keepOther };
   });
 
   invalidateBalanceCache();
@@ -215,9 +243,10 @@ export async function importBalanceTxnUpload(
     kind,
     businessDate,
     uploadedAt: formatUploadTimestamp(uploadedAtDate),
-    shopCount: applied?.shopCount ?? 0,
+    shopCount: applied.result?.shopCount ?? 0,
     txnCount: dayWallets.reduce((s, w) => s + w.count, 0),
-    walletCount: applied?.walletCount ?? 0,
-    unattachedCount: applied?.unattachedCount ?? 0,
+    walletCount: applied.result?.walletCount ?? 0,
+    unattachedCount: applied.result?.unattachedCount ?? 0,
+    otherSideUploaded: applied.keepOther,
   };
 }
