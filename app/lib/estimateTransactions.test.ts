@@ -115,3 +115,15 @@ test('without a shop list nothing extra is flagged (old behaviour)', () => {
   const r = parseEstimateTransactions(DEP, [dep('01712345678 - D-M1AG-L1-ZZ999-BK', 100, '16/11/2026 10:00:00')], 'dp', extract);
   assert.equal(r.rowErrors.length, 0);
 });
+
+test('P2P accounts are dropped silently, not flagged as a bad shop code', () => {
+  const rows = [
+    pay('CPS_G3 P2P - ', '5,000.00', '16/11/2026 11:00:00'),
+    pay('01712345678 - D-M1AG-L1-KJ035-BK', '2,600.00', '16/11/2026 11:26:53'),
+  ];
+  const r = parseEstimateTransactions(PAY, rows, 'wd', extract);
+  assert.equal(r.txnCount, 1);
+  assert.equal(r.notSuccessfulCount, 1);
+  assert.equal(r.detectedErrors, 0);
+  assert.equal(r.sums.length, 1);
+});

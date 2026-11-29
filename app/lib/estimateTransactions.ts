@@ -185,9 +185,12 @@ export function parseEstimateTransactions(
     if (norm(row[statusCol]) !== 'successful') { notSuccessfulCount++; return; }
     const bank = String(row[bankCol] ?? '').trim().toUpperCase();
     if (allowedWalletTypes && CASHOUT_IGNORED_WALLET_TYPES.has(bank)) { notSuccessfulCount++; return; }
+    const rawAccount = String(row[accountCol] ?? '').trim();
+    // P2P accounts (e.g. "CPS_G3 P2P - ") are platform-side, never an agent
+    // wallet — left out on purpose rather than flagged as a bad shop code.
+    if (/\bP2P\b/i.test(rawAccount)) { notSuccessfulCount++; return; }
     txnCount++;
 
-    const rawAccount = String(row[accountCol] ?? '').trim();
     const shopCode = rawAccount || '(blank)';
     const shopName = extractShopName(rawAccount);
     const flag = (column: string, value: unknown, message: string) => {
