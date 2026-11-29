@@ -67,7 +67,7 @@ test('WD reads the shop from From Account, not To Account', () => {
 test('bad rows are flagged and left out of the sums; skipped rows too', () => {
   const rows = [
     dep('01712345678 - D-M1AG-L1-KJ008-BK', 'abc', '16/11/2026 11:00:00'),
-    dep('', '100', '16/11/2026 11:00:00'),
+    dep('01712345678 - garbage', '100', '16/11/2026 11:00:00'),
     dep('01712345678 - D-M1AG-L1-KJ008-BK', '100', 'yesterday'),
     dep('01712345678 - D-M1AG-L1-KJ008-BK', '100', '16/11/2026 11:00:00', 'Successful', 'PAYPAL'),
     dep('01712345678 - D-M1AG-L1-KJ008-BK', '300', '16/11/2026 11:00:00'),
@@ -126,4 +126,15 @@ test('P2P accounts are dropped silently, not flagged as a bad shop code', () => 
   assert.equal(r.notSuccessfulCount, 1);
   assert.equal(r.detectedErrors, 0);
   assert.equal(r.sums.length, 1);
+});
+
+test('Deposit P2P rows (Vendor/Deposit Type "P2P", "-" or blank To Account) and blank accounts are dropped', () => {
+  const p2p = ['P2P', 'P2P', 'BKASHC', '', '-', '500.00', '16/11/2026 11:00:00', 'Successful'];
+  const blank = dep('', '300', '16/11/2026 11:00:00');
+  const dash = dep('-', '300', '16/11/2026 11:00:00');
+  const ok = dep('01712345678 - D-M1AG-L1-KJ008-BK', '100', '16/11/2026 11:00:00');
+  const r = parseEstimateTransactions(DEP, [p2p, blank, dash, ok], 'dp', extract);
+  assert.equal(r.txnCount, 1);
+  assert.equal(r.notSuccessfulCount, 3);
+  assert.equal(r.detectedErrors, 0);
 });

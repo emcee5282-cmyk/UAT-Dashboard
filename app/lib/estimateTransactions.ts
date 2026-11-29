@@ -167,6 +167,8 @@ export function parseEstimateTransactions(
   const bankCol = col(headerRow, 'Bank');
   const statusCol = col(headerRow, 'Status');
   const updatedCol = col(headerRow, 'Updated Time');
+  const vendorCol = col(headerRow, 'Vendor');
+  const typeCol = col(headerRow, kind === 'dp' ? 'Deposit Type' : 'Type');
   const missing = [
     [accountCol, accountLabel], [amountCol, 'Amount'], [bankCol, 'Bank'], [statusCol, 'Status'], [updatedCol, 'Updated Time'],
   ].filter(([i]) => i === -1).map(([, label]) => label);
@@ -186,9 +188,18 @@ export function parseEstimateTransactions(
     const bank = String(row[bankCol] ?? '').trim().toUpperCase();
     if (allowedWalletTypes && CASHOUT_IGNORED_WALLET_TYPES.has(bank)) { notSuccessfulCount++; return; }
     const rawAccount = String(row[accountCol] ?? '').trim();
-    // P2P accounts (e.g. "CPS_G3 P2P - ") are platform-side, never an agent
-    // wallet — left out on purpose rather than flagged as a bad shop code.
-    if (/\bP2P\b/i.test(rawAccount)) { notSuccessfulCount++; return; }
+    // P2P transactions are platform-side, never an agent wallet — left out on
+    // purpose rather than flagged as a bad shop code. Deposit marks them with
+    // Vendor/Deposit Type "P2P" and a blank or "-" To Account; Payout with
+    // Vendor "P2P" and a "CPS_G3 P2P - " From Account. A blank/"-" account
+    // has no shop to credit either, so it is dropped the same way.
+    const isP2P = (cell: unknown) => /\bP2P\b/i.test(String(cell ?? ''));
+    if (
+      rawAccount === '' || rawAccount === '-' ||
+      isP2P(rawAccount) ||
+      (vendorCol !== -1 && isP2P(row[vendorCol])) ||
+      (typeCol !== -1 && isP2P(row[typeCol]))
+    ) { notSuccessfulCount++; return; }
     txnCount++;
 
     const shopCode = rawAccount || '(blank)';
