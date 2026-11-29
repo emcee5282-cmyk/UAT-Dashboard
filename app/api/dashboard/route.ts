@@ -13,6 +13,7 @@ import { getLatestPgBalanceSnapshot } from '@/app/lib/db/read/dailyTxnPgBalance'
 import { computeClosingTotal, DAILY_TXN_LEDGER_BRANDS } from '@/app/lib/services/dailyTxnRolloverService';
 import { getAgentBalances, getBalanceTabTotals, getLatestOpeningImportCutoff } from '@/app/lib/services/balanceService';
 import { getAgentWalletRawRows } from '@/app/lib/db/read/agentWalletRaw';
+import { computeWalletTotals247, type WalletTotals247 } from '@/app/lib/services/walletSummary247';
 import { getBalanceLimitLastImport } from '@/app/lib/db/read/balanceLimit';
 import { isLockedStatus } from '@/app/lib/balanceEngine';
 import { authorizeApi } from '@/app/lib/auth/guard';
@@ -970,6 +971,25 @@ export async function GET(request: Request) {
     const cashoutOpeningSourceInfo = overallOpeningSource(cashoutWalletEstimates);
     const sendMoneyOpeningSourceInfo = overallOpeningSource(sendMoneyWalletEstimates);
 
+    // Wallet Summary's "24/7 shops only" toggle — same rows/columns as the
+    // normal ledger, every figure limited to 24/7-group wallets (see
+    // walletSummary247.ts). Top Up/Settlement use the same live cutoff the
+    // normal ledger's own columns use.
+    const afterCutoff = (cutoffDate: Date) => (t: { occurredOn: string }) => {
+      const d = parseIsoDateManila(t.occurredOn);
+      return d !== null && d >= cutoffDate;
+    };
+    const [cashoutTotals247, sendMoneyTotals247] = await Promise.all([
+      computeWalletTotals247('cashout', cashoutTransactions, afterCutoff(cashoutLiveCutoff)),
+      computeWalletTotals247('sendmoney', sendMoneyTransactions, afterCutoff(sendMoneyLiveCutoff)),
+    ]);
+    const toRows247 = (walletRows: WalletRow[], totals: Map<string, WalletTotals247>): WalletRow[] =>
+      walletRows.map((r) => {
+        const t = totals.get(r.wallet.toUpperCase()) ?? { dp: 0, wd: 0, actual: 0, topUp: 0, settlement: 0, opening: 0 };
+        const row = { ...r, opening: t.opening, totalDP: t.dp, totalWD: -t.wd, actualBal: t.actual, bdTransferIn: t.topUp, stlm: -t.settlement };
+        return { ...row, runningBal: row.opening + row.totalDP + row.totalWD + row.bdTransferIn + row.stlm };
+      });
+
     return NextResponse.json({
       cashout: {
         dep: cashoutTotalDP,
@@ -981,6 +1001,7 @@ export async function GET(request: Request) {
         chart30: cashoutChart30,
         openingTrend: toOpeningTrendPoints(openingTrendCashout),
         wallets: toLedgerWallets(cashoutWallets),
+        wallets247: toLedgerWallets(toRows247(cashoutWallets, cashoutTotals247)),
         overview: {
           opening: cashoutOpeningEffective,
           openingSource: cashoutOpeningSourceInfo.source,
@@ -1012,6 +1033,7 @@ export async function GET(request: Request) {
         chart30: sendMoneyChart30,
         openingTrend: toOpeningTrendPoints(openingTrendSendMoney),
         wallets: toLedgerWallets(sendMoneyWallets),
+        wallets247: toLedgerWallets(toRows247(sendMoneyWallets, sendMoneyTotals247)),
         overview: {
           opening: sendMoneyOpeningEffective,
           openingSource: sendMoneyOpeningSourceInfo.source,

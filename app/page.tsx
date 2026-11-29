@@ -82,6 +82,7 @@ type ApiProduct = {
   chart30: WaveTrendDataPoint[];
   openingTrend: { date: string; value: number }[];
   wallets: ApiWalletLedgerRow[];
+  wallets247?: ApiWalletLedgerRow[];
   overview: ApiOverview;
 };
 
@@ -545,7 +546,11 @@ function InsightCardSkeleton() {
 // Wallet Summary ledger (section 4)
 // ---------------------------------------------------------------------------
 
-function WalletSummaryTable({ wallets }: { wallets: ApiWalletLedgerRow[] }) {
+function WalletSummaryTable({ wallets: allWallets, wallets247 }: { wallets: ApiWalletLedgerRow[]; wallets247?: ApiWalletLedgerRow[] }) {
+  // "24/7 Shops Only" — swaps every figure for the server's 24/7-group-only
+  // rows (walletSummary247.ts). Display-only switch, no refetch.
+  const [only247, setOnly247] = useState(false);
+  const wallets = only247 && wallets247 ? wallets247 : allWallets;
   const totals = wallets.reduce(
     (acc, w) => {
       acc.dp += w.dp;
@@ -562,8 +567,26 @@ function WalletSummaryTable({ wallets }: { wallets: ApiWalletLedgerRow[] }) {
 
   return (
     <section className="overflow-hidden rounded-lg border border-[#DEE1E8] dark:border-[#262B38] bg-white dark:bg-[#12151D]">
-      <div className="border-b border-[#DEE1E8] dark:border-[#262B38] px-4 py-3">
+      <div className="flex items-center justify-between gap-3 border-b border-[#DEE1E8] dark:border-[#262B38] px-4 py-3">
         <h3 className="text-[14px] font-bold text-foreground">Wallet Summary</h3>
+        {wallets247 && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={only247}
+            onClick={() => setOnly247((v) => !v)}
+            title="Show only shops whose wallet group is 24/7"
+            className="flex items-center gap-2 rounded-md text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--product-accent)]"
+          >
+            <span className={only247 ? 'text-foreground' : undefined}>24/7 Shops Only</span>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${only247 ? 'bg-[color:var(--product-accent)]' : 'bg-[#DEE1E8] dark:bg-[#262B38]'}`}
+            >
+              <span className={`inline-block h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${only247 ? 'translate-x-[14px]' : 'translate-x-0.5'}`} />
+            </span>
+          </button>
+        )}
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[640px]">
@@ -835,6 +858,7 @@ function ProductBlock({
   chart30,
   openingTrend,
   wallets,
+  wallets247,
   topPerformers,
   agents,
 }: {
@@ -852,6 +876,7 @@ function ProductBlock({
   chart30: WaveTrendDataPoint[];
   openingTrend: { date: string; value: number }[];
   wallets: ApiWalletLedgerRow[];
+  wallets247?: ApiWalletLedgerRow[];
   topPerformers: ApiTopPerformer[];
   agents: ApiAgent[];
 }) {
@@ -982,7 +1007,7 @@ function ProductBlock({
               subtitle={chartSubtitle}
             />
           </div>
-          <WalletSummaryTable wallets={wallets} />
+          <WalletSummaryTable wallets={wallets} wallets247={wallets247} />
         </div>
         <div className="flex flex-col gap-[14px] min-[1100px]:h-full">
           <RankPanel title="Top Performer Wallet" tag="Net P&L" rows={topPerformerRows} highlightFirst />
@@ -1784,6 +1809,7 @@ export default function DashboardPage() {
               chart30={data.cashout.chart30}
               openingTrend={data.cashout.openingTrend}
               wallets={data.cashout.wallets}
+              wallets247={data.cashout.wallets247}
               topPerformers={data.topPerformers.cashout}
               agents={data.agents.cashout}
             />
@@ -1803,6 +1829,7 @@ export default function DashboardPage() {
               chart30={data.sendmoney.chart30}
               openingTrend={data.sendmoney.openingTrend}
               wallets={data.sendmoney.wallets}
+              wallets247={data.sendmoney.wallets247}
               topPerformers={data.topPerformers.sendmoney}
               agents={data.agents.sendmoney}
             />
