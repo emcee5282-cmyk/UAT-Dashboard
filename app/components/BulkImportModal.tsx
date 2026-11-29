@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Upload, X, FileSpreadsheet, Download, CheckCircle2, AlertCircle, AlertTriangle, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Pencil, Check, SkipForward,
@@ -1645,6 +1645,10 @@ export default function BulkImportModal({
         aria-label={`Bulk Import ${moduleLabel}`}
         onClick={(event) => event.stopPropagation()}
         className={MODAL_WIDE_CARD_CLASS(closing)}
+        // Send Money Balance upload (DP/WD): same indigo as the Balance Limit /
+        // Manage Accounts wizard it swaps with (BalanceLimitUploadModal), so
+        // the one "What is this file?" dialog never changes color.
+        style={isBalanceTotals ? ({ '--product-accent': '#4f46e5', '--product-accent-soft': 'rgba(79, 70, 229, 0.08)' } as CSSProperties) : undefined}
       >
         <div className="flex items-start justify-between gap-3 p-6 pb-0">
           <div className="flex items-center gap-2.5">
