@@ -92,7 +92,8 @@ function parseAmount(cell: unknown): number {
 // full wallet types, null = no lines so every wallet counts) and the day the
 // upload counts for. Served by GET upload-estimated-balance
 // (getEstimateShopWallets) — the exact set the server matches against.
-export type EstimateShopCheck = { activityDate: string; shops: Readonly<Record<string, string[] | null>> };
+// activityDate null = every day counts (Send Money Total DP/WD upload).
+export type EstimateShopCheck = { activityDate: string | null; shops: Readonly<Record<string, string[] | null>> };
 
 // Why a transaction for the counted day would be left out by the import,
 // or null when it will be added. Mirrors the server step by step:
@@ -215,7 +216,7 @@ export function parseEstimateTransactions(
     if (!date) flag('Updated Time', row[updatedCol], 'Invalid date (expected DD/MM/YYYY)');
     // Only the counted day — other days' rows are ignored anyway, so a
     // can't-be-added flag on them would just be noise.
-    if (shopCheck && date === shopCheck.activityDate && !errorRows.has(rowNumber)) {
+    if (shopCheck && (shopCheck.activityDate === null || date === shopCheck.activityDate) && !errorRows.has(rowNumber)) {
       const reason = unaddableReason(rawAccount, extractShopName, shopCheck.shops);
       if (reason) flag(accountLabel, rawAccount, reason);
     }
