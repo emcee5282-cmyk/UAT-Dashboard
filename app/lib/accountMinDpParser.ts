@@ -7,8 +7,9 @@
 //   - Min DP blank or "N/A" -> 300; otherwise the file's figure ("5,000" -> 5000).
 //   - An account name listed twice (an Active + a Disable'd account) keeps the
 //     Active row's value; if neither/both are Active, the first row wins.
-//   - Only Send Money accounts ("...PS<n>-...") are read; anything else
-//     (e.g. "N-M1BD-..." bundle accounts, or a Cashout file) is left out.
+//   - Cashout accounts ("...AG<n>-...") are left out; everything else in the
+//     file is read — Send Money's "...PS<n>-..." shops and its "N-M1BD-..."
+//     bundle shops, both on the Send Money Balance tab.
 
 export const DEFAULT_MIN_DP = 300;
 
@@ -16,7 +17,7 @@ export type AccountMinDp = { name: string; minDp: number };
 
 export type ParsedAccountMinDp = {
   accounts: AccountMinDp[];
-  // Rows in the file whose Account Name isn't a Send Money account.
+  // Rows in the file whose Account Name is a Cashout account.
   skippedCount: number;
   // Rows whose Min DP was blank / N/A (stored as 300).
   defaultedCount: number;
@@ -26,8 +27,8 @@ export type ParsedAccountMinDp = {
 
 const norm = (h: unknown) => String(h ?? '').trim().toLowerCase();
 
-export function isSendMoneyAccountName(name: string): boolean {
-  return /[A-Z0-9]PS\d*-/i.test(name);
+export function isCashoutAccountName(name: string): boolean {
+  return /[A-Z0-9]AG\d*-/i.test(name);
 }
 
 // Blank / "N/A" -> 300. Returns null for anything that isn't a number.
@@ -56,7 +57,7 @@ export function parseAccountMinDp(headerRow: unknown[], dataRows: unknown[][]): 
   dataRows.forEach((row, i) => {
     const name = String(row[nameCol] ?? '').trim();
     if (!name) return;
-    if (!isSendMoneyAccountName(name)) { skippedCount++; return; }
+    if (isCashoutAccountName(name)) { skippedCount++; return; }
     const minDp = parseMinDpCell(row[minCol]);
     if (minDp === null) { invalid.push({ row: i + 2, name, value: String(row[minCol] ?? '') }); return; }
     const raw = String(row[minCol] ?? '').trim();
@@ -65,6 +66,13 @@ export function parseAccountMinDp(headerRow: unknown[], dataRows: unknown[][]): 
     const existing = byName.get(name);
     if (!existing || (active && !existing.active)) byName.set(name, { minDp, active });
   });
+
+  // Wrong-file guard: the Cashout export (CPS_C2_G3) is almost all "...AG..."
+  // accounts plus a few stray names — importing it would wipe every Send
+  // Money Min DP down to those few.
+  if (skippedCount > byName.size) {
+    throw new Error('This looks like the Cashout account file (CPS_C2_G3). Upload the Account-Ebanking export for Send Money (CPS_G3).');
+  }
 
   return {
     accounts: Array.from(byName.entries()).map(([name, v]) => ({ name, minDp: v.minDp })),

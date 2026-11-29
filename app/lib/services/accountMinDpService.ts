@@ -6,7 +6,7 @@ import { eq, and, inArray, sql } from 'drizzle-orm';
 import { getDb } from '../db/client';
 import * as schema from '../db/schema';
 import { formatUploadTimestamp } from '../estimatedOpening';
-import { isSendMoneyAccountName } from '../accountMinDpParser';
+import { isCashoutAccountName } from '../accountMinDpParser';
 import { invalidateBalanceCache } from './balanceService';
 
 type Product = 'cashout' | 'sendmoney';
@@ -49,7 +49,7 @@ export async function importAccountMinDp(
   if (!Array.isArray(accounts) || !accounts.every(isAccount)) throw new Error('Invalid upload data.');
   const list = accounts.map((a) => ({ name: a.name.trim(), minDp: a.minDp }));
   if (list.length === 0) throw new Error('No Send Money accounts found in this file.');
-  if (product === 'sendmoney' && list.filter((a) => isSendMoneyAccountName(a.name)).length < list.length / 2) {
+  if (product === 'sendmoney' && list.filter((a) => isCashoutAccountName(a.name)).length > list.length / 2) {
     throw new Error('Upload rejected: this doesn\'t look like a Send Money account file.');
   }
   const unique = new Map<string, number>();

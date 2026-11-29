@@ -597,7 +597,7 @@ export default function BalanceLimitUploadModal({
                   <p>Min DP is read from the <span className="font-semibold">Min DP Amount Limit</span> column.</p>
                   <p className="text-muted-foreground">
                     {accountsParsed.defaultedCount.toLocaleString()} account{accountsParsed.defaultedCount === 1 ? '' : 's'} with a blank or N/A Min DP will show {DEFAULT_MIN_DP}.
-                    {accountsParsed.skippedCount > 0 && ` ${accountsParsed.skippedCount.toLocaleString()} non-Send Money row${accountsParsed.skippedCount === 1 ? '' : 's'} left out.`}
+                    {accountsParsed.skippedCount > 0 && ` ${accountsParsed.skippedCount.toLocaleString()} Cashout row${accountsParsed.skippedCount === 1 ? '' : 's'} left out.`}
                   </p>
                 </div>
               )}
