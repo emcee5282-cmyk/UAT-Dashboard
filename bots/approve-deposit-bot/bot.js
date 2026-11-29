@@ -58,7 +58,12 @@ const WEBHOOK_STATUS_LABEL = {
   STOPPED: "STOPPED",
   MAKEUP_FAILED: "MAKE UP FAILED",
   DP_NOT_FOUND: "MAKE UP FAILED",
-  ERROR: "ERROR"
+  ERROR: "ERROR",
+  // Never posted to the webhook (not in WEBHOOK_STATUSES) — only seen in
+  // the HTTP /approve response, which uses the same payload shape.
+  DP_AMBIGUOUS: "CHECK MANUALLY",
+  DRY_RUN: "TEST ONLY",
+  BUSY: "ALREADY PROCESSING"
 };
 
 // Structured per-field JSON (not the raw Telegram reply text) — so a
@@ -89,6 +94,15 @@ function buildWebhookPayload(req, result) {
   }
   if (result.status === "ERROR") {
     return { ...base, Remarks: result.error || "Unknown error" };
+  }
+  if (result.status === "DP_AMBIGUOUS") {
+    return { ...base, Remarks: `${result.count} deposits match this Transaction ID. No action taken.` };
+  }
+  if (result.status === "DRY_RUN") {
+    return { ...base, Remarks: `Test only — would make up. SBO status: ${result.sboStatusBefore || "-"}` };
+  }
+  if (result.status === "BUSY") {
+    return { ...base, Remarks: "This request is already being processed." };
   }
   // STOPPED / MAKEUP_FAILED
   return { ...base, Remarks: result.reason };
@@ -273,7 +287,7 @@ if (safety.httpPort) {
         const requests = parseRequests(body);
         if (requests.length === 0) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "No valid RefCode/Amount/Transaction ID request found in the body." }));
+          res.end(JSON.stringify({ Status: "ERROR", Remarks: "No valid RefCode/Amount/Transaction ID request found in the body." }));
           return;
         }
 
@@ -283,7 +297,7 @@ if (safety.httpPort) {
         if (!safety.secretKey || !containsSecretKey(body, safety.secretKey)) {
           console.log("[BOT] Rejected HTTP request — secret key mismatch.");
           res.writeHead(401, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "Unauthorized." }));
+          res.end(JSON.stringify({ Status: "ERROR", Remarks: "Unauthorized." }));
           return;
         }
 
@@ -308,12 +322,15 @@ if (safety.httpPort) {
           }
         }
 
+        // Same flat shape as the webhook callback (buildWebhookPayload):
+        // one request -> one object, several -> an array of them.
+        const payloads = results.map(({ request, result }) => buildWebhookPayload(request, result));
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ results }));
+        res.end(JSON.stringify(payloads.length === 1 ? payloads[0] : payloads));
       } catch (error) {
         console.error("[BOT] HTTP handler error:", error);
         res.writeHead(500, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Internal error." }));
+        res.end(JSON.stringify({ Status: "ERROR", Remarks: "Internal error." }));
       }
     });
   });
