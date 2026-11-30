@@ -29,10 +29,21 @@ export function markLeftThread() {
   leftThreadAt = Date.now();
 }
 
+// Set while a ticket thread is mounted. In the production build the list
+// renders BEFORE the thread's unmount cleanup runs (browser back included),
+// so "thread still mounted" is the reliable "coming back from it" signal;
+// leftThreadAt covers the opposite order (dev / slower transitions).
+let threadMounted = false;
+
+export function setThreadMounted(mounted: boolean) {
+  threadMounted = mounted;
+  if (!mounted) leftThreadAt = Date.now();
+}
+
 // Read-and-clear, so only the first list mount after leaving a thread skips
 // the transition.
 export function consumeReturningFromThread(): boolean {
-  const returning = Date.now() - leftThreadAt < RETURN_WINDOW_MS;
+  const returning = threadMounted || Date.now() - leftThreadAt < RETURN_WINDOW_MS;
   leftThreadAt = 0;
   return returning;
 }

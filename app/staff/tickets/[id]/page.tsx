@@ -15,7 +15,7 @@
 // server-side (PATCH .../status, POST .../messages both reject once
 // settled) so a stale tab can't bypass it.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { markLeftThread } from '../queueCache';
+import { markLeftThread, setThreadMounted } from '../queueCache';
 import { useParams, useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, ArrowLeft, ImagePlus, Loader2, Moon, RefreshCw, Send, Sun, X } from 'lucide-react';
@@ -163,13 +163,13 @@ export default function StaffTicketDetailPage() {
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const { theme, toggleTheme } = useTheme();
-  // Leaving the thread — the list then swaps in without its open transition
-  // (see queueCache.ts). Marked BEFORE navigating (Back to queue's onClick,
-  // and popstate for browser back): in production the list renders before
-  // this page's unmount cleanup runs, so cleanup alone is too late.
+  // Coming back to the list from here (Back to queue, browser back) — the
+  // list swaps in without its open transition. See queueCache.ts for why
+  // "still mounted" is the signal (production renders the list before this
+  // page's cleanup runs); Back to queue's onClick also marks it up front.
   useEffect(() => {
-    window.addEventListener('popstate', markLeftThread);
-    return () => window.removeEventListener('popstate', markLeftThread);
+    setThreadMounted(true);
+    return () => setThreadMounted(false);
   }, []);
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
