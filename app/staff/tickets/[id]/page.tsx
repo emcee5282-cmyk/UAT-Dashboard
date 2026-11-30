@@ -39,7 +39,7 @@ type TicketDetail = {
   limitDuration: 'day_shift' | '24_hours' | null;
   numShops: number | null;
   details: string | null;
-  status: 'pending' | 'ongoing' | 'settled' | 'rejected';
+  status: 'pending' | 'ongoing' | 'waiting_on_leader' | 'settled' | 'rejected';
   createdAt: string;
   leaderName: string | null;
   submittedByUsername: string | null;
@@ -76,6 +76,7 @@ const DURATION_LABEL: Record<string, string> = { day_shift: 'Day shift', '24_hou
 const STATUS_META: Record<TicketDetail['status'], { label: string; badgeClassName: string; dotClassName: string }> = {
   pending: { label: 'Pending', badgeClassName: 'bg-amber-50 text-amber-700 border-amber-200', dotClassName: 'bg-amber-500' },
   ongoing: { label: 'Ongoing', badgeClassName: 'bg-blue-50 text-blue-700 border-blue-200', dotClassName: 'bg-blue-500' },
+  waiting_on_leader: { label: 'Waiting on leader', badgeClassName: 'bg-purple-50 text-purple-700 border-purple-200', dotClassName: 'bg-purple-500' },
   settled: { label: 'Settled', badgeClassName: 'bg-emerald-50 text-emerald-700 border-emerald-200', dotClassName: 'bg-emerald-500' },
   // Red reserved exclusively for Rejected — matches container-color-spec.html's
   // own rule ("the only red fill in the whole UI").
@@ -143,6 +144,11 @@ function deriveStatusHistory(ticket: TicketDetail, messages: Message[]): History
     if (m.kind === 'assigned') {
       const actor = m.message.match(/assigned to (.+)\.$/)?.[1] ?? 'Staff';
       entries.push({ label: 'Ongoing', timestamp: m.createdAt, actor: `${actor} (staff)` });
+      continue;
+    }
+    // Leader's reply auto-returned a Waiting on leader ticket (POST .../messages).
+    if (m.kind === 'leader_replied') {
+      entries.push({ label: 'Ongoing', timestamp: m.createdAt, actor: `${ticket.leaderName ?? 'Leader'} (leader)` });
       continue;
     }
     const match = m.message.match(/^Status changed to (.+) by (.+)\.$/);
@@ -651,6 +657,16 @@ export default function StaffTicketDetailPage() {
                     className="rounded-lg bg-blue-600 px-[15px] py-[9px] text-center text-[11px] font-bold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     Resolve
+                  </button>
+                  {/* Hands the ticket to the leader until they reply — their
+                      reply auto-returns it to Ongoing (POST .../messages). */}
+                  <button
+                    type="button"
+                    disabled={statusUpdating || closed || ticket.status === 'waiting_on_leader'}
+                    onClick={() => handleStatusChange('waiting_on_leader').catch(() => {})}
+                    className="rounded-lg border border-border bg-transparent px-[15px] py-[9px] text-center text-[11px] font-bold text-foreground transition-colors hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {ticket.status === 'waiting_on_leader' ? 'Waiting on leader…' : 'Mark waiting on leader'}
                   </button>
                   {/* Sends the leader a real explanatory message (see
                       REJECT_MESSAGE in the API route) and closes the

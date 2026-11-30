@@ -104,7 +104,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // deriveStatusHistory() on the client renders it identically either way.
   let statusLogMessage: typeof created | null = null;
   if (isStaff && ticket.status === 'pending') {
-    await db.update(tickets).set({ status: 'ongoing', updatedAt: new Date() }).where(eq(tickets.id, ticketId));
+    await db.update(tickets).set({ status: 'ongoing', assignedTo: session.userId, updatedAt: new Date() }).where(eq(tickets.id, ticketId));
     [statusLogMessage] = await db
       .insert(ticketMessages)
       .values({
@@ -115,6 +115,22 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         message: `This ticket has been assigned to ${session.username}.`,
       })
       .returning();
+  }
+
+  // The leader answering a Waiting on leader ticket hands it back to the
+  // team: auto-return to Ongoing, assignee unchanged. Logged as its own
+  // 'leader_replied' kind (hidden from leaders, see app/lib/ticketKinds.ts)
+  // rather than "Status changed to … by X", which the staff detail page's
+  // status history would label as a staff action.
+  if (!isStaff && ticket.status === 'waiting_on_leader') {
+    await db.update(tickets).set({ status: 'ongoing', updatedAt: new Date() }).where(eq(tickets.id, ticketId));
+    await db.insert(ticketMessages).values({
+      ticketId,
+      senderId: session.userId,
+      senderRole: 'system',
+      kind: 'leader_replied',
+      message: 'Leader replied — status returned to Ongoing.',
+    });
   }
 
   return NextResponse.json(

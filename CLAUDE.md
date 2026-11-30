@@ -56,6 +56,12 @@
 - Today strip: `Today {total}` + `▲/▼ {pct}% vs 30-day avg` only (hidden if avg is 0). Per-series amounts live in the tooltip only (`—` for zero).
 - Recharts gotcha: a stacked Bar's `LabelList` never fires for a zero-value day and renumbers `index` when it happens (no `payload` fallback in this version) — match the label's `value` against the data array instead of trusting `index`.
 
+## Staff Tickets queue (app/staff/tickets, app/api/tickets/*)
+- `tickets.assigned_to` (migration 0052) is the assignee — set by POST .../claim (conditional on assigned_to IS NULL → 409 for the loser), PATCH .../status → ongoing, and a staff reply's auto-claim. The 'assigned' ticket_messages row is still logged alongside it.
+- Status `waiting_on_leader`: set from the detail page; a leader reply auto-returns it to Ongoing (system row kind 'leader_replied'). Leaders are served it as 'ongoing' and never see the 'waiting_on_leader'/'leader_replied' rows or `assignedTo` (app/lib/ticketKinds.ts).
+- Staff unread = newest non-system message is the leader's and newer than the shared `staff_last_viewed_at`; cleared only by POST .../view (click into thread/reply box), not by page load.
+- Migrations 0038+ are not in drizzle-kit's tracker and snapshots stop at 0028 — `db:migrate` would re-run them all and `db:generate` stops on a rename prompt. Apply new migrations with a `scripts/_apply-*.ts` script (0052: `_apply-ticket-waiting-assigned-migration.ts`).
+
 ## Data source gotchas
 - "Opening AG" is mirrored via IMPORTRANGE — blank cells/`#REF!` are a known link failure mode (range shift, permission lapse); check sheet-side before assuming a parsing bug.
 - **`rawVal()` never returns `''` — blanks become `'-'`, which is truthy.** A roster filter like `row.agentName && row.agentName !== 'OLD'` silently passes blank rows. Fixed everywhere via `&& row.agentName !== '-'` (app/agentbal, app/page, app/summary, app/transfer-queue, app/lib/transferQueueCount.ts, app/lib/sendMoneyOpening.ts, app/sendmoney/balances, app/sendmoney/transfer-queue). Copy the 3-part version if this filter is copied again.

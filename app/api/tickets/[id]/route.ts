@@ -4,6 +4,7 @@ import { getDb } from '@/app/lib/db/client';
 import { agents, leaders, ticketMessages, tickets, users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canViewQueueTicket } from '@/app/lib/auth/permissions';
+import { LEADER_HIDDEN_KINDS, leaderFacingStatus } from '@/app/lib/ticketKinds';
 
 // Ticket detail + full message thread. Leaders are scoped to their own
 // ticket only; staff roles can view the ticket titles their role covers
@@ -70,8 +71,17 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const senderNameById = new Map(senderUsers.map((u) => [u.id, u.name || u.username]));
     messages = rawMessages.map((m) => ({ ...m, senderName: m.senderRole === 'system' ? null : (senderNameById.get(m.senderId) ?? null) }));
   } else {
-    messages = rawMessages.map((m) => (m.kind === 'assigned' ? { ...m, message: 'This ticket has been assigned.' } : m));
+    messages = rawMessages
+      .filter((m) => !(m.kind && LEADER_HIDDEN_KINDS.has(m.kind)))
+      .map((m) => (m.kind === 'assigned' ? { ...m, message: 'This ticket has been assigned.' } : m));
   }
+
+  // Same redaction boundary for the ticket row itself: a leader never
+  // receives assignedTo (who claimed it), and sees Waiting on leader as
+  // Ongoing (see app/lib/ticketKinds.ts).
+  const { assignedTo, ...leaderSafeTicket } = ticket;
+  void assignedTo;
+  const ticketForViewer = isStaff ? ticket : { ...leaderSafeTicket, status: leaderFacingStatus(ticket.status) };
 
   // Deliberately no "mark as viewed" write here anymore — this endpoint is
   // read-only (it's what polling calls every few seconds). Viewing is now
@@ -81,7 +91,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   return NextResponse.json(
     {
       ticket: {
-        ...ticket,
+        ...ticketForViewer,
         agentCodes: (ticket.agentIds ?? []).map((id) => agentById.get(id) ?? String(id)),
         shopCodes: (ticket.shopIds ?? []).map((id) => agentById.get(id) ?? String(id)),
         ...(isStaff ? { leaderName, submittedByUsername } : {}),

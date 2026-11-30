@@ -1233,7 +1233,9 @@ export const ticketLimitDurationEnum = pgEnum('ticket_limit_duration', ['day_shi
 // outside this system's scope (see POST .../reject) and the agent needs to
 // be redirected to their Team Leader via Telegram instead. Only the future
 // staff/admin phase ever writes this; leaders are read-only on status.
-export const ticketStatusEnum = pgEnum('ticket_status', ['pending', 'ongoing', 'settled', 'rejected']);
+// 'waiting_on_leader': staff asked the leader for something (set from the
+// ticket detail page); a leader reply auto-returns it to 'ongoing'.
+export const ticketStatusEnum = pgEnum('ticket_status', ['pending', 'ongoing', 'settled', 'rejected', 'waiting_on_leader']);
 // 'system' is an auto-generated log entry (e.g. a status change) — never
 // typed by a person, shown in the thread without a chat bubble.
 export const ticketMessageSenderRoleEnum = pgEnum('ticket_message_sender_role', ['leader', 'staff', 'system']);
@@ -1278,6 +1280,11 @@ export const tickets = pgTable(
     priority: ticketPriorityEnum('priority').notNull().default('normal'),
     prioritySource: text('priority_source'),
     createdBy: integer('created_by').notNull().references(() => users.id),
+    // Staff member handling the ticket. Set when a ticket moves to 'ongoing'
+    // (PATCH .../status, the list's Claim button, or a staff reply's
+    // auto-claim) — the 'assigned' ticket_messages row is still logged
+    // alongside it for the thread/history. Never shown to leaders.
+    assignedTo: integer('assigned_to').references(() => users.id, { onDelete: 'set null' }),
     // Bumped whenever the owning leader opens this ticket's detail page (or
     // posts a message there themselves). Compared against the newest
     // ticket_messages row (excluding the leader's own messages) to compute
@@ -1297,6 +1304,7 @@ export const tickets = pgTable(
   (t) => [
     index('tickets_created_by_idx').on(t.createdBy),
     index('tickets_status_idx').on(t.status),
+    index('tickets_status_assigned_to_idx').on(t.status, t.assignedTo),
   ]
 );
 

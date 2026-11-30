@@ -351,6 +351,13 @@
       "when": 1793300000000,
       "tag": "0049_leader_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1793600000000,
+      "tag": "0052_ticket_waiting_on_leader_assigned_to",
+      "breakpoints": true
     }
   ]
 }
