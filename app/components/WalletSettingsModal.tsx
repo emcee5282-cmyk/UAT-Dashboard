@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Shield, Settings as SettingsIcon, Clock, Lock, Check, Info } from 'lucide-react';
+import { X, Loader2, Shield, Settings as SettingsIcon, Clock, Lock, Check, Info, RotateCcw } from 'lucide-react';
 import AmountInput from './AmountInput';
 import SearchableCombobox from './SearchableCombobox';
 
@@ -287,6 +287,16 @@ export default function WalletSettingsModal(props: WalletSettingsModalProps) {
 
   const dependentsDisabled = !isBulk && !dependentsUnlocked;
 
+  // Reset = blank out Status & Restrictions (Main Reason, Closure Type,
+  // Services, Remarks) in the form only — nothing is saved until Save
+  // Changes. Wallet Configuration is left as-is. In bulk mode those four
+  // fields are also ticked, so applying actually clears them.
+  const statusAlreadyBlank = values.mainReason === '' && values.closureType === '' && values.affectedServices.length === 0 && values.remark === '';
+  const handleResetClick = () => {
+    setValues((c) => ({ ...c, mainReason: '', closureType: '', affectedServices: [], remark: '' }));
+    if (isBulk) setEnabled((c) => ({ ...c, mainReason: true, closureType: true, affectedServices: true, remark: true }));
+  };
+
   return createPortal(
     <div
       className={`fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 px-4 py-8 ${closing ? 'dt-modal-overlay-out' : 'dt-modal-overlay-in'}`}
@@ -455,6 +465,17 @@ export default function WalletSettingsModal(props: WalletSettingsModalProps) {
           >
             Cancel
           </button>
+          <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handleResetClick}
+            disabled={saving || (!isBulk && statusAlreadyBlank)}
+            title="Clear Main Reason, Closure Type, Services and Remarks"
+            className="flex items-center gap-2 rounded-xl border border-[#E5E7EB] px-5 py-2.5 text-[13px] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#3a3a3d]"
+          >
+            <RotateCcw size={14} />
+            Reset
+          </button>
           <button
             type="button"
             onClick={handleSaveClick}
@@ -472,6 +493,7 @@ export default function WalletSettingsModal(props: WalletSettingsModalProps) {
               'Save Changes'
             )}
           </button>
+          </div>
         </div>
       </div>
     </div>,
