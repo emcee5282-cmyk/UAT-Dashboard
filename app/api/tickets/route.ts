@@ -1,15 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq, inArray } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { getDb } from '@/app/lib/db/client';
 import { agents, leaders, ticketMessages, tickets, users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
-import { can, queueTitlesFor } from '@/app/lib/auth/permissions';
+import { can, canSettleTicket, queueTitlesFor } from '@/app/lib/auth/permissions';
 import { classifyTicketPriority } from '@/app/lib/ticketPriorityClassifier';
 import { REQUEST_TITLES, REQUEST_WALLETS, isRequestTitle, parseRequestAmount } from '@/app/lib/leaderRequests';
+import { LEADER_HIDDEN_KINDS, leaderFacingStatus } from '@/app/lib/ticketKinds';
 
 const PRIORITY_RANK = { urgent: 0, moderate: 1, normal: 2 } as const;
 
-const VALID_STATUSES = ['pending', 'ongoing', 'settled', 'rejected'];
+type TicketStatus = (typeof tickets.$inferSelect)['status'];
+const VALID_STATUSES: TicketStatus[] = ['pending', 'ongoing', 'waiting_on_leader', 'settled', 'rejected'];
+const CLOSED_STATUSES: TicketStatus[] = ['settled', 'rejected'];
+
+// Second join onto users for tickets.assigned_to (the first is the submitter).
+const assignee = alias(users, 'assignee');
 
 type CreateTicketBody = {
   title?: string;
@@ -47,8 +54,9 @@ async function idsBelongToLeader(ids: number[], leaderId: number): Promise<boole
 // here, createdBy = session.userId) — OR the staff cross-leader queue,
 // branched by permission (see app/lib/auth/permissions.ts). The queue is
 // limited to the ticket types the role may view (tickets.<type>.view /
-// .settle, set per role on Users → Roles). Query params (queue only): ?status=pending|ongoing|settled to filter,
-// ?sort=unread to surface unread-from-leader tickets first.
+// .settle, set per role on Users → Roles). Query params (queue only):
+// ?status=<status> to filter, ?sort=unread to surface unread-from-leader
+// tickets first.
 export async function GET(request: NextRequest) {
   const auth = await authorizeApi(request);
   if (auth instanceof NextResponse) return auth;
@@ -58,20 +66,26 @@ export async function GET(request: NextRequest) {
   const isStaffQueue = !can(session.permissions, 'tickets.raise');
   const visibleTitles = queueTitlesFor(session.permissions);
 
-  let rows: (typeof tickets.$inferSelect & { leaderName?: string | null; submittedByUsername?: string | null })[];
+  let rows: (typeof tickets.$inferSelect & { leaderName?: string | null; submittedByUsername?: string | null; assigneeName?: string | null })[];
   if (isStaffQueue) {
-    const statusFilter = request.nextUrl.searchParams.get('status');
-    const statusClause = statusFilter && VALID_STATUSES.includes(statusFilter) ? eq(tickets.status, statusFilter as 'pending' | 'ongoing' | 'settled' | 'rejected') : undefined;
+    const statusFilter = request.nextUrl.searchParams.get('status') as TicketStatus | null;
+    const statusClause = statusFilter && VALID_STATUSES.includes(statusFilter) ? eq(tickets.status, statusFilter) : undefined;
     const titleClause = inArray(tickets.title, visibleTitles.length > 0 ? visibleTitles : ['__none__' as never]);
     const whereClause = and(statusClause, titleClause);
     const joined = await db
-      .select({ ticket: tickets, leaderName: leaders.name, submittedByUsername: users.username })
+      .select({ ticket: tickets, leaderName: leaders.name, submittedByUsername: users.username, assigneeName: assignee.name, assigneeUsername: assignee.username })
       .from(tickets)
       .leftJoin(users, eq(tickets.createdBy, users.id))
       .leftJoin(leaders, eq(users.leaderId, leaders.id))
+      .leftJoin(assignee, eq(tickets.assignedTo, assignee.id))
       .where(whereClause)
       .orderBy(desc(tickets.createdAt));
-    rows = joined.map((r) => ({ ...r.ticket, leaderName: r.leaderName, submittedByUsername: r.submittedByUsername }));
+    rows = joined.map((r) => ({
+      ...r.ticket,
+      leaderName: r.leaderName,
+      submittedByUsername: r.submittedByUsername,
+      assigneeName: r.ticket.assignedTo ? r.assigneeName || r.assigneeUsername : null,
+    }));
   } else {
     rows = await db.select().from(tickets).where(eq(tickets.createdBy, session.userId)).orderBy(desc(tickets.createdAt));
   }
@@ -80,11 +94,18 @@ export async function GET(request: NextRequest) {
   // Latest message per ticket, computed in JS from an ascending-ordered
   // fetch (last write wins) rather than a DISTINCT ON query — ticket counts
   // are small enough per query that this is simpler than raw SQL here.
-  const latestByTicket = new Map<number, { senderRole: string; createdAt: Date; message: string; kind: string | null }>();
+  // Two pointers: the latest message of any kind (the leader list's snippet)
+  // and the latest person-typed one (the staff queue's unread flag and
+  // activity line — a system line such as the auto-return to Ongoing,
+  // logged right after a leader's reply, must not hide that reply).
+  type Latest = { senderId: number; senderRole: string; createdAt: Date; message: string; kind: string | null };
+  const latestByTicket = new Map<number, Latest>();
+  const latestChatByTicket = new Map<number, Latest>();
   if (ticketIds.length > 0) {
     const messages = await db
       .select({
         ticketId: ticketMessages.ticketId,
+        senderId: ticketMessages.senderId,
         senderRole: ticketMessages.senderRole,
         createdAt: ticketMessages.createdAt,
         message: ticketMessages.message,
@@ -92,39 +113,48 @@ export async function GET(request: NextRequest) {
       })
       .from(ticketMessages)
       .where(inArray(ticketMessages.ticketId, ticketIds))
-      .orderBy(ticketMessages.createdAt);
+      .orderBy(ticketMessages.createdAt, ticketMessages.id);
     for (const m of messages) {
-      latestByTicket.set(m.ticketId, { senderRole: m.senderRole, createdAt: m.createdAt, message: m.message, kind: m.kind });
+      if (!isStaffQueue && m.kind && LEADER_HIDDEN_KINDS.has(m.kind)) continue;
+      latestByTicket.set(m.ticketId, m);
+      if (m.senderRole !== 'system') latestChatByTicket.set(m.ticketId, m);
     }
   }
 
-  // Shop code for top-up/settlement requests (single shop each) so list
-  // rows can show which shop a request is for without opening it.
-  const requestShopIds = [...new Set(rows.filter((t) => isRequestTitle(t.title)).flatMap((t) => t.shopIds ?? []))];
-  const shopCodeById = new Map(
-    requestShopIds.length > 0
-      ? (await db.select({ id: agents.id, agentCode: agents.agentCode }).from(agents).where(inArray(agents.id, requestShopIds))).map((a) => [a.id, a.agentCode] as const)
+  // Agent / shop codes. Request tickets show their single shop's code on the
+  // row; the staff queue also gets every ticket's codes so search can match.
+  const codeIds = [
+    ...new Set(rows.filter((t) => isStaffQueue || isRequestTitle(t.title)).flatMap((t) => [...(t.agentIds ?? []), ...(t.shopIds ?? [])])),
+  ];
+  const codeById = new Map(
+    codeIds.length > 0
+      ? (await db.select({ id: agents.id, agentCode: agents.agentCode }).from(agents).where(inArray(agents.id, codeIds))).map((a) => [a.id, a.agentCode] as const)
       : []
   );
 
-  let result = rows.map((t) => {
-    const latest = latestByTicket.get(t.id);
-    const requestShopCode = isRequestTitle(t.title) ? (shopCodeById.get(t.shopIds?.[0] ?? -1) ?? null) : null;
-    // Leader view: unread if the newest message wasn't the leader's own and
-    // arrived after their last view. Staff view: the mirror image — unread
-    // (from-leader) if the newest message IS from a leader and arrived
-    // after any staff member last looked (see staffLastViewedAt comment in
-    // schema.ts — no per-staff-member read tracking in this phase).
-    const hasUnread = isStaffQueue
-      ? Boolean(latest && latest.senderRole === 'leader' && (!t.staffLastViewedAt || latest.createdAt > t.staffLastViewedAt))
-      : Boolean(latest && latest.senderRole !== 'leader' && (!t.lastViewedAt || latest.createdAt > t.lastViewedAt));
-    // Same redaction rule as GET /api/tickets/:id — a leader must never see
-    // who claimed their ticket, including in this list-row snippet.
-    const lastMessageText = latest ? (!isStaffQueue && latest.kind === 'assigned' ? 'This ticket has been assigned.' : latest.message) : null;
-    return { ...t, requestShopCode, hasUnread, lastMessageAt: latest?.createdAt ?? null, lastMessageText, lastMessageSenderRole: latest?.senderRole ?? null };
-  });
-
   if (isStaffQueue) {
+    let result = rows.map((t) => {
+      const latest = latestByTicket.get(t.id);
+      const latestChat = latestChatByTicket.get(t.id);
+      // Unread (from-leader): the newest person-typed message is the
+      // leader's and arrived after any staff member last looked (see
+      // staffLastViewedAt in schema.ts — one shared pointer for the team).
+      const hasUnread = Boolean(latestChat && latestChat.senderRole === 'leader' && (!t.staffLastViewedAt || latestChat.createdAt > t.staffLastViewedAt));
+      return {
+        ...t,
+        requestShopCode: isRequestTitle(t.title) ? (codeById.get(t.shopIds?.[0] ?? -1) ?? null) : null,
+        agentCodes: [...(t.agentIds ?? []), ...(t.shopIds ?? [])].map((id) => codeById.get(id) ?? String(id)),
+        hasUnread,
+        canSettle: canSettleTicket(session.permissions, t.title),
+        lastMessageAt: latest?.createdAt ?? null,
+        lastMessageText: latest?.message ?? null,
+        lastMessageSenderRole: latest?.senderRole ?? null,
+        // The row's "last activity" line: the latest chat message (leader or
+        // staff), else null → "Submitted · no reply yet" / claim info.
+        lastActivity: latestChat ? { type: latestChat.senderRole as 'leader' | 'staff', at: latestChat.createdAt, senderId: latestChat.senderId } : null,
+      };
+    });
+
     const sortParam = request.nextUrl.searchParams.get('sort');
     if (sortParam === 'unread') {
       result = [...result].sort((a, b) => {
@@ -132,15 +162,43 @@ export async function GET(request: NextRequest) {
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
     } else {
-      // Default queue order: urgent, then moderate, then normal; newest
-      // first within each priority group.
+      // Default queue order: open tickets first — urgent, then moderate,
+      // then normal, oldest first within each — then closed (settled /
+      // rejected) tickets, newest first.
       result = [...result].sort((a, b) => {
+        const aClosed = CLOSED_STATUSES.includes(a.status);
+        const bClosed = CLOSED_STATUSES.includes(b.status);
+        if (aClosed !== bClosed) return aClosed ? 1 : -1;
+        const age = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+        if (aClosed) return -age;
         const rankDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
-        if (rankDiff !== 0) return rankDiff;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        return rankDiff !== 0 ? rankDiff : age;
       });
     }
+    return NextResponse.json({ tickets: result, meId: session.userId }, { headers: { 'Cache-Control': 'no-store' } });
   }
+
+  // Leader view: unread if the newest message wasn't the leader's own and
+  // arrived after their last view. A leader must never learn who claimed
+  // their ticket (same redaction as GET /api/tickets/:id) — assignedTo is
+  // dropped and the 'assigned' snippet is genericised. Waiting on leader is
+  // served as Ongoing (see app/lib/ticketKinds.ts).
+  const result = rows.map((t) => {
+    const latest = latestByTicket.get(t.id);
+    const hasUnread = Boolean(latest && latest.senderRole !== 'leader' && (!t.lastViewedAt || latest.createdAt > t.lastViewedAt));
+    const lastMessageText = latest ? (latest.kind === 'assigned' ? 'This ticket has been assigned.' : latest.message) : null;
+    const { assignedTo, ...leaderSafe } = t;
+    void assignedTo;
+    return {
+      ...leaderSafe,
+      status: leaderFacingStatus(t.status),
+      requestShopCode: isRequestTitle(t.title) ? (codeById.get(t.shopIds?.[0] ?? -1) ?? null) : null,
+      hasUnread,
+      lastMessageAt: latest?.createdAt ?? null,
+      lastMessageText,
+      lastMessageSenderRole: latest?.senderRole ?? null,
+    };
+  });
 
   return NextResponse.json({ tickets: result }, { headers: { 'Cache-Control': 'no-store' } });
 }

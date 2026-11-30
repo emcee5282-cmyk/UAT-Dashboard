@@ -1,107 +1,188 @@
 'use client';
 
-// The staff ticket queue — a full-width table (Design System v2 table
-// conventions, see CLAUDE.md), replacing the old persistent side-panel
-// card list. Selecting a row navigates to /staff/tickets/[id] (a sibling
-// route under the same layout, see layout.tsx) — no separate "select a
-// ticket" placeholder state anymore, this table IS the entry point.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+// The staff ticket queue — a team-monitoring view: KPI cards (each one a
+// one-click filter), status chips with counts, Team/Priority/Type/Sort
+// dropdowns, an All / My tickets toggle, and a minimal mailbox-style table
+// where color only appears as small dots. Selecting a row navigates to
+// /staff/tickets/[id] (a sibling route under the same layout, see
+// layout.tsx) — this table IS the entry point.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Loader2, Moon, RefreshCw, Search, Sun } from 'lucide-react';
-import { REQUEST_LABEL, formatAmount } from '@/app/lib/leaderRequests';
+import { ChevronDown, Loader2, Moon, RefreshCw, Search, Sun } from 'lucide-react';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { useTheme } from '@/app/components/ThemeProvider';
 import AccountMenu from '@/app/components/AccountMenu';
 
 const POLL_INTERVAL_MS = 9000;
+const MINUTE = 60_000;
+// Age thresholds (minutes since the ticket was created): under 15 normal,
+// 15–30 amber, over 30 red and counted as Overdue.
+const AGE_WARN_MIN = 15;
+const AGE_OVERDUE_MIN = 30;
 
 type TicketType = 'agent_concern' | 'shop_replacement' | 'adding_new_account' | 'topup_request' | 'settlement_request';
+type Status = 'pending' | 'ongoing' | 'waiting_on_leader' | 'settled' | 'rejected';
+type Priority = 'urgent' | 'moderate' | 'normal';
 
 type StaffTicketRow = {
   id: number;
   title: TicketType;
   issueType: string | null;
-  agentIds: number[] | null;
-  shopIds: number[] | null;
-  numShops: number | null;
-  requestAmount: string | null;
-  requestWallet: string | null;
+  agentCodes: string[];
   requestShopCode: string | null;
-  status: 'pending' | 'ongoing' | 'settled' | 'rejected';
-  priority: 'urgent' | 'moderate' | 'normal';
+  status: Status;
+  priority: Priority;
   createdAt: string;
   leaderName: string | null;
+  assignedTo: number | null;
+  assigneeName: string | null;
+  hasUnread: boolean;
+  canSettle: boolean;
+  lastMessageAt: string | null;
+  lastActivity: { type: 'leader' | 'staff'; at: string; senderId: number } | null;
 };
 
-const TYPE_META: Record<TicketType, { label: string; dotClassName: string }> = {
-  agent_concern: { label: 'Agent concern', dotClassName: 'bg-indigo-500' },
-  shop_replacement: { label: 'Shop replacement', dotClassName: 'bg-amber-500' },
-  adding_new_account: { label: 'Adding new account', dotClassName: 'bg-purple-500' },
-  topup_request: { label: 'Top-up request', dotClassName: 'bg-teal-500' },
-  settlement_request: { label: 'Settlement request', dotClassName: 'bg-orange-500' },
+const TYPE_LABEL: Record<TicketType, string> = {
+  agent_concern: 'Agent concern',
+  shop_replacement: 'Shop replacement',
+  adding_new_account: 'Adding new account',
+  topup_request: 'Top-up request',
+  settlement_request: 'Settlement request',
 };
 
-const STATUS_STYLE: Record<StaffTicketRow['status'], { label: string; className: string }> = {
-  pending: { label: 'Pending', className: 'bg-amber-50 text-amber-700 border-amber-200' },
-  ongoing: { label: 'Ongoing', className: 'bg-blue-50 text-blue-700 border-blue-200' },
-  settled: { label: 'Settled', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  rejected: { label: 'Rejected', className: 'bg-rose-50 text-rose-700 border-rose-200' },
+const STATUS_META: Record<Status, { label: string; dot: string }> = {
+  pending: { label: 'Pending', dot: 'bg-amber-500' },
+  ongoing: { label: 'Ongoing', dot: 'bg-blue-500' },
+  waiting_on_leader: { label: 'Waiting on leader', dot: 'bg-purple-500' },
+  settled: { label: 'Settled', dot: 'bg-emerald-500' },
+  rejected: { label: 'Rejected', dot: 'bg-gray-400' },
 };
 
-const PRIORITY_STYLE: Record<StaffTicketRow['priority'], { label: string; className: string }> = {
-  urgent: { label: 'Urgent', className: 'text-rose-600 font-bold' },
-  moderate: { label: 'Moderate', className: 'text-amber-600' },
-  normal: { label: 'Normal', className: 'text-muted-foreground' },
-};
+const OPEN_STATUSES: Status[] = ['pending', 'ongoing', 'waiting_on_leader'];
+const isOpen = (t: StaffTicketRow) => OPEN_STATUSES.includes(t.status);
 
-// Tagging is derived from ticket type, never stored — two colors not
-// already used for status (amber/blue/emerald) or priority (rose), so the
-// column stays visually distinct.
-type Tag = 'OPS' | 'ACC';
-const TAG_META: Record<Tag, { label: string; className: string }> = {
-  OPS: { label: 'Operations Team', className: 'bg-violet-50 text-violet-700 border-violet-200' },
-  ACC: { label: 'Account Team', className: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
-};
-function getTag(t: StaffTicketRow): Tag {
-  return t.title === 'agent_concern' ? 'OPS' : 'ACC';
-}
+const PRIORITY_RANK: Record<Priority, number> = { urgent: 0, moderate: 1, normal: 2 };
 
-type FilterValue = 'all' | 'urgent' | StaffTicketRow['status'];
-const STATUS_FILTERS: { value: FilterValue; label: string }[] = [
-  { value: 'all', label: 'All' },
+// Team is derived from ticket type, never stored — mirrors which role
+// settles it (see TICKET_SETTLE_PERMISSION in permissions.ts).
+type Team = 'OPS' | 'ACC';
+const TEAM_LABEL: Record<Team, string> = { OPS: 'Operations Team', ACC: 'Account Team' };
+const teamOf = (t: StaffTicketRow): Team => (t.title === 'agent_concern' ? 'OPS' : 'ACC');
+
+type ChipValue = 'open' | Status;
+const CHIPS: { value: ChipValue; label: string }[] = [
+  { value: 'open', label: 'Open' },
   { value: 'pending', label: 'Pending' },
   { value: 'ongoing', label: 'Ongoing' },
+  { value: 'waiting_on_leader', label: 'Waiting on leader' },
   { value: 'settled', label: 'Settled' },
   { value: 'rejected', label: 'Rejected' },
 ];
 
-function summarize(t: StaffTicketRow): string {
-  if (t.title === 'agent_concern') {
-    const count = t.agentIds?.length ?? 0;
-    return `Agent concern — ${t.issueType ?? 'Issue'}${count > 1 ? ` (${count} agents)` : ''}`;
-  }
-  if (t.title === 'shop_replacement') {
-    const count = t.shopIds?.length ?? 0;
-    return `Shop replacement — ${count} shop${count === 1 ? '' : 's'}`;
-  }
-  if (t.title === 'topup_request' || t.title === 'settlement_request') {
-    return `${REQUEST_LABEL[t.title]} — ${t.requestShopCode ?? ''} ${t.requestWallet ?? ''} ${formatAmount(t.requestAmount)}`;
-  }
-  return `Adding new account — ${t.numShops ?? '?'} shop${t.numShops === 1 ? '' : 's'}`;
+const EMPTY_IDS: Set<number> = new Set();
+
+type Kpi = 'unassigned' | 'ongoing' | 'waiting' | 'unread' | 'overdue';
+type SortValue = 'default' | 'oldest' | 'newest' | 'activity';
+
+function ageMinutes(createdAt: string, now: number): number {
+  return Math.max(0, Math.floor((now - new Date(createdAt).getTime()) / MINUTE));
 }
 
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+function formatAge(min: number): string {
+  if (min < 1) return '<1m';
+  if (min < 60) return `${min}m`;
+  if (min < 60 * 24) return `${Math.floor(min / 60)}h`;
+  return `${Math.floor(min / (60 * 24))}d`;
+}
+
+function formatAgo(iso: string, now: number): string {
+  const min = ageMinutes(iso, now);
+  return min < 1 ? 'just now' : `${formatAge(min)} ago`;
+}
+
+function ageClass(t: StaffTicketRow, min: number): string {
+  if (!isOpen(t)) return 'text-muted-foreground';
+  if (min > AGE_OVERDUE_MIN) return 'text-rose-600 dark:text-rose-400 font-semibold';
+  if (min >= AGE_WARN_MIN) return 'text-amber-600 dark:text-amber-400 font-semibold';
+  return 'text-muted-foreground';
+}
+
+function initials(name: string | null): string {
+  const parts = (name ?? '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function activityText(t: StaffTicketRow, meId: number | null, now: number): string {
+  const a = t.lastActivity;
+  if (!a) return 'Submitted · no reply yet';
+  if (a.type === 'leader') return `Leader replied · ${formatAgo(a.at, now)}`;
+  return `${a.senderId === meId ? 'You' : 'Team'} replied · ${formatAgo(a.at, now)}`;
+}
+
+function matchesSearch(t: StaffTicketRow, q: string, messageMatches: Set<number>): boolean {
+  if (!q) return true;
+  if (messageMatches.has(t.id)) return true;
+  const haystack = [
+    t.leaderName ?? '',
+    `tck-${t.id}`,
+    `tck ${t.id}`,
+    TYPE_LABEL[t.title],
+    t.issueType ?? '',
+    t.requestShopCode ?? '',
+    ...t.agentCodes,
+  ]
+    .join('\n')
+    .toLowerCase();
+  return haystack.includes(q) || String(t.id) === q.replace(/^#/, '');
+}
+
+// Shared pill shape for the white-outline badges (priority, assignee, status).
+const PILL = 'inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground whitespace-nowrap';
+
+function FilterSelect<T extends string>({ value, onChange, options, ariaLabel }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; ariaLabel: string }) {
+  return (
+    <label className="relative inline-flex">
+      <select
+        aria-label={ariaLabel}
+        value={value}
+        onChange={(e) => onChange(e.target.value as T)}
+        className="cursor-pointer appearance-none rounded-lg border border-border bg-card py-1.5 pl-3 pr-7 text-[12px] font-medium text-foreground hover:bg-muted/30 focus:border-foreground focus:outline-none"
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <ChevronDown size={12} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+    </label>
+  );
 }
 
 export default function StaffTicketsIndexPage() {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const [tickets, setTickets] = useState<StaffTicketRow[] | null>(null);
+  const [meId, setMeId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [claimingId, setClaimingId] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<FilterValue>('all');
+  const [messageMatchState, setMessageMatchState] = useState<{ q: string; ids: Set<number> }>({ q: '', ids: EMPTY_IDS });
+  const [chip, setChip] = useState<ChipValue>('open');
+  const [activeKpi, setActiveKpi] = useState<Kpi | null>(null);
+  const [team, setTeam] = useState<'all' | Team>('all');
+  const [priority, setPriority] = useState<'all' | Priority>('all');
+  const [type, setType] = useState<'all' | TicketType>('all');
+  const [sort, setSort] = useState<SortValue>('default');
+  const [scope, setScope] = useState<'all' | 'mine'>('all');
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const selectAllRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(() => {
     return fetch('/api/tickets', { headers: BACKGROUND_POLL_HEADERS })
@@ -110,6 +191,8 @@ export default function StaffTicketsIndexPage() {
         return res.json();
       })
       .then((data) => {
+        setError(null);
+        setMeId(typeof data.meId === 'number' ? data.meId : null);
         setTickets((prev) => {
           const next = (data.tickets ?? []) as StaffTicketRow[];
           if (prev && JSON.stringify(prev) === JSON.stringify(next)) return prev;
@@ -125,17 +208,181 @@ export default function StaffTicketsIndexPage() {
 
   useVisibilityPolling(load, POLL_INTERVAL_MS);
 
-  const rows = useMemo(() => {
-    if (!tickets) return [];
-    let filtered = filter === 'all' ? tickets : filter === 'urgent' ? tickets.filter((t) => t.priority === 'urgent') : tickets.filter((t) => t.status === filter);
-    const q = search.trim().toLowerCase();
-    if (q) {
-      filtered = filtered.filter((t) => (t.leaderName ?? '').toLowerCase().includes(q) || summarize(t).toLowerCase().includes(q) || `TCK-${t.id}`.toLowerCase().includes(q));
+  // Re-render ages / "4m ago" labels every 30s (display only, no fetch).
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Chat-text search (e.g. a TXN ID pasted into the thread) — server-side,
+  // debounced; returns matching ticket ids only.
+  // Matches are stored with the query they answer, so a stale result never
+  // applies to a different (or cleared) search box.
+  const q = search.trim().toLowerCase();
+  const messageMatches = useMemo(() => (messageMatchState.q === q ? messageMatchState.ids : EMPTY_IDS), [messageMatchState, q]);
+  useEffect(() => {
+    if (q.length < 2) return;
+    const ctrl = new AbortController();
+    const id = setTimeout(() => {
+      fetch(`/api/tickets/search?q=${encodeURIComponent(q)}`, { signal: ctrl.signal })
+        .then((res) => (res.ok ? res.json() : { ids: [] }))
+        .then((data) => setMessageMatchState({ q, ids: new Set<number>(data.ids ?? []) }))
+        .catch(() => {});
+    }, 300);
+    return () => {
+      clearTimeout(id);
+      ctrl.abort();
+    };
+  }, [q]);
+
+  const all = useMemo(() => tickets ?? [], [tickets]);
+
+  // KPI cards are team-wide (not affected by filters), so a card's number is
+  // exactly what the table shows after clicking it (clicking resets filters).
+  const kpis = useMemo(() => {
+    const open = all.filter(isOpen);
+    const unassigned = open.filter((t) => !t.assignedTo);
+    const oldest = unassigned.reduce<StaffTicketRow | null>((o, t) => (!o || new Date(t.createdAt) < new Date(o.createdAt) ? t : o), null);
+    const ongoing = all.filter((t) => t.status === 'ongoing');
+    const byAssignee = new Map<string, number>();
+    for (const t of ongoing) {
+      const key = t.assigneeName ?? 'Unassigned';
+      byAssignee.set(key, (byAssignee.get(key) ?? 0) + 1);
     }
-    // Urgent always floats to the top, newest first otherwise (API's own
-    // default order is preserved within each priority group).
-    return [...filtered].sort((a, b) => (a.priority === 'urgent' ? -1 : 0) - (b.priority === 'urgent' ? -1 : 0));
-  }, [tickets, filter, search]);
+    return {
+      unassigned: unassigned.length,
+      oldestText: oldest ? `Oldest: ${formatAge(ageMinutes(oldest.createdAt, now))} (TCK-${oldest.id})` : 'Nothing waiting',
+      ongoing: ongoing.length,
+      ongoingText:
+        byAssignee.size > 0
+          ? [...byAssignee.entries()]
+              .sort((a, b) => (a[0] === 'Unassigned' ? 1 : b[0] === 'Unassigned' ? -1 : a[0].localeCompare(b[0])))
+              .map(([name, n]) => `${name.split(/\s+/)[0]} ${n}`)
+              .join(' · ')
+          : 'No one working a ticket',
+      waiting: all.filter((t) => t.status === 'waiting_on_leader').length,
+      unread: open.filter((t) => t.hasUnread).length,
+      overdue: open.filter((t) => ageMinutes(t.createdAt, now) > AGE_OVERDUE_MIN).length,
+    };
+  }, [all, now]);
+
+  const myOpenCount = useMemo(() => all.filter((t) => isOpen(t) && meId != null && t.assignedTo === meId).length, [all, meId]);
+
+  // Everything except the status chip / KPI — chip counts are taken here.
+  const base = useMemo(
+    () =>
+      all.filter(
+        (t) =>
+          (scope === 'all' || (meId != null && t.assignedTo === meId)) &&
+          (team === 'all' || teamOf(t) === team) &&
+          (priority === 'all' || t.priority === priority) &&
+          (type === 'all' || t.title === type) &&
+          matchesSearch(t, q, messageMatches)
+      ),
+    [all, scope, meId, team, priority, type, q, messageMatches]
+  );
+
+  const chipCounts = useMemo(() => {
+    const c: Record<ChipValue, number> = { open: 0, pending: 0, ongoing: 0, waiting_on_leader: 0, settled: 0, rejected: 0 };
+    for (const t of base) {
+      c[t.status]++;
+      if (isOpen(t)) c.open++;
+    }
+    return c;
+  }, [base]);
+
+  const closedView = chip === 'settled' || chip === 'rejected';
+
+  const rows = useMemo(() => {
+    let r = base.filter((t) => (chip === 'open' ? isOpen(t) : t.status === chip));
+    if (activeKpi === 'unassigned') r = r.filter((t) => !t.assignedTo);
+    if (activeKpi === 'unread') r = r.filter((t) => t.hasUnread);
+    if (activeKpi === 'overdue') r = r.filter((t) => ageMinutes(t.createdAt, now) > AGE_OVERDUE_MIN);
+    const created = (t: StaffTicketRow) => new Date(t.createdAt).getTime();
+    const sorters: Record<SortValue, (a: StaffTicketRow, b: StaffTicketRow) => number> = {
+      // Open views: Urgent → Moderate → Normal, oldest first within each.
+      // Settled / Rejected views: newest first.
+      default: closedView
+        ? (a, b) => created(b) - created(a)
+        : (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || created(a) - created(b),
+      oldest: (a, b) => created(a) - created(b),
+      newest: (a, b) => created(b) - created(a),
+      activity: (a, b) => new Date(b.lastMessageAt ?? b.createdAt).getTime() - new Date(a.lastMessageAt ?? a.createdAt).getTime(),
+    };
+    return [...r].sort(sorters[sort]);
+  }, [base, chip, activeKpi, sort, closedView, now]);
+
+  // Selection is UI-only for now (no bulk actions yet); drop ids that are no
+  // longer visible so "select all" stays truthful.
+  const visibleIds = useMemo(() => new Set(rows.map((t) => t.id)), [rows]);
+  const selectedVisible = [...selected].filter((id) => visibleIds.has(id)).length;
+  const allSelected = rows.length > 0 && selectedVisible === rows.length;
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = selectedVisible > 0 && !allSelected;
+  }, [selectedVisible, allSelected]);
+
+  function clearKpi() {
+    setActiveKpi(null);
+  }
+
+  function applyKpi(k: Kpi) {
+    if (activeKpi === k) {
+      setActiveKpi(null);
+      setChip('open');
+      return;
+    }
+    setScope('all');
+    setTeam('all');
+    setPriority('all');
+    setType('all');
+    setSearch('');
+    setActiveKpi(k);
+    setChip(k === 'ongoing' ? 'ongoing' : k === 'waiting' ? 'waiting_on_leader' : 'open');
+  }
+
+  async function claim(t: StaffTicketRow) {
+    if (claimingId) return;
+    setClaimingId(t.id);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/tickets/${t.id}/claim`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not claim this ticket.');
+      setTickets((prev) =>
+        prev ? prev.map((x) => (x.id === t.id ? { ...x, status: data.ticket.status, assignedTo: data.ticket.assignedTo, assigneeName: data.ticket.assigneeName } : x)) : prev
+      );
+    } catch (err) {
+      setActionError(`TCK-${t.id}: ${err instanceof Error ? err.message : 'Could not claim this ticket.'}`);
+      load();
+    } finally {
+      setClaimingId(null);
+    }
+  }
+
+  const kpiCards: { key: Kpi; title: string; value: number; sub: string; tone: 'plain' | 'blue' | 'red' }[] = [
+    { key: 'unassigned', title: 'Unassigned', value: kpis.unassigned, sub: kpis.oldestText, tone: 'plain' },
+    { key: 'ongoing', title: 'Ongoing', value: kpis.ongoing, sub: kpis.ongoingText, tone: 'plain' },
+    { key: 'waiting', title: 'Waiting on leader', value: kpis.waiting, sub: 'Auto-returns when leader replies', tone: 'plain' },
+    { key: 'unread', title: 'Unread replies', value: kpis.unread, sub: "Leader replied, team hasn't opened", tone: 'blue' },
+    { key: 'overdue', title: `Overdue (>${AGE_OVERDUE_MIN}m)`, value: kpis.overdue, sub: 'Past SLA, still open', tone: 'red' },
+  ];
+  const TONE: Record<'plain' | 'blue' | 'red', { card: string; title: string; value: string; sub: string; active: string }> = {
+    plain: { card: 'bg-card border-border', title: 'text-muted-foreground', value: 'text-foreground', sub: 'text-muted-foreground', active: 'ring-2 ring-foreground/15' },
+    blue: {
+      card: 'bg-blue-50 border-blue-200 dark:bg-blue-500/10 dark:border-blue-500/30',
+      title: 'text-blue-700 dark:text-blue-300',
+      value: 'text-blue-700 dark:text-blue-300',
+      sub: 'text-blue-700/80 dark:text-blue-300/80',
+      active: 'ring-2 ring-blue-400/40',
+    },
+    red: {
+      card: 'bg-rose-50 border-rose-200 dark:bg-rose-500/10 dark:border-rose-500/30',
+      title: 'text-rose-700 dark:text-rose-300',
+      value: 'text-rose-700 dark:text-rose-300',
+      sub: 'text-rose-700/80 dark:text-rose-300/80',
+      active: 'ring-2 ring-rose-400/40',
+    },
+  };
 
   return (
     // PageHeader's containerless variant paints its sticky bar using
@@ -145,10 +392,10 @@ export default function StaffTicketsIndexPage() {
     // Mapped locally to this app's real global tokens instead of touching
     // PageHeader.tsx or app/page.tsx's own styling.
     <div
-      className="flex h-full min-w-0 flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8"
+      className="flex h-full min-w-0 flex-col overflow-y-auto px-4 pb-6 md:overflow-hidden md:px-[28px] md:pb-8"
       style={{ '--ink-0': 'var(--background)', '--hair': 'var(--border)' } as React.CSSProperties}
     >
-      <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col overflow-hidden">
+      <div className="mx-auto flex w-full min-w-0 max-w-[1400px] flex-1 flex-col md:overflow-hidden">
         {/* Hand-built rather than the shared PageHeader — this pass needs a
             title size bigger than PageHeader's fixed 22px (see mockup), and
             PageHeader's own styling can't be touched (shared with Operations
@@ -182,105 +429,304 @@ export default function StaffTicketsIndexPage() {
           </div>
         </div>
 
-        <div className="mb-4 flex shrink-0 flex-wrap items-center gap-3">
+        {/* KPI summary — each card filters the table. */}
+        <div className="mb-4 grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {kpiCards.map((k) => {
+            const tone = TONE[k.tone];
+            const active = activeKpi === k.key;
+            return (
+              <button
+                key={k.key}
+                type="button"
+                onClick={() => applyKpi(k.key)}
+                aria-pressed={active}
+                className={`min-w-0 rounded-xl border px-4 py-3 text-left transition-shadow hover:shadow-sm ${tone.card} ${active ? tone.active : ''}`}
+              >
+                <div className={`mb-1 text-[11px] font-medium ${tone.title}`}>{k.title}</div>
+                <div className={`text-[24px] font-bold leading-tight ${tone.value}`}>{tickets ? k.value : '−'}</div>
+                <div className={`mt-0.5 truncate text-[11px] ${tone.sub}`} title={k.sub}>
+                  {tickets ? k.sub : ' '}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Search + status chips */}
+        <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
           <div className="relative min-w-[220px] flex-1">
             <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search leader or ticket"
-              className="w-full rounded-lg border border-border bg-white py-2 pl-9 pr-3 text-[12.5px] text-foreground placeholder:text-muted-foreground/70 focus:border-foreground focus:outline-none"
+              onChange={(e) => {
+                setSearch(e.target.value);
+                clearKpi();
+              }}
+              placeholder="Search leader, ticket, agent ID or TXN ID"
+              className="w-full rounded-lg border border-border bg-card py-2 pl-9 pr-3 text-[12.5px] text-foreground placeholder:text-muted-foreground/70 focus:border-foreground focus:outline-none"
             />
           </div>
-          <button
-            type="button"
-            onClick={() => setFilter('urgent')}
-            className={`rounded-full border px-3 py-1.5 text-[12.5px] font-bold ${
-              filter === 'urgent' ? 'border-rose-600 bg-rose-600 text-white' : 'border-rose-300 bg-white text-rose-600'
-            }`}
-          >
-            Urgent
-          </button>
-          {STATUS_FILTERS.map((f) => (
-            <button
-              key={f.value}
-              type="button"
-              onClick={() => setFilter(f.value)}
-              className={`rounded-full border px-3 py-1.5 text-[12.5px] font-bold ${
-                filter === f.value ? 'border-blue-500 bg-blue-50 text-blue-600' : 'border-border bg-white text-muted-foreground'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
+          <div className="flex flex-wrap items-center gap-2">
+            {CHIPS.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                onClick={() => {
+                  setChip(c.value);
+                  clearKpi();
+                }}
+                aria-pressed={chip === c.value}
+                className={`whitespace-nowrap rounded-full border px-3 py-1.5 text-[12px] font-medium ${
+                  chip === c.value ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300' : 'border-border bg-card text-foreground hover:bg-muted/30'
+                }`}
+              >
+                {c.label}
+                {c.value !== 'settled' && c.value !== 'rejected' && <span className="ml-1 text-muted-foreground">{chipCounts[c.value]}</span>}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {error && (
-          <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">{error}</div>
+        {/* Dropdown filters + All / My tickets */}
+        <div className="mb-4 flex shrink-0 flex-wrap items-center gap-2">
+          <FilterSelect
+            ariaLabel="Team"
+            value={team}
+            onChange={(v) => {
+              setTeam(v);
+              clearKpi();
+            }}
+            options={[
+              { value: 'all', label: 'Team: All' },
+              { value: 'OPS', label: 'Team: Operations' },
+              { value: 'ACC', label: 'Team: Account' },
+            ]}
+          />
+          <FilterSelect
+            ariaLabel="Priority"
+            value={priority}
+            onChange={(v) => {
+              setPriority(v);
+              clearKpi();
+            }}
+            options={[
+              { value: 'all', label: 'Priority: All' },
+              { value: 'urgent', label: 'Priority: Urgent' },
+              { value: 'moderate', label: 'Priority: Moderate' },
+              { value: 'normal', label: 'Priority: Normal' },
+            ]}
+          />
+          <FilterSelect
+            ariaLabel="Type"
+            value={type}
+            onChange={(v) => {
+              setType(v);
+              clearKpi();
+            }}
+            options={[{ value: 'all' as const, label: 'Type: All' }, ...(Object.keys(TYPE_LABEL) as TicketType[]).map((k) => ({ value: k, label: `Type: ${TYPE_LABEL[k]}` }))]}
+          />
+          <FilterSelect
+            ariaLabel="Sort"
+            value={sort}
+            onChange={setSort}
+            options={[
+              { value: 'default', label: closedView ? 'Sort: Newest first' : 'Sort: Urgent, then oldest' },
+              { value: 'oldest', label: 'Sort: Oldest first' },
+              { value: 'newest', label: 'Sort: Newest first' },
+              { value: 'activity', label: 'Sort: Recent activity' },
+            ]}
+          />
+          <div className="ml-auto inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="group" aria-label="Ticket scope">
+            {(['all', 'mine'] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => {
+                  setScope(s);
+                  clearKpi();
+                }}
+                aria-pressed={scope === s}
+                className={`whitespace-nowrap rounded-md px-3 py-1 text-[12px] font-medium ${scope === s ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+              >
+                {s === 'all' ? 'All tickets' : 'My tickets'}
+                {s === 'mine' && <span className="ml-1 text-muted-foreground">{myOpenCount}</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {error && <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">{error}</div>}
+        {actionError && (
+          <div className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-800">
+            {actionError}
+            <button type="button" onClick={() => setActionError(null)} className="text-amber-800/70 hover:text-amber-900">
+              Dismiss
+            </button>
+          </div>
         )}
 
         {tickets === null && !error && (
-          <div className="flex flex-1 items-center justify-center text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center py-16 text-muted-foreground">
             <Loader2 size={20} className="animate-spin" />
           </div>
         )}
 
         {tickets !== null && (
-          <div className="flex-1 overflow-y-auto rounded-xl border border-border bg-white">
-            <table className="w-full border-collapse">
-              <thead className="sticky top-0 z-10 border-b border-border bg-muted/10">
-                <tr>
-                  <th className="whitespace-nowrap px-4 py-3 text-left text-[11px] font-semibold text-muted-foreground">Ticket</th>
-                  <th className="whitespace-nowrap px-4 py-3 text-left text-[11px] font-semibold text-muted-foreground">Type</th>
-                  <th className="whitespace-nowrap px-4 py-3 text-left text-[11px] font-semibold text-muted-foreground">Leader</th>
-                  <th className="whitespace-nowrap px-4 py-3 text-left text-[11px] font-semibold text-muted-foreground">Tagging</th>
-                  <th className="whitespace-nowrap px-4 py-3 text-left text-[11px] font-semibold text-muted-foreground">Submitted</th>
-                  <th className="whitespace-nowrap px-4 py-3 text-left text-[11px] font-semibold text-muted-foreground">Priority</th>
-                  <th className="whitespace-nowrap px-4 py-3 text-left text-[11px] font-semibold text-muted-foreground">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-12 text-center text-xs text-muted-foreground">
-                      No tickets match this filter.
-                    </td>
+          <>
+            <div className="min-h-[320px] flex-1 overflow-auto rounded-xl border border-border bg-card">
+              <table className="w-full min-w-[900px] border-collapse">
+                <thead className="sticky top-0 z-10 bg-card">
+                  <tr className="border-b border-border">
+                    <th className="w-12 px-4 py-3 text-left">
+                      <input
+                        ref={selectAllRef}
+                        type="checkbox"
+                        aria-label="Select all"
+                        checked={allSelected}
+                        onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((t) => t.id)))}
+                        className="h-3.5 w-3.5 cursor-pointer accent-[var(--ui-accent)]"
+                      />
+                    </th>
+                    {['Leader', 'Concern', 'Age', 'Priority', 'Assignee', 'Status'].map((h) => (
+                      <th key={h} className="whitespace-nowrap px-4 py-3 text-left text-[11px] font-semibold text-muted-foreground">
+                        {h}
+                      </th>
+                    ))}
                   </tr>
-                )}
-                {rows.map((t) => {
-                  const tm = TYPE_META[t.title];
-                  const sm = STATUS_STYLE[t.status];
-                  const pm = PRIORITY_STYLE[t.priority];
-                  const tag = TAG_META[getTag(t)];
-                  return (
-                    <tr
-                      key={t.id}
-                      onClick={() => router.push(`/staff/tickets/${t.id}`)}
-                      className="cursor-pointer border-b border-border transition-colors last:border-0 hover:bg-muted/10"
-                    >
-                      <td className="whitespace-nowrap px-4 py-3 text-[12.5px] font-medium text-foreground">TCK-{t.id}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[12.5px] text-foreground">
-                        <span className="inline-flex items-center gap-2">
-                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${tm.dotClassName}`} aria-hidden />
-                          {tm.label}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[12.5px] font-semibold text-foreground">{t.leaderName ?? '—'}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[12.5px]">
-                        <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium ${tag.className}`}>{tag.label}</span>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[12.5px] text-muted-foreground">{formatDate(t.createdAt)}</td>
-                      <td className={`whitespace-nowrap px-4 py-3 text-[12.5px] ${pm.className}`}>{pm.label}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[12.5px]">
-                        <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium ${sm.className}`}>{sm.label}</span>
+                </thead>
+                <tbody>
+                  {rows.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-12 text-center text-xs text-muted-foreground">
+                        {scope === 'mine' ? 'No tickets assigned to you match this filter.' : 'No tickets match this filter.'}
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  )}
+                  {rows.map((t) => {
+                    const min = ageMinutes(t.createdAt, now);
+                    const sm = STATUS_META[t.status];
+                    const unread = t.hasUnread && isOpen(t);
+                    const open = () => router.push(`/staff/tickets/${t.id}`);
+                    return (
+                      <tr
+                        key={t.id}
+                        onClick={open}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') open();
+                        }}
+                        tabIndex={0}
+                        className={`cursor-pointer border-b border-border transition-colors last:border-0 hover:bg-muted/30 focus:outline-none focus-visible:bg-muted/40 ${
+                          unread ? 'bg-slate-50 dark:bg-white/[0.03]' : ''
+                        }`}
+                      >
+                        <td className="px-4 py-4" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select TCK-${t.id}`}
+                            checked={selected.has(t.id)}
+                            onChange={() =>
+                              setSelected((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(t.id)) next.delete(t.id);
+                                else next.add(t.id);
+                                return next;
+                              })
+                            }
+                            className="h-3.5 w-3.5 cursor-pointer accent-[var(--ui-accent)]"
+                          />
+                        </td>
+                        <td className="px-4 py-4">
+                          <div className="flex items-center gap-3">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-[10.5px] font-semibold text-muted-foreground">
+                              {initials(t.leaderName)}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="truncate text-[12.5px] font-semibold text-foreground">{t.leaderName ?? '−'}</div>
+                              <div className="whitespace-nowrap text-[11px] text-muted-foreground">
+                                TCK-{t.id} · {TEAM_LABEL[teamOf(t)]}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-4">
+                          <div className="flex items-start gap-2">
+                            <span className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${unread ? 'bg-blue-600' : 'bg-transparent'}`} aria-hidden />
+                            <div className="min-w-0">
+                              <div className={`whitespace-nowrap text-[12.5px] text-foreground ${unread ? 'font-bold' : 'font-medium'}`}>
+                                {TYPE_LABEL[t.title]}
+                                {unread && <span className="sr-only"> (unread)</span>}
+                              </div>
+                              <div className={`whitespace-nowrap text-[11px] ${unread ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>
+                                {activityText(t, meId, now)}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className={`whitespace-nowrap px-4 py-4 text-[12.5px] ${ageClass(t, min)}`} title={new Date(t.createdAt).toLocaleString()}>
+                          {formatAge(min)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-4 text-[12px]">
+                          {t.priority === 'urgent' ? (
+                            <span className={PILL}>
+                              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" aria-hidden />
+                              Urgent
+                            </span>
+                          ) : t.priority === 'moderate' ? (
+                            <span className="text-foreground/80">Moderate</span>
+                          ) : (
+                            <span className="text-muted-foreground">Normal</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-4" onClick={(e) => t.assignedTo == null && e.stopPropagation()}>
+                          {t.assignedTo != null ? (
+                            <span className={PILL}>
+                              <span className="-ml-1 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-[8.5px] font-semibold text-background">
+                                {initials(t.assigneeName)}
+                              </span>
+                              {t.assigneeName ?? 'Unknown'}
+                            </span>
+                          ) : isOpen(t) && t.canSettle ? (
+                            <button
+                              type="button"
+                              onClick={() => claim(t)}
+                              disabled={claimingId != null}
+                              className="inline-flex items-center gap-1 rounded-full border border-dashed border-muted-foreground/50 bg-card px-3 py-1 text-[11px] font-medium text-foreground hover:border-foreground disabled:opacity-50"
+                            >
+                              {claimingId === t.id ? <Loader2 size={11} className="animate-spin" /> : '+'} Claim
+                            </button>
+                          ) : (
+                            <span className="text-[12px] text-muted-foreground">−</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-4">
+                          <span className={PILL}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${sm.dot}`} aria-hidden />
+                            {sm.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Legend */}
+            <div className="mt-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-blue-600" aria-hidden />
+                Unread leader reply
+              </span>
+              <span>Age since created:</span>
+              <span>&lt;{AGE_WARN_MIN}m normal</span>
+              <span className="font-semibold text-amber-600 dark:text-amber-400">
+                {AGE_WARN_MIN}–{AGE_OVERDUE_MIN}m
+              </span>
+              <span className="font-semibold text-rose-600 dark:text-rose-400">&gt;{AGE_OVERDUE_MIN}m overdue</span>
+              {selectedVisible > 0 && <span className="ml-auto text-foreground">{selectedVisible} selected</span>}
+            </div>
+          </>
         )}
       </div>
     </div>

@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { ticketMessages, tickets } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { canSettleTicket } from '@/app/lib/auth/permissions';
 
-const VALID_STATUSES = ['pending', 'ongoing', 'settled'] as const;
+const VALID_STATUSES = ['pending', 'ongoing', 'settled', 'waiting_on_leader'] as const;
 const STATUS_LABEL: Record<(typeof VALID_STATUSES)[number], string> = {
   pending: 'Pending',
   ongoing: 'Ongoing',
   settled: 'Settled',
+  waiting_on_leader: 'Waiting on leader',
 };
 
 // Staff/admin-only (admin now shares the staff queue, see middleware.ts).
@@ -60,9 +61,18 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return NextResponse.json({ error: 'This ticket is closed and cannot be reopened.' }, { status: 400 });
   }
 
+  // Moving to 'ongoing' assigns the ticket to the caller (the claim). Going
+  // to 'waiting_on_leader' keeps the current assignee, or assigns the caller
+  // if nobody had claimed it yet.
+  const assignment =
+    status === 'ongoing'
+      ? { assignedTo: session.userId }
+      : status === 'waiting_on_leader'
+        ? { assignedTo: sql`coalesce(${tickets.assignedTo}, ${session.userId})` }
+        : {};
   const [updated] = await db
     .update(tickets)
-    .set({ status, updatedAt: new Date(), staffLastViewedAt: new Date() })
+    .set({ status, updatedAt: new Date(), staffLastViewedAt: new Date(), ...assignment })
     .where(eq(tickets.id, ticketId))
     .returning();
 
@@ -87,6 +97,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
             ticketId,
             senderId: session.userId,
             senderRole: 'system',
+            // 'waiting_on_leader' kind: hidden from leaders, who are served
+            // this status as Ongoing (see app/lib/ticketKinds.ts).
+            kind: status === 'waiting_on_leader' ? 'waiting_on_leader' : null,
             message: `Status changed to ${STATUS_LABEL[status]} by ${session.username}.`,
           }
     )
