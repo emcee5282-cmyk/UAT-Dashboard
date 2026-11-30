@@ -15,6 +15,7 @@
 // server-side (PATCH .../status, POST .../messages both reject once
 // settled) so a stale tab can't bypass it.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { markLeftThread } from '../queueCache';
 import { useParams, useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, ArrowLeft, ImagePlus, Loader2, Moon, RefreshCw, Send, Sun, X } from 'lucide-react';
@@ -162,6 +163,9 @@ export default function StaffTicketDetailPage() {
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const { theme, toggleTheme } = useTheme();
+  // Leaving the thread (Back to queue, browser back) — the list then swaps
+  // in without its open transition (see queueCache.ts).
+  useEffect(() => () => markLeftThread(), []);
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [notFound, setNotFound] = useState(false);

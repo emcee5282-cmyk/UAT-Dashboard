@@ -7,6 +7,7 @@
 // /staff/tickets/[id] (a sibling route under the same layout, see
 // layout.tsx) — this table IS the entry point.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCachedQueue, setCachedQueue, consumeReturningFromThread } from './queueCache';
 import { useRouter } from 'next/navigation';
 import { ChevronDown, Loader2, Moon, RefreshCw, Search, Sun } from 'lucide-react';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
@@ -162,11 +163,45 @@ function FilterSelect<T extends string>({ value, onChange, options, ariaLabel }:
   );
 }
 
+// Open transition for the list — rendered as the page's own <style> so it
+// never depends on globals.css. Ease-out-quint, transform/opacity only,
+// off for reduced motion. Only applied when entered from elsewhere (see
+// queueCache.ts); coming back from a ticket thread it isn't used at all.
+const TIX_IN_CSS = `
+@keyframes tix-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.tix-in { animation: tix-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.tix-in-late { animation-duration: 380ms; animation-delay: 60ms; }
+@media (prefers-reduced-motion: reduce) { .tix-in { animation: none; } }
+
+/* Scroll shadow under the sticky header: a short fading strip hung just
+   below the header row, over the rows (a box-shadow on the <th> cells gets
+   hidden behind the header's own bottom border in this collapsed table). */
+.tix-head th { position: relative; }
+.tix-head th::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 6px;
+  background: linear-gradient(to bottom, rgba(15, 23, 42, 0.10), rgba(15, 23, 42, 0));
+  opacity: 0; transition: opacity 150ms ease-out; pointer-events: none;
+}
+.dark .tix-head th::after { background: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0)); }
+.tix-head.is-scrolled th::after { opacity: 1; }
+`;
+
 export default function StaffTicketsIndexPage() {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
-  const [tickets, setTickets] = useState<StaffTicketRow[] | null>(null);
-  const [meId, setMeId] = useState<number | null>(null);
+  // Seeded from the last loaded queue (queueCache.ts) so coming back to the
+  // list never flashes the spinner — the fetch below refreshes it quietly.
+  const [tickets, setTickets] = useState<StaffTicketRow[] | null>(() => (getCachedQueue()?.tickets as StaffTicketRow[] | undefined) ?? null);
+  const [meId, setMeId] = useState<number | null>(() => getCachedQueue()?.meId ?? null);
+  // Open transition only when entered from elsewhere — back from a ticket
+  // thread the list just swaps in, no animation.
+  const [animateIn] = useState(() => !consumeReturningFromThread());
+  // Page content eases up softly, the table a beat later (see TIX_IN_CSS).
+  const pageInClass = animateIn ? 'tix-in' : '';
+  const tableInClass = animateIn ? 'tix-in tix-in-late' : '';
+  // Shade under the sticky header only once the table is scrolled (see
+  // .tix-head in TIX_IN_CSS).
+  const [headScrolled, setHeadScrolled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [claimingId, setClaimingId] = useState<number | null>(null);
@@ -192,7 +227,9 @@ export default function StaffTicketsIndexPage() {
       })
       .then((data) => {
         setError(null);
-        setMeId(typeof data.meId === 'number' ? data.meId : null);
+        const nextMeId = typeof data.meId === 'number' ? data.meId : null;
+        setMeId(nextMeId);
+        setCachedQueue(data.tickets ?? [], nextMeId);
         setTickets((prev) => {
           const next = (data.tickets ?? []) as StaffTicketRow[];
           if (prev && JSON.stringify(prev) === JSON.stringify(next)) return prev;
@@ -398,7 +435,8 @@ export default function StaffTicketsIndexPage() {
       className="flex h-full min-w-0 flex-col overflow-y-auto px-4 pb-6 [--tq-ink-0:var(--background)] [--tq-hair:var(--border)] md:overflow-hidden md:px-[28px] md:pb-8 dark:bg-[#0A0C11] dark:[--tq-hair:#262B38] dark:[--tq-ink-0:#0A0C11]"
       style={{ '--ink-0': 'var(--tq-ink-0)', '--hair': 'var(--tq-hair)' } as React.CSSProperties}
     >
-      <div className="mx-auto flex w-full min-w-0 max-w-[1400px] flex-1 flex-col md:overflow-hidden">
+      <div className={`mx-auto flex w-full min-w-0 max-w-[1400px] flex-1 flex-col md:overflow-hidden ${pageInClass}`}>
+        <style>{TIX_IN_CSS}</style>
         {/* Hand-built rather than the shared PageHeader — this pass needs a
             title size bigger than PageHeader's fixed 22px (see mockup), and
             PageHeader's own styling can't be touched (shared with Operations
@@ -577,9 +615,11 @@ export default function StaffTicketsIndexPage() {
 
         {tickets !== null && (
           <>
-            <div className="min-h-[320px] flex-1 overflow-auto rounded-xl border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D]">
+            <div className={`min-h-[320px] flex-1 overflow-auto rounded-xl border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] ${tableInClass}`}
+              onScroll={(e) => setHeadScrolled(e.currentTarget.scrollTop > 0)}
+            >
               <table className="w-full min-w-[900px] border-collapse">
-                <thead className="sticky top-0 z-10 bg-card dark:bg-[#12151D]">
+                <thead className={`tix-head sticky top-0 z-10 bg-card dark:bg-[#12151D] ${headScrolled ? 'is-scrolled' : ''}`}>
                   <tr className="border-b border-border dark:border-[#262B38]">
                     <th className="w-12 px-4 py-3 text-left">
                       <input
