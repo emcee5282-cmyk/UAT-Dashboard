@@ -73,7 +73,7 @@ type WalletStatusValue = 'DP + WD' | 'DP Only' | 'WD Only' | 'Top Up Acc.' | 'Wa
 // Wallet Settings modal. Priority stays exactly as it is today (still read
 // from the same status block) — it's just no longer editable through that
 // modal, per the real design reference.
-type MainReason = '' | 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Others';
+type MainReason = '' | 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Locked Wallet - Reported by Member' | 'Others';
 type ClosureType = '' | 'Temporary Close' | 'Permanent Close';
 type AffectedService = 'Deposit' | 'Withdrawal';
 type PriorityEntry = {
@@ -987,6 +987,7 @@ const MAIN_REASON_BADGE_STYLES: Record<Exclude<MainReason, ''>, string> = {
   'Reduce as per Leader': 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400',
   'Wallet Issue': 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-400',
   'Blocked by Wallet Office': 'bg-orange-50 text-orange-600 dark:bg-orange-500/10 dark:text-orange-400',
+  'Locked Wallet - Reported by Member': 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400',
   'Others': 'bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-400',
 };
 const MAIN_REASON_DOT_STYLES: Record<Exclude<MainReason, ''>, string> = {
@@ -995,6 +996,7 @@ const MAIN_REASON_DOT_STYLES: Record<Exclude<MainReason, ''>, string> = {
   'Reduce as per Leader': 'bg-blue-500',
   'Wallet Issue': 'bg-amber-500',
   'Blocked by Wallet Office': 'bg-orange-500',
+  'Locked Wallet - Reported by Member': 'bg-rose-500',
   'Others': 'bg-indigo-500',
 };
 const CLOSURE_TYPE_BADGE_STYLES: Record<Exclude<ClosureType, ''>, string> = {

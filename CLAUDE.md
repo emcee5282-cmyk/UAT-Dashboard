@@ -64,6 +64,10 @@
 - Staff unread = newest non-system message is the leader's and newer than the shared `staff_last_viewed_at`; cleared only by POST .../view (click into thread/reply box), not by page load.
 - Migrations 0038+ are not in drizzle-kit's tracker and snapshots stop at 0028 — `db:migrate` would re-run them all and `db:generate` stops on a rename prompt. Apply new migrations with a `scripts/_apply-*.ts` script (0052: `_apply-ticket-waiting-assigned-migration.ts`).
 
+## Pending Balance > Stagnant Balances (app/lib/services/stagnantBalanceService.ts)
+- Send Money shops at Wallet Status "Monthly Limit Reach" (all wallets logged in + computeSendMoneyWalletStatus → 'Monthly Reach Limit') are excluded entirely — page, export, Telegram.
+- Main Reason "Locked Wallet - Reported by Member" (Edit Wallet Settings) → shop name red on the page and in the export. Export's last column "Remarks" = "<Main Reason>: <remark>" from wallet_status_overrides (Cashout per wallet line; unsplit line takes all its wallets' notes).
+
 ## Data source gotchas
 - "Opening AG" is mirrored via IMPORTRANGE — blank cells/`#REF!` are a known link failure mode (range shift, permission lapse); check sheet-side before assuming a parsing bug.
 - **`rawVal()` never returns `''` — blanks become `'-'`, which is truthy.** A roster filter like `row.agentName && row.agentName !== 'OLD'` silently passes blank rows. Fixed everywhere via `&& row.agentName !== '-'` (app/agentbal, app/page, app/summary, app/transfer-queue, app/lib/transferQueueCount.ts, app/lib/sendMoneyOpening.ts, app/sendmoney/balances, app/sendmoney/transfer-queue). Copy the 3-part version if this filter is copied again.

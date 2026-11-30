@@ -10,7 +10,7 @@ function isPostgresSourceEnabled(): boolean {
 }
 
 const MAX_REMARK_LENGTH = 500;
-const VALID_MAIN_REASONS: MainReason[] = ['', 'Closed by Operations', 'High Running Balance', 'Reduce as per Leader', 'Wallet Issue', 'Blocked by Wallet Office', 'Others'];
+const VALID_MAIN_REASONS: MainReason[] = ['', 'Closed by Operations', 'High Running Balance', 'Reduce as per Leader', 'Wallet Issue', 'Blocked by Wallet Office', 'Locked Wallet - Reported by Member', 'Others'];
 const VALID_CLOSURE_TYPES: ClosureType[] = ['', 'Temporary Close', 'Permanent Close'];
 const VALID_AFFECTED_SERVICES: AffectedService[] = ['Deposit', 'Withdrawal'];
 

@@ -15,6 +15,7 @@ const WHITE = 'FFFFFFFF';
 const BLACK = 'FF000000';
 const NAVY = 'FF1F4E78';
 const GRAY = 'FFE7E6E6';
+const RED = 'FFC00000';
 const BORDER_COLOR = 'FFBFBFBF';
 const NUMBER_FORMAT = '#,##0';
 
@@ -47,32 +48,39 @@ function buildSheet(workbook: ExcelJS.Workbook, name: string, view: StagnantView
   const worksheet = workbook.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
 
   const headers = hasLine
-    ? ['Line', 'Leader', 'Shop Name', 'Company Balance', 'Balance Inside', 'SDP', 'Settlement', 'Shops / Days', 'Recovered']
-    : ['Leader', 'Shop Name', 'Company Balance', 'Balance Inside', 'SDP', 'Settlement', 'Shops / Days', 'Recovered'];
+    ? ['Line', 'Leader', 'Shop Name', 'Company Balance', 'Balance Inside', 'SDP', 'Settlement', 'Shops / Days', 'Recovered', 'Remarks']
+    : ['Leader', 'Shop Name', 'Company Balance', 'Balance Inside', 'SDP', 'Settlement', 'Shops / Days', 'Recovered', 'Remarks'];
   const numericCols = hasLine ? [4, 5, 6, 7, 8, 9] : [3, 4, 5, 6, 7, 8];
   const leaderColIndex = hasLine ? 2 : 1;
+  const shopNameColIndex = leaderColIndex + 1;
+  const remarksColIndex = headers.length;
 
-  worksheet.columns = headers.map(() => ({ width: 20 }));
+  // Remarks last and wider — free text, left-aligned and wrapped.
+  worksheet.columns = headers.map((_, i) => ({ width: i + 1 === remarksColIndex ? 45 : 20 }));
 
   styleUniformRow(worksheet.addRow(headers), { bold: true, color: WHITE, fill: NAVY, numericCols: [] });
 
   for (const leader of view.leaders) {
     const leaderValues = hasLine
-      ? [null, leader.leader, null, leader.companyBalance, leader.balanceInside, leader.sdp, leader.settlementToday, leader.shopCount, leader.recovered]
-      : [leader.leader, null, leader.companyBalance, leader.balanceInside, leader.sdp, leader.settlementToday, leader.shopCount, leader.recovered];
+      ? [null, leader.leader, null, leader.companyBalance, leader.balanceInside, leader.sdp, leader.settlementToday, leader.shopCount, leader.recovered, '']
+      : [leader.leader, null, leader.companyBalance, leader.balanceInside, leader.sdp, leader.settlementToday, leader.shopCount, leader.recovered, ''];
     styleUniformRow(worksheet.addRow(leaderValues), { bold: true, color: BLACK, fill: GRAY, numericCols });
 
     for (const shop of leader.shops) {
       const shopValues = hasLine
-        ? [shop.line === 'cashout' ? 'Cashout' : 'Send Money', leader.leader, shop.shopName, shop.companyBalance, shop.balanceInside, shop.sdp, shop.settlementToday, shop.noDataStreakDays, shop.recovered]
-        : [leader.leader, shop.shopName, shop.companyBalance, shop.balanceInside, shop.sdp, shop.settlementToday, shop.noDataStreakDays, shop.recovered];
-      styleShopRow(worksheet.addRow(shopValues), leaderColIndex, numericCols);
+        ? [shop.line === 'cashout' ? 'Cashout' : 'Send Money', leader.leader, shop.shopName, shop.companyBalance, shop.balanceInside, shop.sdp, shop.settlementToday, shop.noDataStreakDays, shop.recovered, shop.remarks]
+        : [leader.leader, shop.shopName, shop.companyBalance, shop.balanceInside, shop.sdp, shop.settlementToday, shop.noDataStreakDays, shop.recovered, shop.remarks];
+      const row = worksheet.addRow(shopValues);
+      styleShopRow(row, leaderColIndex, numericCols);
+      row.getCell(remarksColIndex).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+      // Same red flag as the page: Main Reason "Locked Wallet - Reported by Member".
+      if (shop.lockedByMember) row.getCell(shopNameColIndex).font = { name: 'Calibri', size: 10, bold: true, color: { argb: RED } };
     }
   }
 
   const totalValues = hasLine
-    ? [null, 'TOTAL', null, view.totals.companyBalance, view.totals.balanceInside, view.totals.sdp, view.totals.settlementToday, view.totals.shopCount, view.totals.recovered]
-    : ['TOTAL', null, view.totals.companyBalance, view.totals.balanceInside, view.totals.sdp, view.totals.settlementToday, view.totals.shopCount, view.totals.recovered];
+    ? [null, 'TOTAL', null, view.totals.companyBalance, view.totals.balanceInside, view.totals.sdp, view.totals.settlementToday, view.totals.shopCount, view.totals.recovered, '']
+    : ['TOTAL', null, view.totals.companyBalance, view.totals.balanceInside, view.totals.sdp, view.totals.settlementToday, view.totals.shopCount, view.totals.recovered, ''];
   styleUniformRow(worksheet.addRow(totalValues), { bold: true, color: WHITE, fill: NAVY, numericCols });
 }
 

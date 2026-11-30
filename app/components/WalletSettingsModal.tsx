@@ -25,7 +25,7 @@ import SearchableCombobox from './SearchableCombobox';
 // Priority is intentionally NOT a field here — dropped per the real design
 // reference, which has no Priority field at all.
 
-export type MainReason = '' | 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Others';
+export type MainReason = '' | 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Locked Wallet - Reported by Member' | 'Others';
 export type ClosureType = '' | 'Temporary Close' | 'Permanent Close';
 export type AffectedService = 'Deposit' | 'Withdrawal';
 
@@ -56,7 +56,7 @@ export const DEFAULT_WALLET_SETTINGS_VALUES: WalletSettingsValues = {
 // Kept as the earlier, confirmed 5-option list — the newer 7-option
 // wording ("Wallet Maintenance", "Merchant Request", etc.) elsewhere was
 // explicitly NOT adopted; this list is what's actually stored/read.
-const MAIN_REASON_OPTIONS: MainReason[] = ['Closed by Operations', 'High Running Balance', 'Reduce as per Leader', 'Wallet Issue', 'Blocked by Wallet Office', 'Others'];
+const MAIN_REASON_OPTIONS: MainReason[] = ['Closed by Operations', 'High Running Balance', 'Reduce as per Leader', 'Wallet Issue', 'Blocked by Wallet Office', 'Locked Wallet - Reported by Member', 'Others'];
 const CLOSURE_TYPE_OPTIONS: { value: ClosureType; label: string; icon: typeof Clock }[] = [
   { value: 'Temporary Close', label: 'Temporary Close', icon: Clock },
   { value: 'Permanent Close', label: 'Permanent Close', icon: Lock },

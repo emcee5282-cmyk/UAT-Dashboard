@@ -72,7 +72,7 @@ export const DEFAULT_WALLET_REMARK_ENTRY: WalletRemarkEntry = {
 
 // Cashout-only. '' = no Main Reason set — a real, displayable "unset"
 // state, same convention as WalletStatusValue's own ''.
-export type MainReason = 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Others' | '';
+export type MainReason = 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Locked Wallet - Reported by Member' | 'Others' | '';
 export type ClosureType = 'Temporary Close' | 'Permanent Close' | '';
 // Descriptive only — per explicit instruction, does NOT touch the wallet's
 // real Deposit/Withdrawal capability (still 100% computed from live
@@ -185,7 +185,7 @@ function normalizeWalletStatusValue(raw: string): WalletStatusValue {
   return '';
 }
 
-const MAIN_REASON_VALUES: MainReason[] = ['Closed by Operations', 'High Running Balance', 'Reduce as per Leader', 'Wallet Issue', 'Blocked by Wallet Office', 'Others'];
+const MAIN_REASON_VALUES: MainReason[] = ['Closed by Operations', 'High Running Balance', 'Reduce as per Leader', 'Wallet Issue', 'Blocked by Wallet Office', 'Locked Wallet - Reported by Member', 'Others'];
 function normalizeMainReason(raw: string): MainReason {
   const trimmed = raw.trim();
   const match = MAIN_REASON_VALUES.find((v) => v.toLowerCase() === trimmed.toLowerCase());

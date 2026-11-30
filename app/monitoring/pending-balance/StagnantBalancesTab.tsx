@@ -258,7 +258,12 @@ function LeaderRows({
                 <LinePill line={shop.line} />
               </td>
             )}
-            <td className="truncate px-5 py-1.5 pl-11 text-[11px] text-muted-foreground">{shop.shopName}</td>
+            <td
+              className={`truncate px-5 py-1.5 pl-11 text-[11px] ${shop.lockedByMember ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-muted-foreground'}`}
+              title={shop.lockedByMember ? shop.remarks : undefined}
+            >
+              {shop.shopName}
+            </td>
             <td className="whitespace-nowrap px-5 py-1.5 text-right font-medium tabular-nums" style={companyBalanceStyle(shop.companyBalance)}>
               {fmtOrDash(shop.companyBalance)}
             </td>

@@ -17,6 +17,8 @@ export type StagnantShopEntry = {
   settlementToday: number;
   recovered: number;
   noDataStreakDays: number;
+  remarks: string;
+  lockedByMember: boolean;
 };
 
 export type StagnantLeaderGroup = {
@@ -57,7 +59,7 @@ export type StagnantViewResult = {
 };
 
 function toShopEntry(r: StagnantBalanceRow): StagnantShopEntry {
-  return { line: r.line, shopName: r.shopName, companyBalance: r.companyBalance, balanceInside: r.balanceInside, sdp: r.sdp, settlementToday: r.settlementToday, recovered: r.recovered, noDataStreakDays: r.noDataStreakDays };
+  return { line: r.line, shopName: r.shopName, companyBalance: r.companyBalance, balanceInside: r.balanceInside, sdp: r.sdp, settlementToday: r.settlementToday, recovered: r.recovered, noDataStreakDays: r.noDataStreakDays, remarks: r.remarks, lockedByMember: r.lockedByMember };
 }
 
 function buildBuckets(rows: StagnantBalanceRow[], recovered: StagnantRecoveredEntry[]): StagnantBuckets {
