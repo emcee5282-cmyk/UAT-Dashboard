@@ -163,9 +163,14 @@ export default function StaffTicketDetailPage() {
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const { theme, toggleTheme } = useTheme();
-  // Leaving the thread (Back to queue, browser back) — the list then swaps
-  // in without its open transition (see queueCache.ts).
-  useEffect(() => () => markLeftThread(), []);
+  // Leaving the thread — the list then swaps in without its open transition
+  // (see queueCache.ts). Marked BEFORE navigating (Back to queue's onClick,
+  // and popstate for browser back): in production the list renders before
+  // this page's unmount cleanup runs, so cleanup alone is too late.
+  useEffect(() => {
+    window.addEventListener('popstate', markLeftThread);
+    return () => window.removeEventListener('popstate', markLeftThread);
+  }, []);
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [notFound, setNotFound] = useState(false);
@@ -345,7 +350,7 @@ export default function StaffTicketDetailPage() {
       <div className="flex h-full w-full items-center justify-center px-6">
         <div className="flex w-full max-w-[420px] flex-col items-center rounded-xl border border-border bg-white p-8 text-center">
           <p className="text-sm font-bold text-foreground">Ticket not found</p>
-          <button type="button" onClick={() => router.push('/staff/tickets')} className="mt-6 rounded-lg bg-foreground px-4 py-2.5 text-xs font-bold text-background">
+          <button type="button" onClick={() => { markLeftThread(); router.push('/staff/tickets'); }} className="mt-6 rounded-lg bg-foreground px-4 py-2.5 text-xs font-bold text-background">
             Back to tickets
           </button>
         </div>
@@ -412,7 +417,7 @@ export default function StaffTicketDetailPage() {
         <div className="mb-[22px] shrink-0">
           <button
             type="button"
-            onClick={() => router.push('/staff/tickets')}
+            onClick={() => { markLeftThread(); router.push('/staff/tickets'); }}
             className="flex w-fit items-center gap-1 text-[10px] font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
             <ArrowLeft size={14} strokeWidth={1.75} />
