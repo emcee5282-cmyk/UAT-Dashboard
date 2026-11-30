@@ -140,7 +140,7 @@ function matchesSearch(t: StaffTicketRow, q: string, messageMatches: Set<number>
 }
 
 // Shared pill shape for the white-outline badges (priority, assignee, status).
-const PILL = 'inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground whitespace-nowrap';
+const PILL = 'inline-flex items-center gap-1.5 rounded-full border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] px-2.5 py-1 text-[11px] font-medium text-foreground whitespace-nowrap';
 
 function FilterSelect<T extends string>({ value, onChange, options, ariaLabel }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; ariaLabel: string }) {
   return (
@@ -149,7 +149,7 @@ function FilterSelect<T extends string>({ value, onChange, options, ariaLabel }:
         aria-label={ariaLabel}
         value={value}
         onChange={(e) => onChange(e.target.value as T)}
-        className="cursor-pointer appearance-none rounded-lg border border-border bg-card py-1.5 pl-3 pr-7 text-[12px] font-medium text-foreground hover:bg-muted/30 focus:border-foreground focus:outline-none"
+        className="cursor-pointer appearance-none rounded-lg border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] py-1.5 pl-3 pr-7 text-[12px] font-medium text-foreground hover:bg-muted/30 dark:hover:bg-[#1A1E29] focus:border-foreground focus:outline-none"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -367,7 +367,7 @@ export default function StaffTicketsIndexPage() {
     { key: 'overdue', title: `Overdue (>${AGE_OVERDUE_MIN}m)`, value: kpis.overdue, sub: 'Past SLA, still open', tone: 'red' },
   ];
   const TONE: Record<'plain' | 'blue' | 'red', { card: string; title: string; value: string; sub: string; active: string }> = {
-    plain: { card: 'bg-card border-border', title: 'text-muted-foreground', value: 'text-foreground', sub: 'text-muted-foreground', active: 'ring-2 ring-foreground/15' },
+    plain: { card: 'bg-card dark:bg-[#12151D] border-border dark:border-[#262B38]', title: 'text-muted-foreground', value: 'text-foreground', sub: 'text-muted-foreground', active: 'ring-2 ring-foreground/15' },
     blue: {
       card: 'bg-blue-50 border-blue-200 dark:bg-blue-500/10 dark:border-blue-500/30',
       title: 'text-blue-700 dark:text-blue-300',
@@ -392,8 +392,11 @@ export default function StaffTicketsIndexPage() {
     // Mapped locally to this app's real global tokens instead of touching
     // PageHeader.tsx or app/page.tsx's own styling.
     <div
-      className="flex h-full min-w-0 flex-col overflow-y-auto px-4 pb-6 md:overflow-hidden md:px-[28px] md:pb-8"
-      style={{ '--ink-0': 'var(--background)', '--hair': 'var(--border)' } as React.CSSProperties}
+      // Night mode follows Pending Balance's standard palette (ink-0 #0A0C11
+      // page, #12151D surfaces, #1A1E29 inner/hover, #262B38 hairlines);
+      // light mode keeps the global tokens.
+      className="flex h-full min-w-0 flex-col overflow-y-auto px-4 pb-6 [--tq-ink-0:var(--background)] [--tq-hair:var(--border)] md:overflow-hidden md:px-[28px] md:pb-8 dark:bg-[#0A0C11] dark:[--tq-hair:#262B38] dark:[--tq-ink-0:#0A0C11]"
+      style={{ '--ink-0': 'var(--tq-ink-0)', '--hair': 'var(--tq-hair)' } as React.CSSProperties}
     >
       <div className="mx-auto flex w-full min-w-0 max-w-[1400px] flex-1 flex-col md:overflow-hidden">
         {/* Hand-built rather than the shared PageHeader — this pass needs a
@@ -464,7 +467,7 @@ export default function StaffTicketsIndexPage() {
                 clearKpi();
               }}
               placeholder="Search leader, ticket, agent ID or TXN ID"
-              className="w-full rounded-lg border border-border bg-card py-2 pl-9 pr-3 text-[12.5px] text-foreground placeholder:text-muted-foreground/70 focus:border-foreground focus:outline-none"
+              className="w-full rounded-lg border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] py-2 pl-9 pr-3 text-[12.5px] text-foreground placeholder:text-muted-foreground/70 focus:border-foreground focus:outline-none"
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -478,7 +481,7 @@ export default function StaffTicketsIndexPage() {
                 }}
                 aria-pressed={chip === c.value}
                 className={`whitespace-nowrap rounded-full border px-3 py-1.5 text-[12px] font-medium ${
-                  chip === c.value ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300' : 'border-border bg-card text-foreground hover:bg-muted/30'
+                  chip === c.value ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300' : 'border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] text-foreground hover:bg-muted/30 dark:hover:bg-[#1A1E29]'
                 }`}
               >
                 {c.label}
@@ -537,7 +540,7 @@ export default function StaffTicketsIndexPage() {
               { value: 'activity', label: 'Sort: Recent activity' },
             ]}
           />
-          <div className="ml-auto inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="group" aria-label="Ticket scope">
+          <div className="ml-auto inline-flex rounded-lg border border-border dark:border-[#262B38] bg-muted/40 dark:bg-[#1A1E29] p-0.5" role="group" aria-label="Ticket scope">
             {(['all', 'mine'] as const).map((s) => (
               <button
                 key={s}
@@ -547,7 +550,7 @@ export default function StaffTicketsIndexPage() {
                   clearKpi();
                 }}
                 aria-pressed={scope === s}
-                className={`whitespace-nowrap rounded-md px-3 py-1 text-[12px] font-medium ${scope === s ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                className={`whitespace-nowrap rounded-md px-3 py-1 text-[12px] font-medium ${scope === s ? 'bg-card dark:bg-[#12151D] text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
               >
                 {s === 'all' ? 'All tickets' : 'My tickets'}
                 {s === 'mine' && <span className="ml-1 text-muted-foreground">{myOpenCount}</span>}
@@ -574,10 +577,10 @@ export default function StaffTicketsIndexPage() {
 
         {tickets !== null && (
           <>
-            <div className="min-h-[320px] flex-1 overflow-auto rounded-xl border border-border bg-card">
+            <div className="min-h-[320px] flex-1 overflow-auto rounded-xl border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D]">
               <table className="w-full min-w-[900px] border-collapse">
-                <thead className="sticky top-0 z-10 bg-card">
-                  <tr className="border-b border-border">
+                <thead className="sticky top-0 z-10 bg-card dark:bg-[#12151D]">
+                  <tr className="border-b border-border dark:border-[#262B38]">
                     <th className="w-12 px-4 py-3 text-left">
                       <input
                         ref={selectAllRef}
@@ -616,8 +619,8 @@ export default function StaffTicketsIndexPage() {
                           if (e.key === 'Enter') open();
                         }}
                         tabIndex={0}
-                        className={`cursor-pointer border-b border-border transition-colors last:border-0 hover:bg-muted/30 focus:outline-none focus-visible:bg-muted/40 ${
-                          unread ? 'bg-slate-50 dark:bg-white/[0.03]' : ''
+                        className={`cursor-pointer border-b border-border dark:border-[#262B38] transition-colors last:border-0 hover:bg-muted/30 dark:hover:bg-[#1A1E29] focus:outline-none focus-visible:bg-muted/40 dark:bg-[#1A1E29] ${
+                          unread ? 'bg-slate-50 dark:bg-[#1A1E29]' : ''
                         }`}
                       >
                         <td className="px-4 py-4" onClick={(e) => e.stopPropagation()}>
@@ -638,7 +641,7 @@ export default function StaffTicketsIndexPage() {
                         </td>
                         <td className="px-4 py-4">
                           <div className="flex items-center gap-3">
-                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-[10.5px] font-semibold text-muted-foreground">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-[10.5px] dark:bg-[#262B38] font-semibold text-muted-foreground">
                               {initials(t.leaderName)}
                             </span>
                             <div className="min-w-0">
@@ -691,7 +694,7 @@ export default function StaffTicketsIndexPage() {
                               type="button"
                               onClick={() => claim(t)}
                               disabled={claimingId != null}
-                              className="inline-flex items-center gap-1 rounded-full border border-dashed border-muted-foreground/50 bg-card px-3 py-1 text-[11px] font-medium text-foreground hover:border-foreground disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-full border border-dashed border-muted-foreground/50 bg-card dark:bg-[#12151D] px-3 py-1 text-[11px] font-medium text-foreground hover:border-foreground disabled:opacity-50"
                             >
                               {claimingId === t.id ? <Loader2 size={11} className="animate-spin" /> : '+'} Claim
                             </button>
