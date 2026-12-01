@@ -24,10 +24,11 @@ export function isRequestTitle(title: string): title is RequestTitle {
 // Leader-facing status: pending + ongoing both read as Pending, settled is
 // Approved. Only the /leader pages use this — the existing /tickets pages
 // keep their own four labels.
-export type LeaderStatus = 'pending' | 'approved' | 'rejected';
+export type LeaderStatus = 'pending' | 'approved' | 'rejected' | 'closed';
 export function leaderStatus(status: string): LeaderStatus {
   if (status === 'settled') return 'approved';
   if (status === 'rejected') return 'rejected';
+  if (status === 'closed_no_response') return 'closed';
   return 'pending';
 }
 
@@ -35,6 +36,7 @@ export const LEADER_STATUS_STYLE: Record<LeaderStatus, { label: string; classNam
   pending: { label: 'Pending', className: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400' },
   approved: { label: 'Approved', className: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400' },
   rejected: { label: 'Rejected', className: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400' },
+  closed: { label: 'Closed – No response', className: 'bg-slate-100 text-slate-600 dark:bg-slate-500/15 dark:text-slate-300' },
 };
 
 // Validates a request amount: positive, at most 2 decimals, below the cap.

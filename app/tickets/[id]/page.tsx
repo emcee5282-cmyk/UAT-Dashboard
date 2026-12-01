@@ -36,7 +36,7 @@ type TicketDetail = {
   limitDuration: 'day_shift' | '24_hours' | null;
   numShops: number | null;
   details: string | null;
-  status: 'pending' | 'ongoing' | 'settled' | 'rejected';
+  status: 'pending' | 'ongoing' | 'settled' | 'rejected' | 'closed_no_response';
   createdAt: string;
   // Read-receipt source — see receiptFor() below. Both are visible to both
   // roles (unlike the assignee-name redaction elsewhere): each side needs
@@ -52,10 +52,10 @@ type Message = {
   // rendered as a centered note, not a chat bubble, and never grouped.
   senderRole: 'leader' | 'staff' | 'system';
   message: string;
-  // Image-only attachment (Photo/Camera) — stored inline as base64, see
-  // POST /api/tickets/:id/messages. Null for plain text messages and for
-  // Document picks (not persisted, no viewer built for those yet).
-  attachmentData: string | null;
+  // Image (Photo/Camera) — the thread only carries its URL, never the bytes
+  // (GET /api/tickets/attachments/:id, cached by the browser). Null for
+  // plain text messages and for Document picks (not persisted).
+  attachmentUrl: string | null;
   attachmentMimeType: string | null;
   attachmentName: string | null;
   createdAt: string;
@@ -87,6 +87,7 @@ const STATUS_STYLE: Record<TicketDetail['status'], { label: string; className: s
   ongoing: { label: 'Ongoing', className: 'bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-400' },
   settled: { label: 'Settled', className: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400' },
   rejected: { label: 'Rejected', className: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400' },
+  closed_no_response: { label: 'Closed – No response', className: 'bg-slate-100 text-slate-600 dark:bg-slate-500/15 dark:text-slate-300' },
 };
 
 const POLL_INTERVAL_MS = 4500;
@@ -291,7 +292,29 @@ export default function TicketDetailPage() {
   // things "Seen." Best-effort: a failed write here just means the other
   // side sees "Delivered" a beat longer, not worth surfacing an error for.
   function markViewed() {
+    // "Seen" only counts while the tab is actually visible.
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     fetch(`/api/tickets/${params.id}/view`, { method: 'POST' }).catch(() => {});
+  }
+
+  // Closed – No response (auto-closed, see ticketAutoStatusService.ts) →
+  // the leader can reopen it; the team gets it back as Ongoing, logged.
+  const [reopening, setReopening] = useState(false);
+  async function handleReopen() {
+    if (reopening) return;
+    setReopening(true);
+    setSendError(null);
+    try {
+      const res = await fetch(`/api/tickets/${params.id}/reopen`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not reopen this ticket.');
+      setTicket((prev) => (prev ? { ...prev, status: 'ongoing' } : prev));
+      if (data.message) setMessages((prev) => [...prev, data.message]);
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Could not reopen this ticket.');
+    } finally {
+      setReopening(false);
+    }
   }
 
   function handleFileChosen(e: React.ChangeEvent<HTMLInputElement>, kind: PendingAttachment['kind']) {
@@ -530,11 +553,10 @@ export default function TicketDetailPage() {
                             isLeader ? 'bg-[color:var(--ui-accent)] text-white' : 'border border-border bg-card text-foreground'
                           }`}
                         >
-                          {m.attachmentData && (
-                            // Real sent image (base64 stored on the message
-                            // row, see POST /api/tickets/:id/messages) — not
-                            // next/image, since a data: URL isn't something
-                            // its remote-optimizer pipeline can handle. Fixed
+                          {m.attachmentUrl && (
+                            // Real sent image, by URL (login-gated, private
+                            // browser cache) — not next/image, whose
+                            // optimizer can't fetch behind the login. Fixed
                             // box (not w-full) — the bubble has no defined
                             // width of its own for an image-only message, so
                             // a purely intrinsic-sized img would collapse
@@ -543,7 +565,7 @@ export default function TicketDetailPage() {
                             // shrank to near-invisible for a small source
                             // image) instead of a sane, consistent thumbnail.
                             <img
-                              src={`data:${m.attachmentMimeType};base64,${m.attachmentData}`}
+                              src={m.attachmentUrl}
                               alt={m.attachmentName ?? 'Attached image'}
                               className={`h-40 w-56 max-w-full rounded-lg object-cover ${m.message ? 'mb-1.5' : ''}`}
                             />
@@ -570,6 +592,21 @@ export default function TicketDetailPage() {
               </div>
             )}
 
+            {ticket.status === 'closed_no_response' ? (
+              <div className="shrink-0 border-t border-border bg-card px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border bg-muted/50 px-3 py-2.5">
+                  <p className="text-[12.5px] font-medium text-foreground">This ticket was closed due to no response</p>
+                  <button
+                    type="button"
+                    onClick={handleReopen}
+                    disabled={reopening}
+                    className="rounded-[9px] bg-[color:var(--ui-accent)] px-3 py-1.5 text-[12px] font-semibold text-white disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ui-accent)] focus-visible:ring-offset-2"
+                  >
+                    {reopening ? 'Reopening…' : 'Reopen'}
+                  </button>
+                </div>
+              </div>
+            ) : (
             <div className="shrink-0 border-t border-border bg-card px-4 py-3">
               {attachment && (
                 <div className="mb-2 flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-[12px] text-foreground">
@@ -670,6 +707,7 @@ export default function TicketDetailPage() {
                 </button>
               </div>
             </div>
+            )}
           </>
         )}
       </div>

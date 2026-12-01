@@ -29,7 +29,7 @@ type TicketRow = {
   agentIds: number[] | null;
   shopIds: number[] | null;
   numShops: number | null;
-  status: 'pending' | 'ongoing' | 'settled' | 'rejected';
+  status: 'pending' | 'ongoing' | 'settled' | 'rejected' | 'closed_no_response';
   priority: 'urgent' | 'moderate' | 'normal';
   createdAt: string;
   // From the leader's own POV, "unread" already means "unread reply from
@@ -50,6 +50,7 @@ const STATUS_STYLE: Record<TicketRow['status'], { label: string; className: stri
   ongoing: { label: 'Ongoing', className: 'bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-400' },
   settled: { label: 'Settled', className: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400' },
   rejected: { label: 'Rejected', className: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-400' },
+  closed_no_response: { label: 'Closed – No response', className: 'bg-slate-100 text-slate-600 dark:bg-slate-500/15 dark:text-slate-300' },
 };
 
 const TYPE_STYLE: Record<TicketRow['title'], { Icon: typeof Store; className: string }> = {
@@ -153,7 +154,7 @@ export default function TicketsListPage() {
   }
 
   const counts = useMemo(() => {
-    const base = { all: tickets?.length ?? 0, pending: 0, ongoing: 0, settled: 0, rejected: 0 };
+    const base = { all: tickets?.length ?? 0, pending: 0, ongoing: 0, settled: 0, rejected: 0, closed_no_response: 0 };
     for (const t of tickets ?? []) base[t.status]++;
     return base;
   }, [tickets]);

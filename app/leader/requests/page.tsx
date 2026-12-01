@@ -98,7 +98,7 @@ function LeaderRequestsContent() {
   }
 
   const counts = useMemo(() => {
-    const c = { all: 0, pending: 0, approved: 0, rejected: 0 };
+    const c = { all: 0, pending: 0, approved: 0, rejected: 0, closed: 0 };
     for (const t of tickets ?? []) {
       if (kind === 'requests' && !isRequestTitle(t.title)) continue;
       if (kind === 'tickets' && isRequestTitle(t.title)) continue;
