@@ -19,6 +19,7 @@ import { markLeftThread, setThreadMounted } from '../queueCache';
 import { getCachedThread, setCachedThread } from '../threadCache';
 import { prepareImage, postWithTimeout, uploadTicketImage, validateImagePick } from '@/app/lib/ticketImageUpload';
 import { sendTicketAcks, type TicketAck } from '@/app/lib/ticketAckClient';
+import { presenceLabel } from '@/app/lib/presenceLabel';
 import { useParams, useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import {
@@ -82,7 +83,11 @@ type TicketDetail = {
   assigneeName: string | null;
   canSettle: boolean;
   staffReadMessageId?: number | null;
+  // Submitting leader group's presence (app/lib/presence.ts).
+  leaderPresence?: LeaderPresence | null;
 };
+
+type LeaderPresence = { lastActiveAt: string | null; online: boolean; via: string | null };
 
 type Message = {
   id: number;
@@ -1048,11 +1053,13 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                 </button>
                 <div className="relative grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full bg-[#E8EDFF] text-[13px] font-bold text-[#2B59FF] dark:bg-[#2B59FF]/20 dark:text-[#8FA8FF]" aria-hidden>
                   {initials(leaderName)}
-                  <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#12B76A] dark:border-[#12151D]" />
+                  <span
+                    className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white dark:border-[#12151D] ${ticket.leaderPresence?.online ? 'bg-[#12B76A]' : 'bg-[#C4C9D4] dark:bg-[#4B5263]'}`}
+                  />
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="truncate text-[15px] font-semibold text-[#0B1220] dark:text-white">{leaderName}</h2>
-                  <p className="mt-0.5 text-[12px] text-[#6B7280] dark:text-[#9AA3B2]">Active now</p>
+                  <PresenceLine presence={ticket.leaderPresence ?? null} />
                 </div>
                 <button
                   type="button"
@@ -2386,5 +2393,24 @@ function ConfirmRejectModal({ isOpen, onClose, onConfirm }: { isOpen: boolean; o
       </div>
     </div>,
     document.body
+  );
+}
+
+// "Active now" / "Active 5m ago" / … under the leader's name. Re-renders
+// every 60s so the relative time stays current (a clock, no fetch — the
+// presence itself rides on the chat's existing 4s poll).
+function PresenceLine({ presence }: { presence: LeaderPresence | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <p
+      className="mt-0.5 truncate text-[12px] text-[#6B7280] dark:text-[#9AA3B2]"
+      title={presence?.via && presence.lastActiveAt ? `Active via @${presence.via}` : undefined}
+    >
+      {presenceLabel(presence, now)}
+    </p>
   );
 }

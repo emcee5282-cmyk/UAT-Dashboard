@@ -5,6 +5,7 @@ import "./globals.css";
 import AppShell from "./components/AppShell";
 import { ThemeProvider } from "./components/ThemeProvider";
 import NoBrowserAutocomplete from "./components/NoBrowserAutocomplete";
+import PresenceHeartbeat from "./components/PresenceHeartbeat";
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
@@ -43,6 +44,7 @@ export default function RootLayout({
       <body className={`${inter.variable} font-sans flex min-h-screen overflow-x-auto overflow-y-hidden bg-[#f5f5f7] text-[#1a1a1a] dark:bg-[#1c1c1e] dark:text-white`}>
         <ThemeProvider>
           <NoBrowserAutocomplete />
+          <PresenceHeartbeat />
           {/* AppShell/Sidebar read the ?product= query param (useSearchParams)
               to know which product is selected on shared routes like Balance
               Overview — Next.js requires a Suspense boundary around any

@@ -7,6 +7,7 @@ import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permiss
 import { leaderFacingStatus } from '@/app/lib/ticketKinds';
 import { loadChatMessages, loadSystemEvents } from '@/app/lib/ticketMessagesQuery';
 import { listNotes } from '@/app/lib/ticketNotes';
+import { leaderGroupPresence, type Presence } from '@/app/lib/presence';
 import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
 
 // Ticket detail + full message thread. Leaders are scoped to their own
@@ -51,6 +52,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   let leaderName: string | null = null;
   let submittedByUsername: string | null = null;
   let assigneeName: string | null = null;
+  // Chat header presence of the submitting leader's group (staff only).
+  let leaderPresence: Presence | null = null;
   if (isStaff) {
     const [submitter] = await db
       .select({ username: users.username, leaderName: leaders.name })
@@ -60,6 +63,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       .limit(1);
     leaderName = submitter?.leaderName ?? null;
     submittedByUsername = submitter?.username ?? null;
+    leaderPresence = await leaderGroupPresence(ticket.createdBy);
     if (ticket.assignedTo) {
       const [a] = await db.select({ name: users.name, username: users.username }).from(users).where(eq(users.id, ticket.assignedTo)).limit(1);
       assigneeName = a?.name || a?.username || null;
@@ -129,7 +133,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         ...ticketForViewer,
         agentCodes: (ticket.agentIds ?? []).map((id) => agentById.get(id) ?? String(id)),
         shopCodes: (ticket.shopIds ?? []).map((id) => agentById.get(id) ?? String(id)),
-        ...(isStaff ? { leaderName, submittedByUsername, assigneeName, canSettle } : {}),
+        ...(isStaff ? { leaderName, submittedByUsername, assigneeName, canSettle, leaderPresence } : {}),
       },
       ...(messages ? { messages } : {}),
       ...(events ? { events } : {}),

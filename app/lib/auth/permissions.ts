@@ -330,7 +330,7 @@ export const ACCOUNT_API_PATHS = ['/api/auth/me', '/api/auth/logout', '/api/auth
 // Any signed-in user, acting only on their own account (the handler scopes
 // to session.userId) — no page permission needed, but NOT while a password
 // change is pending.
-export const SELF_API_PATHS = ['/api/me/avatar'];
+export const SELF_API_PATHS = ['/api/me/avatar', '/api/me/presence'];
 export const PUBLIC_API_PATHS = ['/api/auth/login', '/api/auth/logout'];
 
 function matches(pathname: string, prefix: string, exact?: boolean): boolean {

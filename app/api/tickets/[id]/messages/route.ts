@@ -3,6 +3,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { ticketAttachments, ticketMessages, tickets } from '@/app/lib/db/schema';
 import { ackTicketRead, markTeamRead } from '@/app/lib/ticketReadState';
+import { touchPresenceSoon } from '@/app/lib/presence';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permissions';
 import { isClosedStatus } from '@/app/lib/ticketKinds';
@@ -211,6 +212,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const upTo = Math.max(created.id, ...posted.map((m) => m.id));
   await ackTicketRead({ ticketId, userId: session.userId, side: isStaff ? 'staff' : 'leader', read: upTo });
   if (isStaff) await markTeamRead(ticketId, session.userId, upTo);
+  touchPresenceSoon(session.userId);
 
   return NextResponse.json(
     {

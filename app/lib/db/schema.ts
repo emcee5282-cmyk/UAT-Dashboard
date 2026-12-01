@@ -103,6 +103,9 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+  // Online presence (migration 0056) — NOT account status and NOT the
+  // session idle clock. See app/lib/presence.ts.
+  lastActiveAt: timestamp('last_active_at', { withTimezone: true }),
 });
 
 // One row per login. The cookie carries a random token; only its SHA-256
