@@ -14,6 +14,7 @@ import {
   index,
   jsonb,
   primaryKey,
+  customType,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
@@ -1285,7 +1286,10 @@ export const ticketLimitDurationEnum = pgEnum('ticket_limit_duration', ['day_shi
 // staff/admin phase ever writes this; leaders are read-only on status.
 // 'waiting_on_leader': staff asked the leader for something (set from the
 // ticket detail page); a leader reply auto-returns it to 'ongoing'.
-export const ticketStatusEnum = pgEnum('ticket_status', ['pending', 'ongoing', 'settled', 'rejected', 'waiting_on_leader']);
+// 'closed_no_response': final, set only by the auto-status sweep
+// (app/lib/services/ticketAutoStatusService.ts) after 30 min in Waiting on
+// leader with no leader reply. The leader can reopen it (POST .../reopen).
+export const ticketStatusEnum = pgEnum('ticket_status', ['pending', 'ongoing', 'settled', 'rejected', 'waiting_on_leader', 'closed_no_response']);
 // 'system' is an auto-generated log entry (e.g. a status change) — never
 // typed by a person, shown in the thread without a chat bubble.
 export const ticketMessageSenderRoleEnum = pgEnum('ticket_message_sender_role', ['leader', 'staff', 'system']);
@@ -1348,6 +1352,14 @@ export const tickets = pgTable(
     // *a* staff member looked at this since the leader last spoke," which
     // is what the staff queue's unread-from-leader sort needs.
     staffLastViewedAt: timestamp('staff_last_viewed_at', { withTimezone: true }),
+    // Auto Waiting on leader / auto-close timers (migration 0053, see
+    // app/lib/services/ticketAutoStatusService.ts). waitingSince = start of
+    // the current Waiting on leader spell (NULL otherwise); closeWarningSentAt
+    // = the one-time 10-minute warning of that spell; waitingAccumSeconds =
+    // time in finished spells, subtracted from the queue's Overdue age.
+    waitingSince: timestamp('waiting_since', { withTimezone: true }),
+    closeWarningSentAt: timestamp('close_warning_sent_at', { withTimezone: true }),
+    waitingAccumSeconds: integer('waiting_accum_seconds').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1355,6 +1367,7 @@ export const tickets = pgTable(
     index('tickets_created_by_idx').on(t.createdBy),
     index('tickets_status_idx').on(t.status),
     index('tickets_status_assigned_to_idx').on(t.status, t.assignedTo),
+    index('tickets_status_waiting_since_idx').on(t.status, t.waitingSince),
   ]
 );
 
@@ -1382,11 +1395,72 @@ export const ticketMessages = pgTable(
     attachmentData: text('attachment_data'),
     attachmentMimeType: text('attachment_mime_type'),
     attachmentName: text('attachment_name'),
+    // New images (migration 0053): uploaded first to ticket_attachments,
+    // then linked here. The inline attachment* columns above remain only for
+    // older messages. FK added in SQL (ticket_attachments references this
+    // table too, so it's declared without .references() to avoid a cycle).
+    attachmentId: integer('attachment_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index('ticket_messages_ticket_id_idx').on(t.ticketId),
   ]
+);
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
+
+// Ticket chat images (migration 0053). Uploaded before the message is sent
+// (POST /api/tickets/:id/attachments); messageId is set once a message uses
+// it. Served by GET /api/tickets/attachments/:id — the thread payload only
+// ever carries that URL, never the bytes.
+export const ticketAttachments = pgTable(
+  'ticket_attachments',
+  {
+    id: serial('id').primaryKey(),
+    ticketId: integer('ticket_id').notNull().references(() => tickets.id),
+    uploadedBy: integer('uploaded_by').notNull().references(() => users.id),
+    messageId: integer('message_id').references(() => ticketMessages.id),
+    mimeType: text('mime_type').notNull(),
+    fileName: text('file_name'),
+    sizeBytes: integer('size_bytes').notNull(),
+    data: bytea('data').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('ticket_attachments_ticket_id_idx').on(t.ticketId)]
+);
+
+// Per-person read receipts (migration 0053). A message is delivered/seen for
+// a reader when that timestamp >= the message's createdAt. side = the
+// reader's side of the conversation ('leader' | 'staff').
+export const ticketReads = pgTable(
+  'ticket_reads',
+  {
+    ticketId: integer('ticket_id').notNull().references(() => tickets.id),
+    userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    side: text('side').notNull(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    seenAt: timestamp('seen_at', { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.ticketId, t.userId], name: 'ticket_reads_ticket_id_user_id_pk' })]
+);
+
+// Staff-only internal notes (migration 0053). Never returned to leaders;
+// editable by the author only; no delete.
+export const ticketNotes = pgTable(
+  'ticket_notes',
+  {
+    id: serial('id').primaryKey(),
+    ticketId: integer('ticket_id').notNull().references(() => tickets.id),
+    authorId: integer('author_id').notNull().references(() => users.id),
+    body: text('body').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    editedAt: timestamp('edited_at', { withTimezone: true }),
+  },
+  (t) => [index('ticket_notes_ticket_id_idx').on(t.ticketId)]
 );
 
 // ---------------------------------------------------------------------------
