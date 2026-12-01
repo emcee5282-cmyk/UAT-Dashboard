@@ -14,8 +14,9 @@
 // .../attachments, with progress) and only then sent as a message.
 // Settled / Rejected / Closed – No response are final — enforced here
 // (actions disabled) and server-side. Nobody can delete a message.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { markLeftThread, setThreadMounted } from '../queueCache';
+import { getCachedThread, setCachedThread } from '../threadCache';
 import { useParams, useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import {
@@ -87,9 +88,18 @@ type Message = {
   message: string;
   kind: string | null;
   attachmentUrl: string | null;
+  // Lazy-loaded in the thread; the full attachmentUrl opens on click.
+  thumbUrl: string | null;
+  // Original pixel size (newer uploads) — reserves the box, no layout shift.
+  imageWidth: number | null;
+  imageHeight: number | null;
   attachmentName: string | null;
   createdAt: string;
 };
+
+// System rows for the status history (GET /api/tickets/:id?messages=none
+// sends all of them — the thread itself is paged).
+type SystemEvent = { id: number; kind: string | null; message: string; createdAt: string };
 
 // Leader-side readers only (the API filters) — ticks / "Seen by" on our
 // messages count these.
@@ -129,8 +139,11 @@ const STATUS_META: Record<Status, { label: string; pill: string; dot: string }> 
 const FINAL_STATUSES: Status[] = ['settled', 'rejected', 'closed_no_response'];
 const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const POLL_INTERVAL_MS = 4500;
-const NEAR_BOTTOM_THRESHOLD_PX = 120;
+const POLL_INTERVAL_MS = 4000;
+const NEAR_BOTTOM_THRESHOLD_PX = 150;
+const PAGE_SIZE = 30;
+// IntersectionObserver prefetch distance above the oldest loaded message.
+const PREFETCH_MARGIN_PX = 300;
 const AGENT_COMPACT_OVER = 5;
 
 function teamLabel(t: TicketDetail): string {
@@ -211,11 +224,10 @@ type HistoryEntry = { label: string; detail?: string; timestamp: string; actor: 
 // Status changes are 'system' ticket_messages rows (see the status, claim,
 // reassign, reopen routes and the auto-status sweep), parsed back here.
 // The source strings are fully controlled server-side.
-function deriveStatusHistory(ticket: TicketDetail, messages: Message[]): HistoryEntry[] {
+function deriveStatusHistory(ticket: TicketDetail, events: SystemEvent[]): HistoryEntry[] {
   const leader = `${ticket.leaderName ?? 'Leader'} (leader)`;
   const entries: HistoryEntry[] = [{ label: 'Submitted', timestamp: ticket.createdAt, actor: leader, isStatus: true }];
-  for (const m of messages) {
-    if (m.senderRole !== 'system') continue;
+  for (const m of events) {
     switch (m.kind) {
       case 'assigned': {
         const actor = m.message.match(/assigned to (.+)\.$/)?.[1] ?? 'Staff';
@@ -291,7 +303,30 @@ const PILL = 'self-center rounded-full bg-[#F1F3F5] px-[11px] py-1 text-center t
 type PendingImage = { file: File; url: string; uploadedId: number | null };
 
 // XHR (not fetch) so the upload can report progress.
-function uploadImage(ticketId: string, file: File, onProgress: (pct: number) => void): Promise<number> {
+// Browser-made thumbnail (the VPS has no native image library) + the
+// original's pixel size, so the thread can reserve the image's box before it
+// loads. Best effort: any failure just uploads without them.
+const THUMB_MAX_PX = 600;
+
+async function makeThumbnail(file: File): Promise<{ thumb: Blob | null; width: number; height: number } | null> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const { width, height } = bitmap;
+    const scale = Math.min(1, THUMB_MAX_PX / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const thumb = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.8));
+    return { thumb: thumb && thumb.size <= 400 * 1024 ? thumb : null, width, height };
+  } catch {
+    return null;
+  }
+}
+
+async function uploadImage(ticketId: string, file: File, onProgress: (pct: number) => void, signal: AbortSignal): Promise<number> {
+  const extra = await makeThumbnail(file);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/tickets/${ticketId}/attachments`);
@@ -307,8 +342,15 @@ function uploadImage(ticketId: string, file: File, onProgress: (pct: number) => 
       else reject(new Error(data.error || 'Could not upload the image.'));
     };
     xhr.onerror = () => reject(new Error('Could not upload the image — check your connection.'));
+    signal.addEventListener('abort', () => xhr.abort());
+    xhr.onabort = () => reject(new DOMException('Aborted', 'AbortError'));
     const form = new FormData();
     form.append('file', file);
+    if (extra) {
+      form.append('width', String(extra.width));
+      form.append('height', String(extra.height));
+      if (extra.thumb) form.append('thumb', extra.thumb, 'thumb');
+    }
     xhr.send(form);
   });
 }
@@ -319,11 +361,38 @@ function validateImage(file: File): string | null {
   return null;
 }
 
+// Dedupe by id and keep oldest→newest — every merge (pages, polls, our own
+// sends) goes through this, so a message can never appear twice. Unchanged
+// rows keep their object identity, so memoized rows don't re-render.
+const isAbort = (err: unknown) => err instanceof DOMException && err.name === 'AbortError';
+
+function mergeMessages(prev: Message[], incoming: Message[]): Message[] {
+  if (incoming.length === 0) return prev;
+  const byId = new Map(prev.map((m) => [m.id, m]));
+  let changed = false;
+  for (const m of incoming) {
+    const old = byId.get(m.id);
+    if (!old || JSON.stringify(old) !== JSON.stringify(m)) {
+      byId.set(m.id, m);
+      changed = true;
+    }
+  }
+  if (!changed) return prev;
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
 type ViewerState = { url: string; caption: string; who: string; when: string; isStaff: boolean };
 
+// Keyed by ticket id: switching tickets remounts the view, so nothing (state,
+// polling, in-flight requests — aborted on unmount) carries over and stale
+// messages can never land in the wrong ticket.
 export default function StaffTicketDetailPage() {
-  const router = useRouter();
   const params = useParams<{ id: string }>();
+  return <TicketDetailView key={params.id} ticketId={params.id} />;
+}
+
+function TicketDetailView({ ticketId }: { ticketId: string }) {
+  const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   // Coming back to the list from here (back button, browser back) — the
   // list swaps in without its open transition (see queueCache.ts).
@@ -332,7 +401,13 @@ export default function StaffTicketDetailPage() {
     return () => setThreadMounted(false);
   }, []);
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
+  // Seeded from the per-ticket cache → instant render on reopen.
+  const [messages, setMessages] = useState<Message[]>(() => getCachedThread<Message>(ticketId)?.messages ?? []);
+  const [hasMore, setHasMore] = useState<boolean>(() => getCachedThread<Message>(ticketId)?.hasMore ?? true);
+  const [threadLoaded, setThreadLoaded] = useState<boolean>(() => getCachedThread<Message>(ticketId) != null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [events, setEvents] = useState<SystemEvent[]>([]);
+  const [newPill, setNewPill] = useState(false);
   const [readers, setReaders] = useState<Reader[]>([]);
   const [notes, setNotes] = useState<Note[] | null>(null);
   const [meId, setMeId] = useState<number | null>(null);
@@ -355,8 +430,6 @@ export default function StaffTicketDetailPage() {
   const [dragging, setDragging] = useState(false);
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [seenOpen, setSeenOpen] = useState(false);
-  const [atBottom, setAtBottom] = useState(true);
-  const [seenCount, setSeenCount] = useState(0);
   const [toast, setToast] = useState<ToastState>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -366,68 +439,213 @@ export default function StaffTicketDetailPage() {
   const messageEls = useRef(new Map<number, HTMLElement>());
   const wasNearBottomRef = useRef(true);
   const initialScrollDone = useRef(false);
+  const topSentinelRef = useRef<HTMLDivElement>(null);
+  // One controller for every request this view makes — aborted on unmount.
+  const abortRef = useRef<AbortController>(new AbortController());
+  const olderInFlight = useRef(false);
+  const newerInFlight = useRef(false);
+  // Set right before prepending older messages; the layout effect restores
+  // the reader's position from it (no jump).
+  const restoreScroll = useRef<{ height: number; top: number } | null>(null);
+  // Set when appended messages should pull the view to the bottom.
+  const stickToBottom = useRef(false);
+  const ticketFinalRef = useRef(false);
+  const messagesRef = useRef(messages);
+  const hasMoreRef = useRef(hasMore);
   const dragDepth = useRef(0);
 
-  const loadTicket = useCallback(() => {
-    return fetch(`/api/tickets/${params.id}`, { headers: BACKGROUND_POLL_HEADERS })
-      .then(async (res) => {
-        if (res.status === 404) {
-          setNotFound(true);
-          return null;
-        }
-        if (!res.ok) throw new Error('Failed to load ticket');
-        return res.json();
-      })
+  // Final tickets get no new messages — polling only watches their status.
+  useEffect(() => {
+    ticketFinalRef.current = !!ticket && FINAL_STATUSES.includes(ticket.status);
+  }, [ticket]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+    hasMoreRef.current = hasMore;
+    if (threadLoaded) setCachedThread<Message>(ticketId, { messages, hasMore });
+  }, [messages, hasMore, threadLoaded, ticketId]);
+
+  // Every request of this view is aborted when it unmounts (ticket switch).
+  // A fresh controller per mount (dev Strict Mode mounts twice — reusing an
+  // aborted one would kill every later request).
+  useEffect(() => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    return () => controller.abort();
+  }, []);
+
+  const getJson = useCallback(async (url: string) => {
+    const res = await fetch(url, { headers: BACKGROUND_POLL_HEADERS, signal: abortRef.current.signal });
+    if (res.status === 404) {
+      setNotFound(true);
+      return null;
+    }
+    if (!res.ok) throw new Error(`Request failed (${res.status})`);
+    return res.json();
+  }, []);
+
+  // Ticket, readers, notes, status-history events — everything but the
+  // thread itself (?messages=none).
+  const loadMeta = useCallback(() => {
+    return getJson(`/api/tickets/${ticketId}?messages=none`)
       .then((data) => {
         if (!data) return;
         setLoadError(null);
         const same = <T,>(prev: T, next: T) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
         setTicket((prev) => same(prev, data.ticket as TicketDetail));
-        setMessages((prev) => {
-          const next = (data.messages ?? []) as Message[];
-          if (prev.length === next.length && prev.every((m, i) => m.id === next[i]?.id)) return prev;
-          return next;
-        });
         setReaders((prev) => same(prev, (data.readers ?? []) as Reader[]));
         setNotes((prev) => (data.notes ? same(prev, data.notes as Note[]) : null));
+        setEvents((prev) => same(prev, (data.events ?? []) as SystemEvent[]));
         setMeId(typeof data.meId === 'number' ? data.meId : null);
       })
-      .catch(() => setLoadError('Could not load this ticket. Try refreshing the page.'));
-  }, [params.id]);
+      .catch((err) => {
+        if (!isAbort(err)) setLoadError('Could not load this ticket. Try refreshing the page.');
+      });
+  }, [getJson, ticketId]);
 
+  // Only messages newer than the newest we hold (polling, after actions).
+  const loadNewer = useCallback(() => {
+    const newest = messagesRef.current.at(-1)?.id;
+    if (newest == null || newerInFlight.current) return Promise.resolve();
+    newerInFlight.current = true;
+    return getJson(`/api/tickets/${ticketId}/messages?after_id=${newest}`)
+      .then((data) => {
+        const incoming = (data?.messages ?? []) as Message[];
+        if (incoming.length === 0) return;
+        const known = new Set(messagesRef.current.map((m) => m.id));
+        if (incoming.some((m) => !known.has(m.id))) {
+          if (wasNearBottomRef.current) stickToBottom.current = true;
+          else setNewPill(true);
+        }
+        setMessages((prev) => mergeMessages(prev, incoming));
+      })
+      .catch(() => {})
+      .finally(() => {
+        newerInFlight.current = false;
+      });
+  }, [getJson, ticketId]);
+
+  // First open: the latest page — or the cache instantly, then only what's
+  // new since it.
   useEffect(() => {
-    loadTicket();
-  }, [loadTicket]);
+    loadMeta();
+    if (getCachedThread<Message>(ticketId)) {
+      loadNewer();
+      return;
+    }
+    getJson(`/api/tickets/${ticketId}/messages?limit=${PAGE_SIZE}`)
+      .then((data) => {
+        if (!data) return;
+        setMessages((prev) => mergeMessages(prev, data.messages as Message[]));
+        setHasMore(Boolean(data.has_more));
+        setThreadLoaded(true);
+      })
+      .catch((err) => {
+        if (!isAbort(err)) setLoadError('Could not load this conversation. Try refreshing the page.');
+      });
+  }, [getJson, loadMeta, loadNewer, ticketId]);
 
-  useVisibilityPolling(loadTicket, POLL_INTERVAL_MS);
+  // One older page, prepended without moving what the reader is looking at.
+  // Resolves to "there is still more".
+  const loadOlder = useCallback(
+    (limit = PAGE_SIZE): Promise<boolean> => {
+      const oldest = messagesRef.current[0]?.id;
+      if (oldest == null || !hasMoreRef.current || olderInFlight.current) return Promise.resolve(false);
+      olderInFlight.current = true;
+      setLoadingOlder(true);
+      return getJson(`/api/tickets/${ticketId}/messages?before_id=${oldest}&limit=${limit}`)
+        .then((data) => {
+          if (!data) return false;
+          const el = threadRef.current;
+          if (el) restoreScroll.current = { height: el.scrollHeight, top: el.scrollTop };
+          const more = Boolean(data.has_more);
+          hasMoreRef.current = more;
+          setMessages((prev) => mergeMessages(prev, data.messages as Message[]));
+          setHasMore(more);
+          return more;
+        })
+        .catch(() => false)
+        .finally(() => {
+          olderInFlight.current = false;
+          setLoadingOlder(false);
+        });
+    },
+    [getJson, ticketId]
+  );
 
-  // Open at the bottom; afterwards follow new messages only if the reader
-  // was already near the bottom (otherwise the "New messages" button shows).
+  // In-chat search covers the whole thread: pull in the rest of the history
+  // (big pages) the first time someone searches.
+  const loadAllOlder = useCallback(async () => {
+    while (hasMoreRef.current && !olderInFlight.current) {
+      const more = await loadOlder(200);
+      if (!more) break;
+    }
+  }, [loadOlder]);
+
+  // Poll every 4s while the tab is visible (useVisibilityPolling pauses on a
+  // hidden tab): meta always (status, ticks), new messages unless the ticket
+  // is final — a leader Reopen flips the status back and it resumes.
+  useVisibilityPolling(() => {
+    loadMeta();
+    if (!ticketFinalRef.current) loadNewer();
+  }, POLL_INTERVAL_MS);
+
+  const refreshAll = useCallback(() => {
+    loadMeta();
+    loadNewer();
+  }, [loadMeta, loadNewer]);
+
+  // The chat card (and so threadRef) mounts only once the ticket loads.
+  const chatReady = ticket != null;
+
+  // Infinite scroll up: a sentinel above the oldest message, observed with
+  // a 300px margin so the next page arrives before the reader hits the top.
   useEffect(() => {
+    const root = threadRef.current;
+    const sentinel = topSentinelRef.current;
+    if (!root || !sentinel || !threadLoaded || !hasMore) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && initialScrollDone.current) loadOlder();
+      },
+      { root, rootMargin: `${PREFETCH_MARGIN_PX}px 0px 0px 0px` }
+    );
+    io.observe(sentinel);
+    return () => io.disconnect();
+  }, [threadLoaded, hasMore, loadOlder, chatReady]);
+
+  // Scroll bookkeeping after each list change, before paint: first render →
+  // bottom (no animation); prepend → restore the reader's position
+  // (newHeight − oldHeight + oldTop); append while at the bottom → follow.
+  useLayoutEffect(() => {
     const el = threadRef.current;
     if (!el || messages.length === 0) return;
     if (!initialScrollDone.current) {
-      initialScrollDone.current = true;
       el.scrollTop = el.scrollHeight;
+      initialScrollDone.current = true;
+      wasNearBottomRef.current = true;
       return;
     }
-    if (wasNearBottomRef.current) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [messages]);
+    if (restoreScroll.current) {
+      const { height, top } = restoreScroll.current;
+      restoreScroll.current = null;
+      el.scrollTop = el.scrollHeight - height + top;
+      return;
+    }
+    if (stickToBottom.current) {
+      stickToBottom.current = false;
+      el.scrollTop = el.scrollHeight;
+    }
+    // chatReady: the chat card (and so threadRef) only mounts once the
+    // ticket itself has loaded — messages can arrive first.
+  }, [messages, chatReady]);
 
   function handleThreadScroll() {
     const el = threadRef.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_THRESHOLD_PX;
     wasNearBottomRef.current = near;
-    setAtBottom(near);
-    if (near) setSeenCount(messages.length);
-  }
-
-  // Images load after the first scroll — keep the thread pinned to the
-  // bottom while they grow it, unless the reader has scrolled up.
-  function keepPinned() {
-    const el = threadRef.current;
-    if (el && wasNearBottomRef.current) el.scrollTop = el.scrollHeight;
+    if (near) setNewPill(false);
   }
 
   function scrollToBottom() {
@@ -435,14 +653,29 @@ export default function StaffTicketDetailPage() {
     if (!el) return;
     wasNearBottomRef.current = true;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    setSeenCount(messages.length);
+    setNewPill(false);
   }
+
+  // Stable callbacks for the memoized rows.
+  const leaderNameRef = useRef('Leader');
+  useEffect(() => {
+    leaderNameRef.current = ticket?.leaderName ?? ticket?.submittedByUsername ?? 'Leader';
+  }, [ticket]);
+  const openImage = useCallback((m: Message) => {
+    if (!m.attachmentUrl) return;
+    const isStaffMsg = m.senderRole === 'staff';
+    setViewer({ url: m.attachmentUrl, caption: m.message, who: isStaffMsg ? (m.senderName ?? 'Staff') : leaderNameRef.current, when: formatDateTime(m.createdAt), isStaff: isStaffMsg });
+  }, []);
+  const registerMessage = useCallback((id: number, el: HTMLElement | null) => {
+    if (el) messageEls.current.set(id, el);
+    else messageEls.current.delete(id);
+  }, []);
 
   // "Seen" only counts while the tab is visible (explicit act: click into
   // the thread or the reply box — never page load or a poll).
   function markViewed() {
     if (document.visibilityState !== 'visible') return;
-    fetch(`/api/tickets/${params.id}/view`, { method: 'POST' }).catch(() => {});
+    fetch(`/api/tickets/${ticketId}/view`, { method: 'POST' }).catch(() => {});
   }
 
   // Menus / popovers close on outside click.
@@ -490,25 +723,29 @@ export default function StaffTicketDetailPage() {
       let attachmentId = pending?.uploadedId ?? null;
       if (pending && !attachmentId) {
         setUploadPct(0);
-        attachmentId = await uploadImage(params.id, pending.file, setUploadPct);
+        attachmentId = await uploadImage(ticketId, pending.file, setUploadPct, abortRef.current.signal);
         // Kept, so a failed send below retries without re-uploading.
         const uploaded = attachmentId;
         setPending((p) => (p ? { ...p, uploadedId: uploaded } : p));
       }
-      const res = await fetch(`/api/tickets/${params.id}/messages`, {
+      const res = await fetch(`/api/tickets/${ticketId}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: text, ...(attachmentId ? { attachmentId } : {}) }),
+        signal: abortRef.current.signal,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not send your message.');
       wasNearBottomRef.current = true;
-      setMessages((prev) => [...prev, { ...data.message, senderName: null }, ...(data.statusLogMessage ? [data.statusLogMessage] : [])]);
+      stickToBottom.current = true;
+      setNewPill(false);
+      setMessages((prev) => mergeMessages(prev, (data.messages ?? []) as Message[]));
       if (data.autoStatus) setTicket((prev) => (prev ? { ...prev, status: data.autoStatus } : prev));
       setDraft('');
       clearPending();
-      loadTicket();
+      loadMeta();
     } catch (err) {
+      if (isAbort(err)) return;
       setSendError(err instanceof Error ? err.message : 'Could not send your message.');
     } finally {
       setUploadPct(null);
@@ -521,7 +758,7 @@ export default function StaffTicketDetailPage() {
     setStatusUpdating(true);
     setStatusError(null);
     try {
-      const res = await fetch(`/api/tickets/${params.id}/status`, {
+      const res = await fetch(`/api/tickets/${ticketId}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
@@ -529,7 +766,8 @@ export default function StaffTicketDetailPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not update status.');
       setTicket((prev) => (prev ? { ...prev, status } : prev));
-      setMessages((prev) => [...prev, data.message]);
+      stickToBottom.current = wasNearBottomRef.current;
+      refreshAll();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not update status.';
       setStatusError(message);
@@ -546,11 +784,12 @@ export default function StaffTicketDetailPage() {
     setStatusUpdating(true);
     setStatusError(null);
     try {
-      const res = await fetch(`/api/tickets/${params.id}/reject`, { method: 'POST' });
+      const res = await fetch(`/api/tickets/${ticketId}/reject`, { method: 'POST' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not reject this ticket.');
       setTicket((prev) => (prev ? { ...prev, status: 'rejected' } : prev));
-      setMessages((prev) => [...prev, data.message, ...(data.statusLogMessage ? [data.statusLogMessage] : [])]);
+      stickToBottom.current = wasNearBottomRef.current;
+      refreshAll();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not reject this ticket.';
       setStatusError(message);
@@ -619,6 +858,7 @@ export default function StaffTicketDetailPage() {
 
   function onSearchChange(value: string) {
     setSearchQ(value);
+    if (value.trim() && hasMoreRef.current) loadAllOlder();
     const q = value.trim().toLowerCase();
     const hits = q ? messages.filter((m) => m.senderRole !== 'system' && m.message.toLowerCase().includes(q)).map((m) => m.id) : [];
     setSearchIdx(Math.max(0, hits.length - 1));
@@ -658,7 +898,6 @@ export default function StaffTicketDetailPage() {
         .filter((r) => r.seenAt && new Date(r.seenAt).getTime() >= new Date(lastSeenStaffMsg!.createdAt).getTime())
         .sort((a, b) => new Date(a.seenAt!).getTime() - new Date(b.seenAt!).getTime())
     : [];
-  const newMessagesWaiting = !atBottom && messages.length > seenCount && seenCount > 0;
 
   return (
     <div className="tkd flex h-full min-w-0 flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8">
@@ -676,7 +915,7 @@ export default function StaffTicketDetailPage() {
           <div className="flex shrink-0 items-center gap-3">
             <button
               type="button"
-              onClick={() => loadTicket()}
+              onClick={() => refreshAll()}
               aria-label="Refresh"
               title="Refresh"
               className="flex h-[22px] w-[22px] items-center justify-center rounded-md border border-[#DEE1E8] dark:border-[#262B38] bg-[#F1F2F5] dark:bg-[#1A1E29] text-foreground hover:text-[var(--ui-accent)] hover:border-[var(--ui-accent)]"
@@ -852,91 +1091,49 @@ export default function StaffTicketDetailPage() {
                     Drop image to send
                   </div>
                 )}
-                <div ref={threadRef} onScroll={handleThreadScroll} onClick={markViewed} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pb-2 pt-5 md:px-7">
-                  {messages.length === 0 && <p className="py-6 text-center text-[13px] text-muted-foreground">No messages yet. Send one below.</p>}
+                {/* Floats over the list (takes no space), so showing/hiding it
+                    never moves the messages while a page is prepended. */}
+                {loadingOlder && (
+                  <div className="pointer-events-none absolute left-1/2 top-2 z-10 -translate-x-1/2 rounded-full bg-white/90 p-1.5 text-[#8A9099] shadow-sm dark:bg-[#1A1E29]/90" role="status" aria-label="Loading older messages">
+                    <Loader2 size={16} className="animate-spin" />
+                  </div>
+                )}
+                <div
+                  ref={threadRef}
+                  onScroll={handleThreadScroll}
+                  onClick={markViewed}
+                  className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pb-2 pt-5 [overflow-anchor:none] md:px-7"
+                >
+                  {/* Infinite scroll up: observed with a 300px margin (see the
+                      IntersectionObserver effect). overflow-anchor is off so
+                      only our own scroll restore moves the view on prepend. */}
+                  {threadLoaded && hasMore && <div ref={topSentinelRef} aria-hidden className="h-px w-full shrink-0" />}
+                  {threadLoaded && !hasMore && messages.length > 0 && (
+                    <div className="shrink-0 self-center py-1 text-[11px] font-medium text-[#8A9099] dark:text-[#6B7280]">Start of conversation</div>
+                  )}
+                  {!threadLoaded && <ThreadSkeleton />}
+                  {threadLoaded && messages.length === 0 && <p className="py-6 text-center text-[13px] text-muted-foreground">No messages yet. Send one below.</p>}
                   {messages.map((m, i) => {
                     const prev = messages[i - 1];
                     const next = messages[i + 1];
                     const showDay = !prev || dayKey(prev.createdAt) !== dayKey(m.createdAt);
-                    const day = showDay ? <div className={`${PILL} ${i > 0 ? 'mt-2' : ''}`}>{dayLabel(m.createdAt)}</div> : null;
-                    if (m.senderRole === 'system') {
-                      return (
-                        <div key={m.id} className="contents">
-                          {day}
-                          <div className={PILL} title={formatDateTime(m.createdAt)}>
-                            {m.message}
-                          </div>
-                        </div>
-                      );
-                    }
-                    const isStaffMsg = m.senderRole === 'staff';
                     const sameAsNext = !!next && next.senderRole === m.senderRole && next.senderId === m.senderId && dayKey(next.createdAt) === dayKey(m.createdAt);
                     const sameAsPrev = !showDay && !!prev && prev.senderRole === m.senderRole && prev.senderId === m.senderId;
-                    const groupEnd = !sameAsNext;
-                    const receipt = isStaffMsg ? receiptOf(m, readers) : null;
-                    const isHit = activeHit === m.id;
-                    const text = m.message ? <Highlighted text={m.message} query={searchQuery} active={isHit} /> : null;
-                    const timeTitle = receipt ? `${RECEIPT_LABEL[receipt]} · ${formatDateTime(m.createdAt)}` : formatDateTime(m.createdAt);
-                    const openImage = () =>
-                      m.attachmentUrl &&
-                      setViewer({ url: m.attachmentUrl, caption: m.message, who: isStaffMsg ? (m.senderName ?? 'Staff') : leaderName, when: formatDateTime(m.createdAt), isStaff: isStaffMsg });
-                    const register = (el: HTMLElement | null) => {
-                      if (el) messageEls.current.set(m.id, el);
-                      else messageEls.current.delete(m.id);
-                    };
-
-                    // Image with no caption: no bubble, time pill on the image.
-                    if (m.attachmentUrl && !m.message) {
-                      return (
-                        <div key={m.id} className="contents">
-                          {day}
-                          <div ref={register} className={`flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
-                            {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
-                            <div className="relative">
-                              <button type="button" onClick={openImage} aria-label="Open image" className="tkd-img block cursor-zoom-in overflow-hidden rounded-[14px]">
-                                {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
-                                <img src={m.attachmentUrl} alt={m.attachmentName ?? 'Image'} onLoad={keepPinned} className="block max-h-[320px] max-w-[min(300px,60vw)] rounded-[14px]" />
-                              </button>
-                              <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-[3px] rounded-full bg-black/50 px-[7px] py-0.5 text-[11px] text-white" title={timeTitle}>
-                                {formatTime(m.createdAt)}
-                                {receipt && <Ticks receipt={receipt} onImage />}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    const bubbleTail = groupEnd ? (isStaffMsg ? 'tkd-tout rounded-[14px_14px_4px_14px]' : 'tkd-tin rounded-[14px_14px_14px_4px]') : 'rounded-[14px]';
                     return (
-                      <div key={m.id} className="contents">
-                        {day}
-                        <div ref={register} className={`flex max-w-[78%] items-end gap-2 md:max-w-[62%] ${isStaffMsg ? 'mr-[7px] self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
-                          {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
-                          <div
-                            className={`${bubbleTail} min-w-0 text-[14px] leading-[1.45] text-[#0B1220] dark:text-[#E8EAEE] ${
-                              isStaffMsg ? 'bg-[#E2F7CF] dark:bg-[#24402E]' : 'bg-[#F1F3F5] dark:bg-[#1E2330]'
-                            } ${m.attachmentUrl ? 'w-[268px] max-w-full p-1' : 'px-3 pb-1.5 pt-[7px]'} ${isHit ? 'ring-2 ring-amber-300 dark:ring-amber-500/60' : ''}`}
-                          >
-                            {m.attachmentUrl && (
-                              <button type="button" onClick={openImage} aria-label="Open image" className="tkd-img block w-full cursor-zoom-in overflow-hidden rounded-[11px_11px_6px_6px]">
-                                {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
-                                <img src={m.attachmentUrl} alt={m.attachmentName ?? 'Image'} onLoad={keepPinned} className="block max-h-[320px] w-full object-cover" />
-                              </button>
-                            )}
-                            <div className={m.attachmentUrl ? 'px-2 pb-[3px] pt-[5px]' : ''}>
-                              {!isStaffMsg && !sameAsPrev && <div className="mb-0.5 text-[13px] font-semibold text-[#E07A2E] dark:text-[#F0A060]">{m.senderName ?? leaderName}</div>}
-                              <span className="whitespace-pre-wrap break-words">{text}</span>
-                              <span
-                                className={`float-right -mb-0.5 ml-3 mt-1.5 inline-flex items-center gap-[3px] text-[11px] ${isStaffMsg ? 'text-[#6B8F63] dark:text-[#9FC6A8]' : 'text-[#8A9099]'}`}
-                                title={timeTitle}
-                              >
-                                {formatTime(m.createdAt)}
-                                {receipt && <Ticks receipt={receipt} />}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
+                      <Fragment key={m.id}>
+                        <MessageRow
+                          m={m}
+                          showDay={showDay}
+                          firstRow={i === 0}
+                          sameAsPrev={sameAsPrev}
+                          groupEnd={!sameAsNext}
+                          receipt={m.senderRole === 'staff' ? receiptOf(m, readers) : null}
+                          isHit={activeHit === m.id}
+                          query={searchQuery}
+                          leaderName={leaderName}
+                          onOpenImage={openImage}
+                          register={registerMessage}
+                        />
                         {lastSeenStaffMsg?.id === m.id && seenBy.length > 0 && (
                           <div ref={seenRef} className="relative mr-1.5 self-end">
                             <button
@@ -975,11 +1172,11 @@ export default function StaffTicketDetailPage() {
                             )}
                           </div>
                         )}
-                      </div>
+                      </Fragment>
                     );
                   })}
                 </div>
-                {newMessagesWaiting && (
+                {newPill && (
                   <button
                     type="button"
                     onClick={scrollToBottom}
@@ -1164,7 +1361,7 @@ export default function StaffTicketDetailPage() {
               </div>
 
               {/* 4. Status history */}
-              <HistoryCard entries={deriveStatusHistory(ticket, messages)} />
+              <HistoryCard entries={deriveStatusHistory(ticket, events)} />
 
               {/* 5. Internal notes — settlers only (API returns none otherwise) */}
               {notes && <NotesCard ticketId={ticket.id} notes={notes} meId={meId} onNotes={setNotes} />}
@@ -1182,13 +1379,155 @@ export default function StaffTicketDetailPage() {
           onClose={() => setReassignOpen(false)}
           onDone={(message, assigneeName, assignedTo, status) => {
             setTicket((prev) => (prev ? { ...prev, assigneeName, assignedTo, status } : prev));
-            setMessages((prev) => [...prev, message]);
+            void message;
+            refreshAll();
             setToast({ type: 'success', message: `Assigned to ${assigneeName}` });
           }}
         />
       )}
       {viewer && <ImageViewer viewer={viewer} onClose={() => setViewer(null)} onToast={setToast} />}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
+    </div>
+  );
+}
+
+// Image box sizes. With the original's pixel size known (newer uploads) the
+// box is reserved up front via aspect-ratio, so nothing shifts as the lazy
+// thumbnail arrives; older images get a fixed box (object-cover).
+const IMG_ONLY_MAX_W = 300;
+const IMG_ONLY_MAX_H = 320;
+
+function imageOnlyStyle(m: Message): React.CSSProperties {
+  if (m.imageWidth && m.imageHeight) {
+    const scale = Math.min(1, IMG_ONLY_MAX_W / m.imageWidth, IMG_ONLY_MAX_H / m.imageHeight);
+    return { width: Math.round(m.imageWidth * scale), aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxWidth: '60vw' };
+  }
+  return { width: 240, height: 180, maxWidth: '60vw' };
+}
+
+function captionImageStyle(m: Message): React.CSSProperties {
+  if (m.imageWidth && m.imageHeight) return { aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxHeight: IMG_ONLY_MAX_H };
+  return { height: 180 };
+}
+
+// One chat row. Memoized: props are the message object (identity kept by
+// mergeMessages when unchanged), primitives, and stable callbacks — so a new
+// message or a page of older ones only renders the rows that changed.
+const MessageRow = memo(function MessageRow({
+  m,
+  showDay,
+  firstRow,
+  sameAsPrev,
+  groupEnd,
+  receipt,
+  isHit,
+  query,
+  leaderName,
+  onOpenImage,
+  register,
+}: {
+  m: Message;
+  showDay: boolean;
+  firstRow: boolean;
+  sameAsPrev: boolean;
+  groupEnd: boolean;
+  receipt: Receipt | null;
+  isHit: boolean;
+  query: string;
+  leaderName: string;
+  onOpenImage: (m: Message) => void;
+  register: (id: number, el: HTMLElement | null) => void;
+}) {
+  const day = showDay ? <div className={`${PILL} ${firstRow ? '' : 'mt-2'}`}>{dayLabel(m.createdAt)}</div> : null;
+  const ref = (el: HTMLElement | null) => register(m.id, el);
+  if (m.senderRole === 'system') {
+    return (
+      <>
+        {day}
+        <div ref={ref} className={PILL} title={formatDateTime(m.createdAt)}>
+          {m.message}
+        </div>
+      </>
+    );
+  }
+  const isStaffMsg = m.senderRole === 'staff';
+  const timeTitle = receipt ? `${RECEIPT_LABEL[receipt]} · ${formatDateTime(m.createdAt)}` : formatDateTime(m.createdAt);
+  const imgSrc = m.thumbUrl ?? m.attachmentUrl;
+
+  // Image with no caption: no bubble, time pill on the image.
+  if (m.attachmentUrl && !m.message) {
+    return (
+      <>
+        {day}
+        <div ref={ref} className={`flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+          {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
+          <div className="relative">
+            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className="tkd-img block cursor-zoom-in overflow-hidden rounded-[14px] bg-[#F1F3F5] dark:bg-[#1E2330]">
+              {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
+              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" style={imageOnlyStyle(m)} className="block rounded-[14px] object-cover" />
+            </button>
+            <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-[3px] rounded-full bg-black/50 px-[7px] py-0.5 text-[11px] text-white" title={timeTitle}>
+              {formatTime(m.createdAt)}
+              {receipt && <Ticks receipt={receipt} onImage />}
+            </span>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  const bubbleTail = groupEnd ? (isStaffMsg ? 'tkd-tout rounded-[14px_14px_4px_14px]' : 'tkd-tin rounded-[14px_14px_14px_4px]') : 'rounded-[14px]';
+  return (
+    <>
+      {day}
+      <div ref={ref} className={`flex max-w-[78%] items-end gap-2 md:max-w-[62%] ${isStaffMsg ? 'mr-[7px] self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+        {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
+        <div
+          className={`${bubbleTail} min-w-0 text-[14px] leading-[1.45] text-[#0B1220] dark:text-[#E8EAEE] ${
+            isStaffMsg ? 'bg-[#E2F7CF] dark:bg-[#24402E]' : 'bg-[#F1F3F5] dark:bg-[#1E2330]'
+          } ${m.attachmentUrl ? 'w-[268px] max-w-full p-1' : 'px-3 pb-1.5 pt-[7px]'} ${isHit ? 'ring-2 ring-amber-300 dark:ring-amber-500/60' : ''}`}
+        >
+          {m.attachmentUrl && (
+            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className="tkd-img block w-full cursor-zoom-in overflow-hidden rounded-[11px_11px_6px_6px] bg-black/5">
+              {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
+              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" style={captionImageStyle(m)} className="block w-full object-cover" />
+            </button>
+          )}
+          <div className={m.attachmentUrl ? 'px-2 pb-[3px] pt-[5px]' : ''}>
+            {!isStaffMsg && !sameAsPrev && <div className="mb-0.5 text-[13px] font-semibold text-[#E07A2E] dark:text-[#F0A060]">{m.senderName ?? leaderName}</div>}
+            <span className="whitespace-pre-wrap break-words">{m.message ? <Highlighted text={m.message} query={query} active={isHit} /> : null}</span>
+            <span
+              className={`float-right -mb-0.5 ml-3 mt-1.5 inline-flex items-center gap-[3px] text-[11px] ${isStaffMsg ? 'text-[#6B8F63] dark:text-[#9FC6A8]' : 'text-[#8A9099]'}`}
+              title={timeTitle}
+            >
+              {formatTime(m.createdAt)}
+              {receipt && <Ticks receipt={receipt} />}
+            </span>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+});
+
+// First-open placeholder (no cache yet) — bubble shapes, both sides.
+function ThreadSkeleton() {
+  const rows: [boolean, number][] = [
+    [false, 220],
+    [true, 160],
+    [true, 260],
+    [false, 300],
+    [true, 190],
+    [false, 140],
+  ];
+  return (
+    <div className="mt-auto flex flex-col gap-3" role="status" aria-label="Loading conversation">
+      {rows.map(([mine, w], i) => (
+        <div key={i} className={`flex items-end gap-2 ${mine ? 'self-end' : 'self-start'}`}>
+          {!mine && <span className="h-[34px] w-[34px] shrink-0 animate-pulse rounded-full bg-[#EEF0F3] dark:bg-[#1E2330]" />}
+          <span className="h-[38px] animate-pulse rounded-[14px] bg-[#EEF0F3] dark:bg-[#1E2330]" style={{ width: w }} />
+        </div>
+      ))}
     </div>
   );
 }
