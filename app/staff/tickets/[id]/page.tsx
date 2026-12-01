@@ -574,6 +574,32 @@ export default function StaffTicketDetailPage() {
     router.push(query ? `/staff/tickets?q=${encodeURIComponent(query)}` : '/staff/tickets');
   }
 
+  // Esc = back to the queue. Anything open closes first instead (image
+  // viewer / confirm / reassign dialogs handle their own Esc; menus, the
+  // Seen-by popover and search close here), and Esc while typing in a box
+  // just leaves the box — so a draft is never lost to a stray Esc.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (viewer || confirmSettleOpen || confirmRejectOpen || reassignOpen) return;
+      if (menuOpen || seenOpen || searchOpen) {
+        setMenuOpen(false);
+        setSeenOpen(false);
+        setSearchOpen(false);
+        return;
+      }
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) {
+        el.blur();
+        return;
+      }
+      markLeftThread();
+      router.push('/staff/tickets');
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [viewer, confirmSettleOpen, confirmRejectOpen, reassignOpen, menuOpen, seenOpen, searchOpen, router]);
+
   // In-chat search: one result per message containing the query; arrows
   // step through them (newest = start), scrolling each into view.
   const searchQuery = searchOpen ? searchQ.trim() : '';
@@ -688,7 +714,7 @@ export default function StaffTicketDetailPage() {
             {/* ───────────── Left: chat card ───────────── */}
             <main className="flex h-[78vh] min-w-0 shrink-0 flex-col overflow-hidden rounded-[18px] border border-[#E7E9EE] bg-white shadow-[0_1px_2px_rgba(11,18,32,0.04),0_12px_32px_-20px_rgba(11,18,32,0.15)] dark:border-[#262B38] dark:bg-[#12151D] dark:shadow-none md:h-auto md:flex-1">
               <header className="flex h-16 shrink-0 items-center gap-3 border-b border-[#E7E9EE] px-5 dark:border-[#262B38]">
-                <button type="button" onClick={() => goToQueue()} aria-label="Back to tickets" title="Back to tickets" className={ICON_BTN}>
+                <button type="button" onClick={() => goToQueue()} aria-label="Back to tickets" aria-keyshortcuts="Escape" title="Back to tickets (Esc)" className={ICON_BTN}>
                   <ChevronLeft size={18} strokeWidth={2} />
                 </button>
                 <div className="relative grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full bg-[#E8EDFF] text-[13px] font-bold text-[#2B59FF] dark:bg-[#2B59FF]/20 dark:text-[#8FA8FF]" aria-hidden>
