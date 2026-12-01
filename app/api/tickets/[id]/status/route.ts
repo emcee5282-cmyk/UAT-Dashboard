@@ -4,6 +4,8 @@ import { getDb } from '@/app/lib/db/client';
 import { ticketMessages, tickets } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { canSettleTicket } from '@/app/lib/auth/permissions';
+import { isClosedStatus } from '@/app/lib/ticketKinds';
+import { leaveWaitingFields } from '@/app/lib/services/ticketAutoStatusService';
 
 const VALID_STATUSES = ['pending', 'ongoing', 'settled', 'waiting_on_leader'] as const;
 const STATUS_LABEL: Record<(typeof VALID_STATUSES)[number], string> = {
@@ -57,13 +59,16 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   // it. Rejected itself is only ever reached via POST .../reject (it needs
   // to send the templated message too, not just flip a status), not this
   // route — VALID_STATUSES above doesn't include it.
-  if (ticket.status === 'settled' || ticket.status === 'rejected') {
+  if (isClosedStatus(ticket.status)) {
     return NextResponse.json({ error: 'This ticket is closed and cannot be reopened.' }, { status: 400 });
   }
 
   // Moving to 'ongoing' assigns the ticket to the caller (the claim). Going
   // to 'waiting_on_leader' keeps the current assignee, or assigns the caller
   // if nobody had claimed it yet.
+  // Entering Waiting on leader starts its timer; any other change banks and
+  // clears it (see ticketAutoStatusService.ts).
+  const waitingFields = status === 'waiting_on_leader' ? { waitingSince: new Date(), closeWarningSentAt: null } : leaveWaitingFields();
   const assignment =
     status === 'ongoing'
       ? { assignedTo: session.userId }
@@ -72,7 +77,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         : {};
   const [updated] = await db
     .update(tickets)
-    .set({ status, updatedAt: new Date(), staffLastViewedAt: new Date(), ...assignment })
+    .set({ status, updatedAt: new Date(), staffLastViewedAt: new Date(), ...assignment, ...waitingFields })
     .where(eq(tickets.id, ticketId))
     .returning();
 

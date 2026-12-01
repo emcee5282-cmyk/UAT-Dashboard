@@ -1,9 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { ticketMessages, tickets } from '@/app/lib/db/schema';
+import { ticketAttachments, ticketMessages, ticketReads, tickets } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permissions';
+import { isClosedStatus } from '@/app/lib/ticketKinds';
+import { withAttachmentUrl } from '@/app/lib/ticketAccess';
+import { leaveWaitingFields } from '@/app/lib/services/ticketAutoStatusService';
+
+// Messages are a permanent record: nobody can delete one, from any page.
+export function DELETE() {
+  return NextResponse.json({ error: 'Messages cannot be deleted.' }, { status: 405, headers: { Allow: 'POST' } });
+}
 
 // Leaders can only post to their own ticket; staff/admin can post to any
 // ticket (cross-leader queue, see /staff/tickets — admin now shares the
@@ -39,11 +47,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // UI-only — enforce it here too so a stale tab (or a direct API call)
   // can't post into a conversation that's already locked (see PATCH
   // .../status's own matching guard).
-  if (ticket.status === 'settled' || ticket.status === 'rejected') {
+  if (isClosedStatus(ticket.status)) {
     return NextResponse.json({ error: 'This ticket is closed — the conversation is no longer open.' }, { status: 400 });
   }
 
-  let body: { message?: string; attachmentData?: string; attachmentMimeType?: string; attachmentName?: string };
+  let body: { message?: string; attachmentId?: number; attachmentData?: string; attachmentMimeType?: string; attachmentName?: string };
   try {
     body = await request.json();
   } catch {
@@ -74,7 +82,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     attachmentName = (body.attachmentName ?? 'image').toString().slice(0, 255);
   }
 
-  if (!message && !attachmentData) {
+  // New-style image: uploaded first (POST .../attachments) by this same
+  // person, to this ticket, and not used by another message yet.
+  let attachmentId: number | null = null;
+  if (body.attachmentId != null && !attachmentData) {
+    const id = Number(body.attachmentId);
+    const [att] = Number.isInteger(id)
+      ? await db
+          .select({ id: ticketAttachments.id })
+          .from(ticketAttachments)
+          .where(and(eq(ticketAttachments.id, id), eq(ticketAttachments.ticketId, ticketId), eq(ticketAttachments.uploadedBy, session.userId), isNull(ticketAttachments.messageId)))
+          .limit(1)
+      : [];
+    if (!att) return NextResponse.json({ error: 'That image upload is no longer available — attach it again.' }, { status: 400 });
+    attachmentId = att.id;
+  }
+
+  if (!message && !attachmentData && !attachmentId) {
     return NextResponse.json({ error: 'Message cannot be empty.' }, { status: 400 });
   }
 
@@ -88,8 +112,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       attachmentData,
       attachmentMimeType,
       attachmentName,
+      attachmentId,
     })
     .returning();
+  if (attachmentId) {
+    await db.update(ticketAttachments).set({ messageId: created.id }).where(eq(ticketAttachments.id, attachmentId));
+  }
 
   // Posting counts as viewing — no unread flag for a message this side just
   // sent themselves.
@@ -97,6 +125,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .update(tickets)
     .set(isStaff ? { staffLastViewedAt: new Date() } : { lastViewedAt: new Date() })
     .where(eq(tickets.id, ticketId));
+  const postedAt = new Date();
+  await db
+    .insert(ticketReads)
+    .values({ ticketId, userId: session.userId, side: isStaff ? 'staff' : 'leader', deliveredAt: postedAt, seenAt: postedAt })
+    .onConflictDoUpdate({ target: [ticketReads.ticketId, ticketReads.userId], set: { deliveredAt: postedAt, seenAt: postedAt } });
 
   // A staff reply on a still-Pending ticket counts as staff picking it up —
   // same auto-claim semantics as manually hitting "Mark Ongoing" (PATCH
@@ -123,7 +156,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // rather than "Status changed to … by X", which the staff detail page's
   // status history would label as a staff action.
   if (!isStaff && ticket.status === 'waiting_on_leader') {
-    await db.update(tickets).set({ status: 'ongoing', updatedAt: new Date() }).where(eq(tickets.id, ticketId));
+    // Clears waiting_since / close_warning_sent_at and banks the waiting
+    // time (the queue's Overdue clock skips it).
+    await db.update(tickets).set({ status: 'ongoing', updatedAt: new Date(), ...leaveWaitingFields() }).where(eq(tickets.id, ticketId));
     await db.insert(ticketMessages).values({
       ticketId,
       senderId: session.userId,
@@ -134,7 +169,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
 
   return NextResponse.json(
-    { message: created, statusLogMessage, autoStatus: statusLogMessage ? 'ongoing' : null },
+    { message: withAttachmentUrl(created), statusLogMessage, autoStatus: statusLogMessage ? 'ongoing' : null },
     { headers: { 'Cache-Control': 'no-store' } }
   );
 }

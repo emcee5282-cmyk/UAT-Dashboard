@@ -7,13 +7,14 @@ import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, queueTitlesFor } from '@/app/lib/auth/permissions';
 import { classifyTicketPriority } from '@/app/lib/ticketPriorityClassifier';
 import { REQUEST_TITLES, REQUEST_WALLETS, isRequestTitle, parseRequestAmount } from '@/app/lib/leaderRequests';
-import { LEADER_HIDDEN_KINDS, leaderFacingStatus } from '@/app/lib/ticketKinds';
+import { CLOSED_TICKET_STATUSES, LEADER_HIDDEN_KINDS, leaderFacingMessageText, leaderFacingStatus } from '@/app/lib/ticketKinds';
+import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
 
 const PRIORITY_RANK = { urgent: 0, moderate: 1, normal: 2 } as const;
 
 type TicketStatus = (typeof tickets.$inferSelect)['status'];
-const VALID_STATUSES: TicketStatus[] = ['pending', 'ongoing', 'waiting_on_leader', 'settled', 'rejected'];
-const CLOSED_STATUSES: TicketStatus[] = ['settled', 'rejected'];
+const VALID_STATUSES: TicketStatus[] = ['pending', 'ongoing', 'waiting_on_leader', 'settled', 'rejected', 'closed_no_response'];
+const CLOSED_STATUSES: readonly TicketStatus[] = CLOSED_TICKET_STATUSES;
 
 // Second join onto users for tickets.assigned_to (the first is the submitter).
 const assignee = alias(users, 'assignee');
@@ -61,6 +62,10 @@ export async function GET(request: NextRequest) {
   const auth = await authorizeApi(request);
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
+
+  // Auto Waiting on leader / warning / close (throttled; see
+  // ticketAutoStatusService.ts) — so the list never shows a stale status.
+  await sweepTicketAutoStatus();
 
   const db = getDb();
   const isStaffQueue = !can(session.permissions, 'tickets.raise');
@@ -186,9 +191,13 @@ export async function GET(request: NextRequest) {
   const result = rows.map((t) => {
     const latest = latestByTicket.get(t.id);
     const hasUnread = Boolean(latest && latest.senderRole !== 'leader' && (!t.lastViewedAt || latest.createdAt > t.lastViewedAt));
-    const lastMessageText = latest ? (latest.kind === 'assigned' ? 'This ticket has been assigned.' : latest.message) : null;
-    const { assignedTo, ...leaderSafe } = t;
+    const lastMessageText = latest ? leaderFacingMessageText(latest.kind, latest.message) : null;
+    // Waiting timers would reveal the hidden Waiting on leader status.
+    const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, ...leaderSafe } = t;
     void assignedTo;
+    void waitingSince;
+    void closeWarningSentAt;
+    void waitingAccumSeconds;
     return {
       ...leaderSafe,
       status: leaderFacingStatus(t.status),

@@ -4,6 +4,8 @@ import { getDb } from '@/app/lib/db/client';
 import { ticketMessages, tickets, users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { canSettleTicket } from '@/app/lib/auth/permissions';
+import { isClosedStatus } from '@/app/lib/ticketKinds';
+import { leaveWaitingFields } from '@/app/lib/services/ticketAutoStatusService';
 
 // "+ Claim" on the staff queue: assigns an unassigned, still-open ticket to
 // the caller and moves it to Ongoing. Logs the same 'assigned' message as
@@ -32,7 +34,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const [updated] = await db
     .update(tickets)
-    .set({ status: 'ongoing', assignedTo: session.userId, updatedAt: new Date() })
+    .set({ status: 'ongoing', assignedTo: session.userId, updatedAt: new Date(), ...leaveWaitingFields() })
     .where(and(eq(tickets.id, ticketId), isNull(tickets.assignedTo), inArray(tickets.status, ['pending', 'ongoing', 'waiting_on_leader'])))
     .returning();
 
@@ -45,7 +47,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .limit(1);
     const who = current?.assigneeName || current?.assigneeUsername;
     const error =
-      current && (current.status === 'settled' || current.status === 'rejected')
+      current && isClosedStatus(current.status)
         ? 'This ticket is closed.'
         : who
           ? `Already claimed by ${who}.`

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { tickets } from '@/app/lib/db/schema';
+import { ticketReads, tickets } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permissions';
 
@@ -28,6 +28,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!ticket || (isStaff ? !canViewQueueTicket(session.permissions, ticket.title) : ticket.createdBy !== session.userId)) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
+
+  // Per-person receipt (ticket_reads): this person has seen everything up to
+  // now. The client only calls this while the tab is visible. Recorded for
+  // every reader; the staff page counts leader-side rows for its ticks.
+  const now = new Date();
+  await db
+    .insert(ticketReads)
+    .values({ ticketId, userId: session.userId, side: isStaff ? 'staff' : 'leader', deliveredAt: now, seenAt: now })
+    .onConflictDoUpdate({ target: [ticketReads.ticketId, ticketReads.userId], set: { deliveredAt: now, seenAt: now } });
 
   // A read-only look (Supervisor, or Admin via the leader pages) doesn't
   // clear the unread marker for the team that actually handles the ticket.

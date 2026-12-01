@@ -4,6 +4,8 @@ import { getDb } from '@/app/lib/db/client';
 import { ticketMessages, tickets } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { canSettleTicket } from '@/app/lib/auth/permissions';
+import { isClosedStatus } from '@/app/lib/ticketKinds';
+import { leaveWaitingFields } from '@/app/lib/services/ticketAutoStatusService';
 
 // Staff/admin-only (admin now shares the staff queue, see middleware.ts).
 // Separate from PATCH .../status — Rejected is only ever reached through
@@ -36,13 +38,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 
-  if (ticket.status === 'settled' || ticket.status === 'rejected') {
+  if (isClosedStatus(ticket.status)) {
     return NextResponse.json({ error: 'This ticket is already closed.' }, { status: 400 });
   }
 
   const [updated] = await db
     .update(tickets)
-    .set({ status: 'rejected', updatedAt: new Date(), staffLastViewedAt: new Date() })
+    .set({ status: 'rejected', updatedAt: new Date(), staffLastViewedAt: new Date(), ...leaveWaitingFields() })
     .where(eq(tickets.id, ticketId))
     .returning();
 
