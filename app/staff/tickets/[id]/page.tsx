@@ -1,32 +1,62 @@
 'use client';
 
-// Staff's ticket detail — left conversation / right info panel, in the
-// same main-pane area the table (page.tsx) occupies (Next.js swaps this
-// sibling route in, see layout.tsx — no more persistent side panel).
+// Staff's ticket detail — a Telegram-style chat card (left) and a column of
+// info cards (right), in the main-pane area the queue table (page.tsx)
+// occupies. Visual reference: the "Ticket detail redesign" mockup.
 //
-// Restyled to match a settlement-mockup reference: back-link header with
-// leader name as the primary heading, avatar+name message bubbles, a
-// stacked-field details card, a 2-action settle panel, and a dot-timeline
-// status history. Workflow behavior added alongside the restyle (per
-// explicit instruction, not implied by the visual reference alone):
-// Pending auto-advances to Ongoing on a staff reply (see POST
-// .../messages), Settled requires an extra confirm step (ConfirmSettleModal
-// below) and is terminal — enforced both here (buttons hidden) and
-// server-side (PATCH .../status, POST .../messages both reject once
-// settled) so a stale tab can't bypass it.
-import { useCallback, useEffect, useRef, useState } from 'react';
+// Left: header (back / leader / search / ⋯ menu), in-chat search, the
+// message list (only it scrolls), and the reply bar. Right: status +
+// Resolve/Reject (sticky), agents, details, status history, internal notes.
+//
+// Data: GET /api/tickets/:id (polled) carries messages with attachmentUrl
+// only (never bytes), leader-side read receipts (`readers`) and, for
+// settlers, internal notes. Images are uploaded first (POST
+// .../attachments, with progress) and only then sent as a message.
+// Settled / Rejected / Closed – No response are final — enforced here
+// (actions disabled) and server-side. Nobody can delete a message.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { markLeftThread, setThreadMounted } from '../queueCache';
 import { useParams, useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowLeft, ImagePlus, Loader2, Moon, RefreshCw, Send, Sun, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Copy,
+  Download,
+  Link2,
+  Loader2,
+  Moon,
+  MoreHorizontal,
+  Paperclip,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Search,
+  SendHorizontal,
+  StickyNote,
+  Sun,
+  UserRound,
+  UserRoundCog,
+  Users,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { formatAmount } from '@/app/lib/leaderRequests';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
-import { useSession } from '@/app/lib/auth/useSession';
-import { canSettleTicket } from '@/app/lib/auth/permissions';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { useTheme } from '@/app/components/ThemeProvider';
 import AccountMenu from '@/app/components/AccountMenu';
+import Toast, { type ToastState } from '@/app/components/Toast';
 import { MODAL_OVERLAY_CLASS, MODAL_CARD_CLASS, MODAL_GHOST_BUTTON_CLASS, MODAL_PRIMARY_BUTTON_SHAPE_CLASS, MODAL_ESC_HINT_CLASS, MODAL_ESC_KBD_CLASS } from '@/app/components/modalTheme';
+
+type Status = 'pending' | 'ongoing' | 'waiting_on_leader' | 'settled' | 'rejected' | 'closed_no_response';
 
 type TicketDetail = {
   id: number;
@@ -40,15 +70,13 @@ type TicketDetail = {
   limitDuration: 'day_shift' | '24_hours' | null;
   numShops: number | null;
   details: string | null;
-  status: 'pending' | 'ongoing' | 'waiting_on_leader' | 'settled' | 'rejected';
+  status: Status;
   createdAt: string;
   leaderName: string | null;
   submittedByUsername: string | null;
-  // Read-receipt source — see receiptFor() below. Both are visible to both
-  // roles (unlike the assignee-name redaction elsewhere): each side needs
-  // the OTHER side's viewed-at to compute its own "Seen"/"Delivered".
-  lastViewedAt: string | null;
-  staffLastViewedAt: string | null;
+  assignedTo: number | null;
+  assigneeName: string | null;
+  canSettle: boolean;
 };
 
 type Message = {
@@ -58,11 +86,26 @@ type Message = {
   senderName: string | null;
   message: string;
   kind: string | null;
-  attachmentData: string | null;
-  attachmentMimeType: string | null;
+  attachmentUrl: string | null;
   attachmentName: string | null;
   createdAt: string;
 };
+
+// Leader-side readers only (the API filters) — ticks / "Seen by" on our
+// messages count these.
+type Reader = { userId: number; name: string; deliveredAt: string | null; seenAt: string | null };
+
+type Note = {
+  id: number;
+  authorId: number;
+  authorName: string | null;
+  authorUsername: string | null;
+  body: string;
+  createdAt: string;
+  editedAt: string | null;
+};
+
+type Receipt = 'sent' | 'delivered' | 'seen';
 
 const TITLE_LABEL: Record<TicketDetail['title'], string> = {
   agent_concern: 'Agent concern',
@@ -74,49 +117,47 @@ const TITLE_LABEL: Record<TicketDetail['title'], string> = {
 
 const DURATION_LABEL: Record<string, string> = { day_shift: 'Day shift', '24_hours': '24 hours' };
 
-const STATUS_META: Record<TicketDetail['status'], { label: string; badgeClassName: string; dotClassName: string }> = {
-  pending: { label: 'Pending', badgeClassName: 'bg-amber-50 text-amber-700 border-amber-200', dotClassName: 'bg-amber-500' },
-  ongoing: { label: 'Ongoing', badgeClassName: 'bg-blue-50 text-blue-700 border-blue-200', dotClassName: 'bg-blue-500' },
-  waiting_on_leader: { label: 'Waiting on leader', badgeClassName: 'bg-purple-50 text-purple-700 border-purple-200', dotClassName: 'bg-purple-500' },
-  settled: { label: 'Settled', badgeClassName: 'bg-emerald-50 text-emerald-700 border-emerald-200', dotClassName: 'bg-emerald-500' },
-  // Red reserved exclusively for Rejected — matches container-color-spec.html's
-  // own rule ("the only red fill in the whole UI").
-  rejected: { label: 'Rejected', badgeClassName: 'bg-rose-50 text-rose-700 border-rose-200', dotClassName: 'bg-rose-500' },
+const STATUS_META: Record<Status, { label: string; pill: string; dot: string }> = {
+  pending: { label: 'Pending', pill: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300', dot: 'bg-amber-500' },
+  ongoing: { label: 'Ongoing', pill: 'bg-[#F0F4FF] text-[#1E40D8] dark:bg-[#2B59FF]/15 dark:text-[#8FA8FF]', dot: 'bg-[#2B59FF]' },
+  waiting_on_leader: { label: 'Waiting on leader', pill: 'bg-purple-50 text-purple-700 dark:bg-purple-500/10 dark:text-purple-300', dot: 'bg-purple-500' },
+  settled: { label: 'Settled', pill: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300', dot: 'bg-emerald-500' },
+  rejected: { label: 'Rejected', pill: 'bg-rose-50 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300', dot: 'bg-rose-500' },
+  closed_no_response: { label: 'Closed – No response', pill: 'bg-slate-100 text-slate-600 dark:bg-slate-500/15 dark:text-slate-300', dot: 'bg-slate-400' },
 };
 
-// Tagging mirrors the list page's own derivation (app/staff/tickets/page.tsx)
-// — kept as a local copy rather than a shared import, matching how that
-// page's own TAG_META/STATUS_STYLE constants are already scoped per-file.
-type Tag = 'OPS' | 'ACC';
-// Colors from container-color-spec.html's tag-chip mapping: Operations Team
-// -> --accent-soft (blue tint), Account Team -> --purple-soft — tinted fill,
-// no border, matching every other chip in that spec.
-const TAG_META: Record<Tag, { label: string; className: string; dotClassName: string }> = {
-  OPS: { label: 'Operations Team', className: 'bg-[#2E6BDB14] text-[#2E6BDB] dark:bg-[#4E8BF01A] dark:text-[#4E8BF0] border-transparent', dotClassName: 'bg-[#2E6BDB] dark:bg-[#4E8BF0]' },
-  ACC: { label: 'Account Team', className: 'bg-[#6E5FC214] text-[#6E5FC2] dark:bg-[#8B7CD81A] dark:text-[#8B7CD8] border-transparent', dotClassName: 'bg-[#6E5FC2] dark:bg-[#8B7CD8]' },
-};
-function getTag(t: TicketDetail): Tag {
-  return t.title === 'agent_concern' ? 'OPS' : 'ACC';
-}
-
+const FINAL_STATUSES: Status[] = ['settled', 'rejected', 'closed_no_response'];
+const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const POLL_INTERVAL_MS = 4500;
 const NEAR_BOTTOM_THRESHOLD_PX = 120;
+const AGENT_COMPACT_OVER = 5;
+
+function teamLabel(t: TicketDetail): string {
+  return t.title === 'agent_concern' ? 'Operations Team' : 'Account Team';
+}
+
+function formatTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}
 
 function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-function lastMessageBy(messages: Message[], role: 'leader' | 'staff'): Message | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].senderRole === role) return messages[i];
-  }
-  return null;
+function dayKey(iso: string): string {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 }
 
-function receiptFor(message: Message | null, viewedAt: string | null): 'seen' | 'delivered' | null {
-  if (!message) return null;
-  if (!viewedAt) return 'delivered';
-  return new Date(viewedAt) > new Date(message.createdAt) ? 'seen' : 'delivered';
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  const today = new Date();
+  if (dayKey(iso) === dayKey(today.toISOString())) return 'Today';
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (dayKey(iso) === dayKey(yesterday.toISOString())) return 'Yesterday';
+  return d.toLocaleDateString('en-US', d.getFullYear() === today.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function initials(name: string): string {
@@ -126,68 +167,206 @@ function initials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-type HistoryEntry = { label: string; timestamp: string; actor: string };
+function receiptOf(m: Message, readers: Reader[]): Receipt {
+  const t = new Date(m.createdAt).getTime();
+  if (readers.some((r) => r.seenAt && new Date(r.seenAt).getTime() >= t)) return 'seen';
+  if (readers.some((r) => r.deliveredAt && new Date(r.deliveredAt).getTime() >= t)) return 'delivered';
+  return 'sent';
+}
 
-// Status changes are logged as 'system' ticket_messages rows (see PATCH
-// /api/tickets/:id/status and the auto-transition in POST .../messages,
-// which reuses this exact same 'assigned'-kind convention), not a separate
-// history table — derived here rather than adding a new persisted field.
-// The source strings are fully controlled server-side, so parsing them
-// back is safe/deterministic.
+const RECEIPT_LABEL: Record<Receipt, string> = { sent: 'Sent', delivered: 'Delivered', seen: 'Seen' };
+
+function Ticks({ receipt, onImage }: { receipt: Receipt; onImage?: boolean }) {
+  const tone = receipt === 'seen' ? 'text-[#3390EC]' : onImage ? 'text-white' : 'text-[#6B8F63] dark:text-[#9FC6A8]';
+  return receipt === 'sent' ? <Check size={14} strokeWidth={2} className={tone} aria-hidden /> : <CheckCheck size={14} strokeWidth={2} className={tone} aria-hidden />;
+}
+
+// Search highlight — splits on the (case-insensitive) query.
+function Highlighted({ text, query, active }: { text: string; query: string; active: boolean }) {
+  if (!query) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const q = query.toLowerCase();
+  const out: React.ReactNode[] = [];
+  let i = 0;
+  let n = 0;
+  while (i < text.length) {
+    const hit = lower.indexOf(q, i);
+    if (hit === -1) {
+      out.push(text.slice(i));
+      break;
+    }
+    if (hit > i) out.push(text.slice(i, hit));
+    out.push(
+      <mark key={n++} className={`rounded-[3px] px-0.5 text-inherit ${active ? 'bg-amber-300 dark:bg-amber-500/60' : 'bg-amber-100 dark:bg-amber-500/25'}`}>
+        {text.slice(hit, hit + q.length)}
+      </mark>
+    );
+    i = hit + q.length;
+  }
+  return <>{out}</>;
+}
+
+type HistoryEntry = { label: string; detail?: string; timestamp: string; actor: string; isStatus: boolean };
+
+// Status changes are 'system' ticket_messages rows (see the status, claim,
+// reassign, reopen routes and the auto-status sweep), parsed back here.
+// The source strings are fully controlled server-side.
 function deriveStatusHistory(ticket: TicketDetail, messages: Message[]): HistoryEntry[] {
-  // (leader)/(staff) suffix on each actor — every entry past "Submitted" is
-  // necessarily staff-driven (PATCH .../status and the reply auto-transition
-  // are both staff/admin-only), so the role is a static label, not something
-  // that needs to travel with the parsed name itself.
-  const entries: HistoryEntry[] = [{ label: 'Submitted', timestamp: ticket.createdAt, actor: `${ticket.leaderName ?? 'Leader'} (leader)` }];
+  const leader = `${ticket.leaderName ?? 'Leader'} (leader)`;
+  const entries: HistoryEntry[] = [{ label: 'Submitted', timestamp: ticket.createdAt, actor: leader, isStatus: true }];
   for (const m of messages) {
     if (m.senderRole !== 'system') continue;
-    if (m.kind === 'assigned') {
-      const actor = m.message.match(/assigned to (.+)\.$/)?.[1] ?? 'Staff';
-      entries.push({ label: 'Ongoing', timestamp: m.createdAt, actor: `${actor} (staff)` });
-      continue;
-    }
-    // Leader's reply auto-returned a Waiting on leader ticket (POST .../messages).
-    if (m.kind === 'leader_replied') {
-      entries.push({ label: 'Ongoing', timestamp: m.createdAt, actor: `${ticket.leaderName ?? 'Leader'} (leader)` });
-      continue;
+    switch (m.kind) {
+      case 'assigned': {
+        const actor = m.message.match(/assigned to (.+)\.$/)?.[1] ?? 'Staff';
+        entries.push({ label: 'Ongoing', timestamp: m.createdAt, actor: `${actor} (staff)`, isStatus: true });
+        continue;
+      }
+      case 'leader_replied':
+        entries.push({ label: 'Ongoing', detail: 'Leader replied', timestamp: m.createdAt, actor: leader, isStatus: true });
+        continue;
+      case 'auto_waiting':
+        entries.push({ label: 'Waiting on leader', detail: 'auto (no reply in 5 min)', timestamp: m.createdAt, actor: 'system', isStatus: true });
+        continue;
+      case 'auto_closed':
+        entries.push({ label: 'Closed – No response', detail: 'auto (no reply in 30 min)', timestamp: m.createdAt, actor: 'system', isStatus: true });
+        continue;
+      case 'reopened':
+        entries.push({ label: 'Ongoing', detail: 'Reopened', timestamp: m.createdAt, actor: leader, isStatus: true });
+        continue;
+      case 'reassigned': {
+        const r = m.message.match(/^Reassigned from (.+) to (.+) by (.+)\.$/);
+        entries.push({ label: 'Reassigned', detail: r ? `${r[1]} → ${r[2]}` : undefined, timestamp: m.createdAt, actor: r ? `${r[3]} (staff)` : 'staff', isStatus: false });
+        continue;
+      }
+      case 'close_warning':
+        continue;
     }
     const match = m.message.match(/^Status changed to (.+) by (.+)\.$/);
-    if (match) entries.push({ label: match[1], timestamp: m.createdAt, actor: `${match[2]} (staff)` });
+    if (match) entries.push({ label: match[1], timestamp: m.createdAt, actor: `${match[2]} (staff)`, isStatus: true });
   }
   return entries;
 }
 
+// Hover / press / focus motion (~150ms), Telegram bubble tails. Scoped to
+// .tkd so nothing leaks to other pages.
+const TKD_CSS = `
+.tkd .tkd-b{transition:transform .15s ease,box-shadow .15s ease,background-color .15s ease,border-color .15s ease,color .15s ease,filter .15s ease}
+.tkd .tkd-b:not(:disabled):hover{transform:translateY(-1px)}
+.tkd .tkd-b:not(:disabled):active{transform:scale(.97)}
+.tkd .tkd-pri:not(:disabled):hover{filter:brightness(1.08);box-shadow:0 12px 24px -10px rgba(43,89,255,.95),inset 0 1px 0 rgba(255,255,255,.2)}
+.tkd .tkd-rej:not(:disabled):hover{background:#FEF3F2;border-color:#FDA29B}
+.dark .tkd .tkd-rej:not(:disabled):hover{background:rgba(244,63,94,.12);border-color:rgba(244,63,94,.5)}
+.tkd .tkd-icon:not(:disabled):hover{background:#F4F5F7;color:#0B1220}
+.dark .tkd .tkd-icon:not(:disabled):hover{background:#1A1E29;color:#fff}
+.tkd .tkd-agrow{transition:background-color .15s ease}
+.tkd .tkd-agrow:hover{background:#fff}
+.dark .tkd .tkd-agrow:hover{background:#12151D}
+.tkd .tkd-agrow:hover .tkd-cp{color:#2B59FF;border-color:#C7D4FF}
+.tkd .tkd-mi{transition:background-color .15s ease,transform .15s ease}
+.tkd .tkd-mi:hover{background:#F4F5F7;transform:translateX(2px)}
+.dark .tkd .tkd-mi:hover{background:#1A1E29}
+.tkd .tkd-note{transition:border-color .15s ease,box-shadow .15s ease}
+.tkd .tkd-note:hover{border-color:#F0C96B;box-shadow:0 4px 12px -8px rgba(146,64,14,.35)}
+.tkd .tkd-img{transition:transform .15s ease,box-shadow .15s ease}
+.tkd .tkd-img:hover{transform:translateY(-2px);box-shadow:0 10px 20px -12px rgba(11,18,32,.35)}
+.tkd :focus-visible{outline:2px solid #2B59FF;outline-offset:2px}
+.tkd .tkd-tin,.tkd .tkd-tout{position:relative}
+.tkd .tkd-tin::before,.tkd .tkd-tout::before{content:"";position:absolute;bottom:0;width:8px;height:13px}
+.tkd .tkd-tin::before{left:-7px;background:#F1F3F5;clip-path:polygon(100% 0,100% 100%,0 100%)}
+.tkd .tkd-tout::before{right:-7px;background:#E2F7CF;clip-path:polygon(0 0,100% 100%,0 100%)}
+.dark .tkd .tkd-tin::before{background:#1E2330}
+.dark .tkd .tkd-tout::before{background:#24402E}
+.tkd-viewer .tkd-v{transition:background-color .15s ease,color .15s ease}
+.tkd-viewer .tkd-v:hover{background:rgba(255,255,255,.1);color:#fff}
+.tkd-viewer :focus-visible{outline:2px solid #fff;outline-offset:2px}
+@media (prefers-reduced-motion: reduce){.tkd *,.tkd-viewer *{transition:none!important;transform:none!important}}
+`;
+
+const CARD = 'rounded-2xl border border-[#E7E9EE] bg-white shadow-[0_1px_2px_rgba(11,18,32,0.04)] dark:border-[#262B38] dark:bg-[#12151D] dark:shadow-none';
+const LABEL = 'text-[11px] font-semibold uppercase tracking-[0.07em] text-[#6B7280] dark:text-[#9AA3B2]';
+const ICON_BTN = 'tkd-b tkd-icon grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] border border-[#E7E9EE] bg-white text-[#4B5563] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#C3C9D4]';
+const PILL = 'self-center rounded-full bg-[#F1F3F5] px-[11px] py-1 text-center text-[12px] font-medium text-[#6B7280] dark:bg-[#1E2330] dark:text-[#9AA3B2]';
+
+type PendingImage = { file: File; url: string; uploadedId: number | null };
+
+// XHR (not fetch) so the upload can report progress.
+function uploadImage(ticketId: string, file: File, onProgress: (pct: number) => void): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/tickets/${ticketId}/attachments`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () => {
+      let data: { attachmentId?: number; error?: string } = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {}
+      if (xhr.status >= 200 && xhr.status < 300 && data.attachmentId) resolve(data.attachmentId);
+      else reject(new Error(data.error || 'Could not upload the image.'));
+    };
+    xhr.onerror = () => reject(new Error('Could not upload the image — check your connection.'));
+    const form = new FormData();
+    form.append('file', file);
+    xhr.send(form);
+  });
+}
+
+function validateImage(file: File): string | null {
+  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) return 'Only PNG, JPEG, GIF or WebP images can be sent.';
+  if (file.size > MAX_IMAGE_BYTES) return 'Image is too large (max 5MB).';
+  return null;
+}
+
+type ViewerState = { url: string; caption: string; who: string; when: string; isStaff: boolean };
+
 export default function StaffTicketDetailPage() {
-  const session = useSession();
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const { theme, toggleTheme } = useTheme();
-  // Coming back to the list from here (Back to queue, browser back) — the
-  // list swaps in without its open transition. See queueCache.ts for why
-  // "still mounted" is the signal (production renders the list before this
-  // page's cleanup runs); Back to queue's onClick also marks it up front.
+  // Coming back to the list from here (back button, browser back) — the
+  // list swaps in without its open transition (see queueCache.ts).
   useEffect(() => {
     setThreadMounted(true);
     return () => setThreadMounted(false);
   }, []);
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [readers, setReaders] = useState<Reader[]>([]);
+  const [notes, setNotes] = useState<Note[] | null>(null);
+  const [meId, setMeId] = useState<number | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
-  const [attachment, setAttachment] = useState<{ name: string; file: File } | null>(null);
-  const [attachmentPreviewUrl, setAttachmentPreviewUrl] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingImage | null>(null);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [confirmSettleOpen, setConfirmSettleOpen] = useState(false);
   const [confirmRejectOpen, setConfirmRejectOpen] = useState(false);
-  const threadEndRef = useRef<HTMLDivElement>(null);
-  const threadContainerRef = useRef<HTMLDivElement>(null);
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQ, setSearchQ] = useState('');
+  const [searchIdx, setSearchIdx] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const [seenOpen, setSeenOpen] = useState(false);
+  const [atBottom, setAtBottom] = useState(true);
+  const [seenCount, setSeenCount] = useState(0);
+  const [toast, setToast] = useState<ToastState>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const seenRef = useRef<HTMLDivElement>(null);
+  const messageEls = useRef(new Map<number, HTMLElement>());
   const wasNearBottomRef = useRef(true);
+  const initialScrollDone = useRef(false);
+  const dragDepth = useRef(0);
 
   const loadTicket = useCallback(() => {
     return fetch(`/api/tickets/${params.id}`, { headers: BACKGROUND_POLL_HEADERS })
@@ -201,16 +380,17 @@ export default function StaffTicketDetailPage() {
       })
       .then((data) => {
         if (!data) return;
-        setTicket((prev) => {
-          const next = data.ticket as TicketDetail;
-          if (prev && JSON.stringify(prev) === JSON.stringify(next)) return prev;
-          return next;
-        });
+        setLoadError(null);
+        const same = <T,>(prev: T, next: T) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+        setTicket((prev) => same(prev, data.ticket as TicketDetail));
         setMessages((prev) => {
           const next = (data.messages ?? []) as Message[];
           if (prev.length === next.length && prev.every((m, i) => m.id === next[i]?.id)) return prev;
           return next;
         });
+        setReaders((prev) => same(prev, (data.readers ?? []) as Reader[]));
+        setNotes((prev) => (data.notes ? same(prev, data.notes as Note[]) : null));
+        setMeId(typeof data.meId === 'number' ? data.meId : null);
       })
       .catch(() => setLoadError('Could not load this ticket. Try refreshing the page.'));
   }, [params.id]);
@@ -221,81 +401,122 @@ export default function StaffTicketDetailPage() {
 
   useVisibilityPolling(loadTicket, POLL_INTERVAL_MS);
 
+  // Open at the bottom; afterwards follow new messages only if the reader
+  // was already near the bottom (otherwise the "New messages" button shows).
   useEffect(() => {
-    if (wasNearBottomRef.current) {
-      threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = threadRef.current;
+    if (!el || messages.length === 0) return;
+    if (!initialScrollDone.current) {
+      initialScrollDone.current = true;
+      el.scrollTop = el.scrollHeight;
+      return;
     }
+    if (wasNearBottomRef.current) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [messages]);
 
   function handleThreadScroll() {
-    const el = threadContainerRef.current;
+    const el = threadRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    wasNearBottomRef.current = distanceFromBottom < NEAR_BOTTOM_THRESHOLD_PX;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_THRESHOLD_PX;
+    wasNearBottomRef.current = near;
+    setAtBottom(near);
+    if (near) setSeenCount(messages.length);
   }
 
+  // Images load after the first scroll — keep the thread pinned to the
+  // bottom while they grow it, unless the reader has scrolled up.
+  function keepPinned() {
+    const el = threadRef.current;
+    if (el && wasNearBottomRef.current) el.scrollTop = el.scrollHeight;
+  }
+
+  function scrollToBottom() {
+    const el = threadRef.current;
+    if (!el) return;
+    wasNearBottomRef.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    setSeenCount(messages.length);
+  }
+
+  // "Seen" only counts while the tab is visible (explicit act: click into
+  // the thread or the reply box — never page load or a poll).
   function markViewed() {
+    if (document.visibilityState !== 'visible') return;
     fetch(`/api/tickets/${params.id}/view`, { method: 'POST' }).catch(() => {});
   }
 
-  function handleFileChosen(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+  // Menus / popovers close on outside click.
+  useEffect(() => {
+    if (!menuOpen && !seenOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (menuOpen && menuRef.current && !menuRef.current.contains(target)) setMenuOpen(false);
+      if (seenOpen && seenRef.current && !seenRef.current.contains(target)) setSeenOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [menuOpen, seenOpen]);
+
+  // Pending image preview URL is ours to free.
+  useEffect(() => {
+    return () => {
+      if (pending) URL.revokeObjectURL(pending.url);
+    };
+  }, [pending]);
+
+  function attachFile(file: File | null | undefined) {
     if (!file) return;
-    setAttachment({ name: file.name, file });
-    const reader = new FileReader();
-    reader.onload = () => setAttachmentPreviewUrl(reader.result as string);
-    reader.readAsDataURL(file);
+    const problem = validateImage(file);
+    if (problem) {
+      setSendError(problem);
+      return;
+    }
+    setSendError(null);
+    setPending({ file, url: URL.createObjectURL(file), uploadedId: null });
+    inputRef.current?.focus();
   }
 
-  function fileToBase64(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve((reader.result as string).split(',')[1] ?? '');
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
+  function clearPending() {
+    setPending(null);
+    setUploadPct(null);
   }
 
   async function handleSend() {
     const text = draft.trim();
-    if ((!text && !attachment) || sending) return;
+    if ((!text && !pending) || sending) return;
     setSending(true);
     setSendError(null);
     try {
-      const body: Record<string, unknown> = { message: text };
-      if (attachment) {
-        body.attachmentData = await fileToBase64(attachment.file);
-        body.attachmentMimeType = attachment.file.type;
-        body.attachmentName = attachment.name;
+      let attachmentId = pending?.uploadedId ?? null;
+      if (pending && !attachmentId) {
+        setUploadPct(0);
+        attachmentId = await uploadImage(params.id, pending.file, setUploadPct);
+        // Kept, so a failed send below retries without re-uploading.
+        const uploaded = attachmentId;
+        setPending((p) => (p ? { ...p, uploadedId: uploaded } : p));
       }
       const res = await fetch(`/api/tickets/${params.id}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ message: text, ...(attachmentId ? { attachmentId } : {}) }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setSendError(data.error || 'Could not send your message.');
-        setSending(false);
-        return;
-      }
+      if (!res.ok) throw new Error(data.error || 'Could not send your message.');
       wasNearBottomRef.current = true;
-      setMessages((prev) => [...prev, data.message, ...(data.statusLogMessage ? [data.statusLogMessage] : [])]);
-      if (data.autoStatus) {
-        setTicket((prev) => (prev ? { ...prev, status: data.autoStatus } : prev));
-      }
+      setMessages((prev) => [...prev, { ...data.message, senderName: null }, ...(data.statusLogMessage ? [data.statusLogMessage] : [])]);
+      if (data.autoStatus) setTicket((prev) => (prev ? { ...prev, status: data.autoStatus } : prev));
       setDraft('');
-      setAttachment(null);
-      setAttachmentPreviewUrl(null);
-      setSending(false);
-    } catch {
-      setSendError('Could not send your message.');
+      clearPending();
+      loadTicket();
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Could not send your message.');
+    } finally {
+      setUploadPct(null);
       setSending(false);
     }
   }
 
-  async function handleStatusChange(status: TicketDetail['status']) {
+  async function handleStatusChange(status: Status) {
     if (!ticket || status === ticket.status || statusUpdating) return;
     setStatusUpdating(true);
     setStatusError(null);
@@ -306,9 +527,7 @@ export default function StaffTicketDetailPage() {
         body: JSON.stringify({ status }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not update status.');
-      }
+      if (!res.ok) throw new Error(data.error || 'Could not update status.');
       setTicket((prev) => (prev ? { ...prev, status } : prev));
       setMessages((prev) => [...prev, data.message]);
     } catch (err) {
@@ -320,10 +539,8 @@ export default function StaffTicketDetailPage() {
     }
   }
 
-  // Rejecting sends the leader a real explanatory message (not just a short
-  // system audit line) and closes the ticket, so it goes through its own
-  // POST .../reject endpoint rather than PATCH .../status — see that
-  // route's own comment.
+  // Rejecting sends the leader a real explanatory message and closes the
+  // ticket — its own POST .../reject endpoint (see that route).
   async function handleReject() {
     if (!ticket || statusUpdating) return;
     setStatusUpdating(true);
@@ -331,9 +548,7 @@ export default function StaffTicketDetailPage() {
     try {
       const res = await fetch(`/api/tickets/${params.id}/reject`, { method: 'POST' });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not reject this ticket.');
-      }
+      if (!res.ok) throw new Error(data.error || 'Could not reject this ticket.');
       setTicket((prev) => (prev ? { ...prev, status: 'rejected' } : prev));
       setMessages((prev) => [...prev, data.message, ...(data.statusLogMessage ? [data.statusLogMessage] : [])]);
     } catch (err) {
@@ -345,12 +560,51 @@ export default function StaffTicketDetailPage() {
     }
   }
 
+  async function copyText(text: string, label = 'Copied') {
+    try {
+      await navigator.clipboard.writeText(text);
+      setToast({ type: 'success', message: label });
+    } catch {
+      setToast({ type: 'error', message: 'Could not copy — your browser blocked clipboard access.' });
+    }
+  }
+
+  function goToQueue(query?: string) {
+    markLeftThread();
+    router.push(query ? `/staff/tickets?q=${encodeURIComponent(query)}` : '/staff/tickets');
+  }
+
+  // In-chat search: one result per message containing the query; arrows
+  // step through them (newest = start), scrolling each into view.
+  const searchQuery = searchOpen ? searchQ.trim() : '';
+  const searchHits = useMemo(() => {
+    if (!searchQuery) return [] as number[];
+    const q = searchQuery.toLowerCase();
+    return messages.filter((m) => m.senderRole !== 'system' && m.message.toLowerCase().includes(q)).map((m) => m.id);
+  }, [messages, searchQuery]);
+  const activeHit = searchHits.length > 0 ? searchHits[Math.min(searchIdx, searchHits.length - 1)] : null;
+
+  function stepSearch(dir: -1 | 1) {
+    if (searchHits.length === 0) return;
+    const next = (Math.min(searchIdx, searchHits.length - 1) + dir + searchHits.length) % searchHits.length;
+    setSearchIdx(next);
+    messageEls.current.get(searchHits[next])?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  function onSearchChange(value: string) {
+    setSearchQ(value);
+    const q = value.trim().toLowerCase();
+    const hits = q ? messages.filter((m) => m.senderRole !== 'system' && m.message.toLowerCase().includes(q)).map((m) => m.id) : [];
+    setSearchIdx(Math.max(0, hits.length - 1));
+    if (hits.length > 0) requestAnimationFrame(() => messageEls.current.get(hits[hits.length - 1])?.scrollIntoView({ block: 'center' }));
+  }
+
   if (notFound) {
     return (
       <div className="flex h-full w-full items-center justify-center px-6">
-        <div className="flex w-full max-w-[420px] flex-col items-center rounded-xl border border-border bg-white p-8 text-center">
+        <div className="flex w-full max-w-[420px] flex-col items-center rounded-xl border border-border bg-white p-8 text-center dark:bg-[#12151D]">
           <p className="text-sm font-bold text-foreground">Ticket not found</p>
-          <button type="button" onClick={() => { markLeftThread(); router.push('/staff/tickets'); }} className="mt-6 rounded-lg bg-foreground px-4 py-2.5 text-xs font-bold text-background">
+          <button type="button" onClick={() => goToQueue()} className="mt-6 rounded-lg bg-foreground px-4 py-2.5 text-xs font-bold text-background">
             Back to tickets
           </button>
         </div>
@@ -358,30 +612,35 @@ export default function StaffTicketDetailPage() {
     );
   }
 
-  const lastStaffMessage = lastMessageBy(messages, 'staff');
-  const lastLeaderMessage = lastMessageBy(messages, 'leader');
-  const staffMessageReceipt = receiptFor(lastStaffMessage, ticket?.lastViewedAt ?? null);
-  const leaderMessageReceipt = receiptFor(lastLeaderMessage, ticket?.staffLastViewedAt ?? null);
-  const isRejected = ticket?.status === 'rejected';
-  const closed = ticket?.status === 'settled' || isRejected;
-  // OPS settles Agent concern; ACC settles Shop replacement + Adding new
-  // account; Supervisor is read-only. UI-only — the status/reject/messages
-  // routes enforce the same rule server-side.
-  const canSettle = !!session && !!ticket && canSettleTicket(session.permissions, ticket.title);
+  const isFinal = !!ticket && FINAL_STATUSES.includes(ticket.status);
+  const canSettle = !!ticket?.canSettle;
+  const leaderName = ticket?.leaderName ?? ticket?.submittedByUsername ?? 'Leader';
   const statusMeta = ticket ? STATUS_META[ticket.status] : null;
+  const hasDraft = draft.trim().length > 0 || !!pending;
+
+  // Latest of our messages that a leader-side reader has seen → "Seen by".
+  let lastSeenStaffMsg: Message | null = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.senderRole === 'staff' && receiptOf(m, readers) === 'seen') {
+      lastSeenStaffMsg = m;
+      break;
+    }
+  }
+  const seenBy = lastSeenStaffMsg
+    ? readers
+        .filter((r) => r.seenAt && new Date(r.seenAt).getTime() >= new Date(lastSeenStaffMsg!.createdAt).getTime())
+        .sort((a, b) => new Date(a.seenAt!).getTime() - new Date(b.seenAt!).getTime())
+    : [];
+  const newMessagesWaiting = !atBottom && messages.length > seenCount && seenCount > 0;
 
   return (
-    <div className="flex h-full min-w-0 flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8">
+    <div className="tkd flex h-full min-w-0 flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8">
+      <style>{TKD_CSS}</style>
       <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col overflow-hidden">
-        {/* Standalone top header, always visible (even mid-load) — breadcrumb
-            title left, utility icons right, matching the list page's own
-            header row (app/staff/tickets/page.tsx). "Back to queue" is its
-            own block below, not part of this row. */}
-        <div className="mb-3 flex shrink-0 items-center justify-between gap-3 border-b border-border pb-[14px] pt-14 md:pt-[14px]">
+        {/* Top bar — unchanged: breadcrumb + refresh / theme / account. */}
+        <div className="mb-[18px] flex shrink-0 items-center justify-between gap-3 border-b border-border pb-[14px] pt-14 md:pt-[14px]">
           <div className="min-w-0">
-            {/* Breadcrumb-style title — "Tickets" (muted, the section)
-                followed by the specific ticket id (normal weight, the
-                actual header value). */}
             <h1 className="truncate text-[14px] font-bold leading-tight">
               <span className="font-medium text-muted-foreground">Tickets</span>
               <span className="font-medium text-muted-foreground"> / </span>
@@ -411,20 +670,6 @@ export default function StaffTicketDetailPage() {
           </div>
         </div>
 
-        {/* Deliberately its own block, not nested inside the header's div
-            above (that header ends at its own border-b) — per explicit
-            instruction, this isn't "part of" the header. */}
-        <div className="mb-[22px] shrink-0">
-          <button
-            type="button"
-            onClick={() => { markLeftThread(); router.push('/staff/tickets'); }}
-            className="flex w-fit items-center gap-1 text-[10px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <ArrowLeft size={14} strokeWidth={1.75} />
-            Back to queue
-          </button>
-        </div>
-
         {loadError && (
           <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">{loadError}</div>
         )}
@@ -435,314 +680,1010 @@ export default function StaffTicketDetailPage() {
           </div>
         )}
 
-        {ticket && (
-          <div className="flex flex-1 gap-[18px] overflow-hidden">
-            {/* Left: conversation — boxed container restored (previously
-                removed to match a borderless mockup reference, then flagged
-                as needed back: without a boundary the thread read as
-                unbounded/"over-extended"). Same card treatment as the right
-                panel (rounded-2xl/shadow-sm) for visual consistency between
-                the two columns. */}
-            <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#DDE0E7] bg-[#FFFFFF] dark:border-[#262B38] dark:bg-[#12151D]">
-              {/* Leader name/subtitle/status live here, inside the chat
-                  card — not in the standalone top header (that one is just
-                  the "Tickets / TCK-X" breadcrumb + icons, no badge), per
-                  explicit instruction that the status badge belongs in one
-                  place only, next to the leader's name. */}
-              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-[18px] py-3">
-                <div className="min-w-0">
-                  <h1 className="truncate text-[12px] font-bold leading-tight text-foreground">{ticket.leaderName ?? 'Ticket'}</h1>
-                  <p className="mt-0.5 truncate text-[9px] text-muted-foreground">{`TCK-${ticket.id} · ${TITLE_LABEL[ticket.title]}`}</p>
+        {ticket && statusMeta && (
+          // Desktop: two columns, the page itself never scrolls (chat and
+          // right column scroll inside). Narrow: the right column stacks
+          // under the chat and this wrapper scrolls.
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto md:flex-row md:overflow-hidden">
+            {/* ───────────── Left: chat card ───────────── */}
+            <main className="flex h-[78vh] min-w-0 shrink-0 flex-col overflow-hidden rounded-[18px] border border-[#E7E9EE] bg-white shadow-[0_1px_2px_rgba(11,18,32,0.04),0_12px_32px_-20px_rgba(11,18,32,0.15)] dark:border-[#262B38] dark:bg-[#12151D] dark:shadow-none md:h-auto md:flex-1">
+              <header className="flex h-16 shrink-0 items-center gap-3 border-b border-[#E7E9EE] px-5 dark:border-[#262B38]">
+                <button type="button" onClick={() => goToQueue()} aria-label="Back to tickets" title="Back to tickets" className={ICON_BTN}>
+                  <ChevronLeft size={18} strokeWidth={2} />
+                </button>
+                <div className="relative grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full bg-[#E8EDFF] text-[13px] font-bold text-[#2B59FF] dark:bg-[#2B59FF]/20 dark:text-[#8FA8FF]" aria-hidden>
+                  {initials(leaderName)}
+                  <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#12B76A] dark:border-[#12151D]" />
                 </div>
-                {statusMeta && (
-                  <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[9.5px] font-medium ${statusMeta.badgeClassName}`}>
-                    <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClassName}`} aria-hidden />
-                    {statusMeta.label}
-                  </span>
-                )}
-              </div>
-              <div ref={threadContainerRef} onScroll={handleThreadScroll} onClick={markViewed} className="flex-1 space-y-[14px] overflow-y-auto p-[18px]">
-                {messages.length === 0 && <p className="py-6 text-center text-[12px] text-muted-foreground">No messages yet. Send one below.</p>}
-                {messages.map((m) => {
-                  if (m.senderRole === 'system') {
-                    return (
-                      <div key={m.id} className="flex justify-center">
-                        <p className="rounded-lg border border-dashed border-[#DDE0E7] px-3 py-1.5 text-center text-[10px] font-semibold text-muted-foreground dark:border-[#262B38]">
-                          {m.message} · {formatDateTime(m.createdAt)}
-                        </p>
-                      </div>
-                    );
-                  }
-                  const isStaffMsg = m.senderRole === 'staff';
-                  const name = m.senderName ?? (isStaffMsg ? 'Staff' : (ticket.leaderName ?? 'Leader'));
-                  const receipt = m.id === lastStaffMessage?.id ? staffMessageReceipt : m.id === lastLeaderMessage?.id ? leaderMessageReceipt : null;
-                  return (
-                    <div key={m.id} className={`flex items-start gap-2 ${isStaffMsg ? 'flex-row-reverse' : ''}`}>
-                      {/* Avatar only on the agent/leader side — this is the
-                          staff view, so a staff member doesn't need their
-                          own avatar repeated on every message they send.
-                          Name label removed entirely (both sides): the
-                          leader's name is already shown once, in the chat
-                          card's own header, above the thread. */}
-                      {!isStaffMsg && (
-                        <span className="mt-4 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#F1F2F5] text-[8.5px] font-semibold text-foreground dark:bg-[#1A1E29]" aria-hidden>
-                          {initials(name)}
-                        </span>
+                <div className="min-w-0 flex-1">
+                  <h2 className="truncate text-[15px] font-semibold text-[#0B1220] dark:text-white">{leaderName}</h2>
+                  <p className="mt-0.5 text-[12px] text-[#6B7280] dark:text-[#9AA3B2]">Active now</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchOpen((v) => !v);
+                    setSearchQ('');
+                  }}
+                  aria-label="Search in chat"
+                  aria-pressed={searchOpen}
+                  title="Search in chat"
+                  className={`${ICON_BTN} ${searchOpen ? '!bg-[#F4F5F7] dark:!bg-[#1A1E29]' : ''}`}
+                >
+                  <Search size={16} strokeWidth={2} />
+                </button>
+                <div ref={menuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setMenuOpen((v) => !v)}
+                    aria-label="More actions"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    title="More"
+                    className={`${ICON_BTN} ${menuOpen ? '!bg-[#F4F5F7] dark:!bg-[#1A1E29]' : ''}`}
+                  >
+                    <MoreHorizontal size={16} strokeWidth={2} />
+                  </button>
+                  {menuOpen && (
+                    <div role="menu" className="absolute right-0 top-[42px] z-30 w-[250px] rounded-xl border border-[#E7E9EE] bg-white p-1.5 shadow-[0_20px_40px_-16px_rgba(11,18,32,0.3),0_2px_6px_rgba(11,18,32,0.06)] dark:border-[#262B38] dark:bg-[#12151D]">
+                      <MenuItem
+                        icon={<Link2 size={16} />}
+                        label="Copy ticket link"
+                        hint="Share this conversation"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          copyText(`${window.location.origin}/staff/tickets/${ticket.id}`);
+                        }}
+                      />
+                      {canSettle && (
+                        <MenuItem
+                          icon={<UserRoundCog size={16} />}
+                          label="Reassign"
+                          hint={isFinal ? 'Not available on a closed ticket' : `Now: ${ticket.assigneeName ?? 'Unassigned'}`}
+                          disabled={isFinal}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            setReassignOpen(true);
+                          }}
+                        />
                       )}
-                      <div className={`flex max-w-[78%] flex-col ${isStaffMsg ? 'items-end' : 'items-start'}`}>
-                        <div
-                          className={`overflow-hidden rounded-xl text-[11.5px] ${m.message ? 'px-3 py-2' : 'p-1'} ${
-                            isStaffMsg
-                              ? 'bg-[#2E6BDB14] text-foreground dark:bg-[#4E8BF01A]'
-                              : 'border border-[#DDE0E7] bg-[#F1F2F5] text-foreground dark:border-[#262B38] dark:bg-[#1A1E29]'
-                          }`}
-                        >
-                          {m.attachmentData && (
-                            // Plain <img>, not next/image — a base64 data: URL,
-                            // not something its remote-optimizer can handle.
-                            // Fixed box, not w-full — an image-only bubble has
-                            // no defined width of its own, so an intrinsically
-                            // sized <img> collapses toward the source image's
-                            // actual pixel dimensions (confirmed live during
-                            // the earlier prototype build).
-                            <img
-                              src={`data:${m.attachmentMimeType};base64,${m.attachmentData}`}
-                              alt={m.attachmentName ?? 'Attached image'}
-                              className={`h-40 w-56 max-w-full rounded-lg object-cover ${m.message ? 'mb-1.5' : ''}`}
-                            />
-                          )}
-                          {m.message && <p className="whitespace-pre-wrap break-words">{m.message}</p>}
-                        </div>
-                        <span className="mt-1 text-[9px] text-muted-foreground">
-                          {formatDateTime(m.createdAt)}
-                          {receipt && <> · {receipt === 'seen' ? 'Seen' : 'Delivered'}</>}
-                        </span>
-                      </div>
+                      <div className="mx-1.5 my-1 h-px bg-[#EEF0F3] dark:bg-[#262B38]" />
+                      <MenuItem
+                        icon={<Users size={16} />}
+                        label="Leader's other tickets"
+                        hint={`Queue filtered to ${leaderName}`}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          goToQueue(leaderName);
+                        }}
+                      />
                     </div>
-                  );
-                })}
-                <div ref={threadEndRef} />
-              </div>
+                  )}
+                </div>
+              </header>
 
-              {sendError && (
-                <div className="shrink-0 border-t border-border px-4 pt-2">
-                  <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[10px] font-medium text-rose-700">{sendError}</p>
+              {searchOpen && (
+                <div className="flex shrink-0 items-center gap-2 border-b border-[#E7E9EE] px-5 py-2 dark:border-[#262B38]">
+                  <div className="flex h-9 flex-1 items-center gap-2 rounded-[10px] bg-[#F4F5F7] px-3 text-[#6B7280] shadow-[inset_0_0_0_1px_#E7E9EE] dark:bg-[#1A1E29] dark:shadow-[inset_0_0_0_1px_#262B38]">
+                    <Search size={15} aria-hidden />
+                    <label htmlFor="tkd-chat-q" className="sr-only">
+                      Search in this conversation
+                    </label>
+                    <input
+                      id="tkd-chat-q"
+                      autoFocus
+                      value={searchQ}
+                      onChange={(e) => onSearchChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') stepSearch(e.shiftKey ? 1 : -1);
+                        if (e.key === 'Escape') setSearchOpen(false);
+                      }}
+                      placeholder="Search in this conversation"
+                      className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-[#8A9099]"
+                    />
+                  </div>
+                  <span className="min-w-[72px] text-right text-[12px] text-[#6B7280] dark:text-[#9AA3B2]" aria-live="polite">
+                    {searchQuery ? (searchHits.length === 0 ? 'No results' : `${Math.min(searchIdx, searchHits.length - 1) + 1} of ${searchHits.length}`) : ''}
+                  </span>
+                  <button type="button" onClick={() => stepSearch(-1)} disabled={searchHits.length === 0} aria-label="Previous result" className="tkd-b tkd-icon grid h-[30px] w-[30px] place-items-center rounded-lg text-[#4B5563] disabled:opacity-40 dark:text-[#C3C9D4]">
+                    <ChevronUp size={16} />
+                  </button>
+                  <button type="button" onClick={() => stepSearch(1)} disabled={searchHits.length === 0} aria-label="Next result" className="tkd-b tkd-icon grid h-[30px] w-[30px] place-items-center rounded-lg text-[#4B5563] disabled:opacity-40 dark:text-[#C3C9D4]">
+                    <ChevronDown size={16} />
+                  </button>
+                  <button type="button" onClick={() => setSearchOpen(false)} aria-label="Close search" className="tkd-b tkd-icon grid h-[30px] w-[30px] place-items-center rounded-lg text-[#4B5563] dark:text-[#C3C9D4]">
+                    <X size={16} />
+                  </button>
                 </div>
               )}
 
-              <div className="shrink-0 border-t border-border p-3">
-                {!canSettle && !closed ? (
-                  <p className="py-2 text-center text-[10px] font-medium text-muted-foreground">View only — your role can&apos;t reply to this ticket.</p>
-                ) : closed ? (
-                  <p className="py-2 text-center text-[10px] font-medium text-muted-foreground">
-                    {isRejected ? 'This ticket was rejected — conversation is closed.' : 'This ticket is settled — conversation is closed.'}
+              {/* Messages (the only scrolling part) + drop zone */}
+              <div
+                className="relative flex min-h-0 flex-1 flex-col"
+                onDragEnter={(e) => {
+                  if (!canSettle || isFinal || !e.dataTransfer.types.includes('Files')) return;
+                  e.preventDefault();
+                  dragDepth.current += 1;
+                  setDragging(true);
+                }}
+                onDragOver={(e) => {
+                  if (dragging) e.preventDefault();
+                }}
+                onDragLeave={() => {
+                  dragDepth.current = Math.max(0, dragDepth.current - 1);
+                  if (dragDepth.current === 0) setDragging(false);
+                }}
+                onDrop={(e) => {
+                  if (!dragging) return;
+                  e.preventDefault();
+                  dragDepth.current = 0;
+                  setDragging(false);
+                  attachFile(Array.from(e.dataTransfer.files).find((f) => f.type.startsWith('image/')) ?? e.dataTransfer.files[0]);
+                }}
+              >
+                {dragging && (
+                  <div className="pointer-events-none absolute inset-2.5 z-10 grid place-items-center rounded-[14px] border-2 border-dashed border-[#3390EC] bg-[#3390EC]/[0.08] text-[14px] font-semibold text-[#1E6FC4] dark:text-[#7DB8F2]">
+                    Drop image to send
+                  </div>
+                )}
+                <div ref={threadRef} onScroll={handleThreadScroll} onClick={markViewed} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pb-2 pt-5 md:px-7">
+                  {messages.length === 0 && <p className="py-6 text-center text-[13px] text-muted-foreground">No messages yet. Send one below.</p>}
+                  {messages.map((m, i) => {
+                    const prev = messages[i - 1];
+                    const next = messages[i + 1];
+                    const showDay = !prev || dayKey(prev.createdAt) !== dayKey(m.createdAt);
+                    const day = showDay ? <div className={`${PILL} ${i > 0 ? 'mt-2' : ''}`}>{dayLabel(m.createdAt)}</div> : null;
+                    if (m.senderRole === 'system') {
+                      return (
+                        <div key={m.id} className="contents">
+                          {day}
+                          <div className={PILL} title={formatDateTime(m.createdAt)}>
+                            {m.message}
+                          </div>
+                        </div>
+                      );
+                    }
+                    const isStaffMsg = m.senderRole === 'staff';
+                    const sameAsNext = !!next && next.senderRole === m.senderRole && next.senderId === m.senderId && dayKey(next.createdAt) === dayKey(m.createdAt);
+                    const sameAsPrev = !showDay && !!prev && prev.senderRole === m.senderRole && prev.senderId === m.senderId;
+                    const groupEnd = !sameAsNext;
+                    const receipt = isStaffMsg ? receiptOf(m, readers) : null;
+                    const isHit = activeHit === m.id;
+                    const text = m.message ? <Highlighted text={m.message} query={searchQuery} active={isHit} /> : null;
+                    const timeTitle = receipt ? `${RECEIPT_LABEL[receipt]} · ${formatDateTime(m.createdAt)}` : formatDateTime(m.createdAt);
+                    const openImage = () =>
+                      m.attachmentUrl &&
+                      setViewer({ url: m.attachmentUrl, caption: m.message, who: isStaffMsg ? (m.senderName ?? 'Staff') : leaderName, when: formatDateTime(m.createdAt), isStaff: isStaffMsg });
+                    const register = (el: HTMLElement | null) => {
+                      if (el) messageEls.current.set(m.id, el);
+                      else messageEls.current.delete(m.id);
+                    };
+
+                    // Image with no caption: no bubble, time pill on the image.
+                    if (m.attachmentUrl && !m.message) {
+                      return (
+                        <div key={m.id} className="contents">
+                          {day}
+                          <div ref={register} className={`flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+                            {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
+                            <div className="relative">
+                              <button type="button" onClick={openImage} aria-label="Open image" className="tkd-img block cursor-zoom-in overflow-hidden rounded-[14px]">
+                                {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
+                                <img src={m.attachmentUrl} alt={m.attachmentName ?? 'Image'} onLoad={keepPinned} className="block max-h-[320px] max-w-[min(300px,60vw)] rounded-[14px]" />
+                              </button>
+                              <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-[3px] rounded-full bg-black/50 px-[7px] py-0.5 text-[11px] text-white" title={timeTitle}>
+                                {formatTime(m.createdAt)}
+                                {receipt && <Ticks receipt={receipt} onImage />}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const bubbleTail = groupEnd ? (isStaffMsg ? 'tkd-tout rounded-[14px_14px_4px_14px]' : 'tkd-tin rounded-[14px_14px_14px_4px]') : 'rounded-[14px]';
+                    return (
+                      <div key={m.id} className="contents">
+                        {day}
+                        <div ref={register} className={`flex max-w-[78%] items-end gap-2 md:max-w-[62%] ${isStaffMsg ? 'mr-[7px] self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+                          {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
+                          <div
+                            className={`${bubbleTail} min-w-0 text-[14px] leading-[1.45] text-[#0B1220] dark:text-[#E8EAEE] ${
+                              isStaffMsg ? 'bg-[#E2F7CF] dark:bg-[#24402E]' : 'bg-[#F1F3F5] dark:bg-[#1E2330]'
+                            } ${m.attachmentUrl ? 'w-[268px] max-w-full p-1' : 'px-3 pb-1.5 pt-[7px]'} ${isHit ? 'ring-2 ring-amber-300 dark:ring-amber-500/60' : ''}`}
+                          >
+                            {m.attachmentUrl && (
+                              <button type="button" onClick={openImage} aria-label="Open image" className="tkd-img block w-full cursor-zoom-in overflow-hidden rounded-[11px_11px_6px_6px]">
+                                {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
+                                <img src={m.attachmentUrl} alt={m.attachmentName ?? 'Image'} onLoad={keepPinned} className="block max-h-[320px] w-full object-cover" />
+                              </button>
+                            )}
+                            <div className={m.attachmentUrl ? 'px-2 pb-[3px] pt-[5px]' : ''}>
+                              {!isStaffMsg && !sameAsPrev && <div className="mb-0.5 text-[13px] font-semibold text-[#E07A2E] dark:text-[#F0A060]">{m.senderName ?? leaderName}</div>}
+                              <span className="whitespace-pre-wrap break-words">{text}</span>
+                              <span
+                                className={`float-right -mb-0.5 ml-3 mt-1.5 inline-flex items-center gap-[3px] text-[11px] ${isStaffMsg ? 'text-[#6B8F63] dark:text-[#9FC6A8]' : 'text-[#8A9099]'}`}
+                                title={timeTitle}
+                              >
+                                {formatTime(m.createdAt)}
+                                {receipt && <Ticks receipt={receipt} />}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        {lastSeenStaffMsg?.id === m.id && seenBy.length > 0 && (
+                          <div ref={seenRef} className="relative mr-1.5 self-end">
+                            <button
+                              type="button"
+                              onClick={() => setSeenOpen((v) => !v)}
+                              aria-expanded={seenOpen}
+                              className="tkd-b tkd-icon flex items-center gap-1.5 rounded-full px-1.5 py-[3px] text-[11px] text-[#6B7280] dark:text-[#9AA3B2]"
+                            >
+                              Seen by {seenBy[0].name}
+                              {seenBy.length > 1 ? ` +${seenBy.length - 1}` : ''}
+                              <span className="flex">
+                                {seenBy.slice(0, 3).map((r, k) => (
+                                  <span
+                                    key={r.userId}
+                                    className={`grid h-4 w-4 place-items-center rounded-full border border-white bg-[#FFB86B] text-[7px] font-bold text-white dark:border-[#12151D] ${k ? '-ml-1' : ''}`}
+                                    aria-hidden
+                                  >
+                                    {initials(r.name)}
+                                  </span>
+                                ))}
+                              </span>
+                            </button>
+                            {seenOpen && (
+                              <div className="absolute bottom-[30px] right-0 z-20 w-[230px] rounded-xl border border-[#E7E9EE] bg-white p-1.5 shadow-[0_20px_40px_-16px_rgba(11,18,32,0.3)] dark:border-[#262B38] dark:bg-[#12151D]">
+                                <div className={`${LABEL} px-2 py-1.5`}>Seen by {seenBy.length}</div>
+                                {seenBy.map((r) => (
+                                  <div key={r.userId} className="flex items-center gap-2.5 rounded-lg px-2 py-[7px]">
+                                    <span className="grid h-7 w-7 place-items-center rounded-full bg-[#FFB86B] text-[11px] font-bold text-white" aria-hidden>
+                                      {initials(r.name)}
+                                    </span>
+                                    <span className="flex-1 truncate text-[13px] font-medium text-foreground">{r.name}</span>
+                                    <span className="text-[11px] text-[#6B7280] dark:text-[#9AA3B2]">{r.seenAt ? formatDateTime(r.seenAt) : ''}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                {newMessagesWaiting && (
+                  <button
+                    type="button"
+                    onClick={scrollToBottom}
+                    className="tkd-b absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-[#2B59FF] px-3 py-1.5 text-[12px] font-semibold text-white shadow-[0_8px_20px_-8px_rgba(43,89,255,0.8)]"
+                  >
+                    <ArrowDown size={14} /> New messages
+                  </button>
+                )}
+              </div>
+
+              {/* Reply bar — fixed at the bottom of the card. */}
+              <div className="shrink-0 px-4 pb-4 pt-2 md:px-5">
+                {sendError && <p className="mx-1.5 mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">{sendError}</p>}
+                {!canSettle && !isFinal ? (
+                  <p className="py-2 text-center text-[12px] font-medium text-muted-foreground">View only — your role can&apos;t reply to this ticket.</p>
+                ) : isFinal ? (
+                  <p className="py-2 text-center text-[12px] font-medium text-muted-foreground">
+                    {ticket.status === 'rejected'
+                      ? 'This ticket was rejected — conversation is closed.'
+                      : ticket.status === 'closed_no_response'
+                        ? 'This ticket was closed due to no response — conversation is closed.'
+                        : 'This ticket is settled — conversation is closed.'}
                   </p>
                 ) : (
                   <>
-                    {attachmentPreviewUrl && (
-                      <div className="relative mb-2 inline-block h-14 w-14 overflow-hidden rounded-lg border border-border">
-                        {/* eslint-disable-next-line @next/next/no-img-element -- local data: URL preview of the just-picked file */}
-                        <img src={attachmentPreviewUrl} alt="" className="h-full w-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAttachment(null);
-                            setAttachmentPreviewUrl(null);
-                          }}
-                          aria-label="Remove attached image"
-                          className="absolute right-0 top-0 flex h-4 w-4 items-center justify-center rounded-bl bg-rose-600 text-white"
-                        >
-                          <X size={10} strokeWidth={1.75} />
+                    {pending && (
+                      <div className="mx-1.5 mb-2 flex w-max max-w-full items-center gap-2.5 rounded-[14px] border border-[#E7E9EE] bg-white p-2 dark:border-[#262B38] dark:bg-[#1A1E29]">
+                        {/* eslint-disable-next-line @next/next/no-img-element -- local blob: preview of the picked file */}
+                        <img src={pending.url} alt="Image to send" className="block h-16 w-16 rounded-[10px] object-cover" />
+                        <div className="text-[12px] leading-[1.4] text-[#6B7280] dark:text-[#9AA3B2]">
+                          {uploadPct != null ? (
+                            <>
+                              Uploading… {uploadPct}%
+                              <div className="mt-1 h-1 w-32 overflow-hidden rounded-full bg-[#E7E9EE] dark:bg-[#262B38]">
+                                <div className="h-full bg-[#3390EC] transition-[width]" style={{ width: `${uploadPct}%` }} />
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              Image ready
+                              <br />
+                              Add a caption or press send
+                            </>
+                          )}
+                        </div>
+                        <button type="button" onClick={clearPending} disabled={sending} aria-label="Remove image" className="tkd-b tkd-icon grid h-[30px] w-[30px] place-items-center rounded-lg text-[#6B7280] disabled:opacity-40">
+                          <X size={16} />
                         </button>
                       </div>
                     )}
-                    <div className="flex items-end gap-2">
-                      <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileChosen} />
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        aria-label="Attach image"
-                        className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted/10"
-                      >
-                        <ImagePlus size={17} strokeWidth={1.75} />
+                    <div
+                      className={`flex items-center gap-1.5 rounded-full border bg-white py-1 pl-1 pr-1 transition-[box-shadow,border-color] duration-150 focus-within:border-[#3390EC]/60 focus-within:shadow-[0_0_0_3px_rgba(51,144,236,0.18),0_8px_24px_-12px_rgba(11,18,32,0.25)] dark:bg-[#1A1E29] ${
+                        hasDraft
+                          ? 'border-[#3390EC]/60 shadow-[0_0_0_3px_rgba(51,144,236,0.18),0_8px_24px_-12px_rgba(11,18,32,0.25)]'
+                          : 'border-[#E7E9EE] shadow-[0_1px_2px_rgba(11,18,32,0.05)] dark:border-[#262B38]'
+                      }`}
+                    >
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          attachFile(e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                      <button type="button" onClick={() => fileInputRef.current?.click()} aria-label="Attach image" title="Attach image" className="tkd-b tkd-icon grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full text-[#8A9099]">
+                        <Paperclip size={19} strokeWidth={1.9} />
                       </button>
-                      <textarea
+                      <label htmlFor="tkd-reply" className="sr-only">
+                        Message
+                      </label>
+                      <input
+                        id="tkd-reply"
+                        ref={inputRef}
                         value={draft}
+                        autoComplete="off"
                         onChange={(e) => setDraft(e.target.value)}
                         onFocus={markViewed}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
+                          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                             e.preventDefault();
                             handleSend();
                           }
                         }}
-                        placeholder="Reply to this leader"
-                        rows={1}
-                        className="min-h-[42px] flex-1 resize-none rounded-lg border border-[#DDE0E7] bg-[#F1F2F5] px-3 py-2.5 text-[10.5px] focus:border-foreground focus:outline-none dark:border-[#262B38] dark:bg-[#1A1E29]"
+                        onPaste={(e) => {
+                          const file = Array.from(e.clipboardData.items)
+                            .find((it) => it.kind === 'file' && it.type.startsWith('image/'))
+                            ?.getAsFile();
+                          if (file) {
+                            e.preventDefault();
+                            attachFile(file);
+                          }
+                        }}
+                        placeholder="Message"
+                        className="h-[38px] min-w-0 flex-1 bg-transparent text-[14px] text-[#0B1220] outline-none placeholder:text-[#8A9099] dark:text-[#E8EAEE]"
                       />
                       <button
                         type="button"
                         onClick={handleSend}
-                        disabled={(!draft.trim() && !attachment) || sending}
+                        disabled={!hasDraft || sending}
                         aria-label="Send message"
-                        className={`flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg text-background ${
-                          (draft.trim() || attachment) && !sending ? 'bg-foreground' : 'cursor-not-allowed bg-muted-foreground/40'
+                        title="Send"
+                        className={`tkd-b grid h-10 w-10 shrink-0 place-items-center rounded-full text-white ${
+                          hasDraft && !sending ? 'bg-[#3390EC] shadow-[0_6px_14px_-6px_rgba(51,144,236,0.9)]' : 'cursor-not-allowed bg-[#3390EC]/35 dark:bg-[#3390EC]/25'
                         }`}
                       >
-                        {sending ? <Loader2 size={16} className="animate-spin" strokeWidth={1.75} /> : <Send size={16} strokeWidth={1.75} />}
+                        {sending ? <Loader2 size={17} className="animate-spin" /> : <SendHorizontal size={17} strokeWidth={2} />}
                       </button>
                     </div>
                   </>
                 )}
               </div>
-            </div>
+            </main>
 
-            {/* Right: info panel */}
-            <div className="w-[320px] shrink-0 overflow-y-auto pr-0.5">
-              <div className="mb-3 rounded-2xl border border-[#DDE0E7] bg-[#FFFFFF] px-4 py-[14px] dark:border-[#262B38] dark:bg-[#12151D]">
-                <h3 className="mb-3 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Ticket Details</h3>
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  {(() => {
-                    const tag = TAG_META[getTag(ticket)];
-                    return (
-                      <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[9.5px] font-medium ${tag.className}`}>
-                        <span className={`h-1.5 w-1.5 rounded-full ${tag.dotClassName}`} aria-hidden />
-                        {tag.label}
-                      </span>
-                    );
-                  })()}
+            {/* ───────────── Right: info cards ───────────── */}
+            <aside aria-label="Ticket info" className="flex w-full shrink-0 flex-col gap-3 md:w-[340px] md:overflow-y-auto">
+              {/* 1. Status + actions — pinned while the cards below scroll */}
+              <div className={`${CARD} z-10 shrink-0 px-5 py-4 md:sticky md:top-0 md:shadow-[0_-12px_0_#F7F8FA,0_10px_20px_-14px_rgba(11,18,32,0.3)] md:dark:shadow-[0_-12px_0_#0A0D12]`}>
+                <div className={`flex items-center justify-between ${canSettle ? 'mb-3' : ''}`}>
+                  <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold ${statusMeta.pill}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dot}`} aria-hidden />
+                    {statusMeta.label}
+                  </span>
+                  <span className="text-[12px] font-medium tabular-nums text-[#6B7280] dark:text-[#9AA3B2]">#TCK-{ticket.id}</span>
                 </div>
-                <p className="mb-3 text-[9.5px] text-muted-foreground">Submitted {formatDateTime(ticket.createdAt)}</p>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-x-5 gap-y-4 border-t border-border/60 pt-3">
-                  {ticket.title === 'agent_concern' && (
-                    <>
-                      <DetailBlock label="Issue type" value={ticket.issueType ?? '—'} />
-                      <DetailBlock label="Agent ID(s)" value={ticket.agentCodes.join(', ') || '—'} />
-                    </>
-                  )}
-                  {ticket.title === 'shop_replacement' && <DetailBlock label="Shop(s)" value={ticket.shopCodes.join(', ') || '—'} />}
+                {canSettle && (
+                  <>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={statusUpdating || isFinal}
+                        onClick={() => setConfirmSettleOpen(true)}
+                        className="tkd-b tkd-pri flex h-[42px] flex-1 items-center justify-center gap-2 rounded-[11px] bg-[linear-gradient(180deg,#3A66FF,#2B59FF)] text-[14px] font-semibold text-white shadow-[0_8px_20px_-10px_rgba(43,89,255,0.9),inset_0_1px_0_rgba(255,255,255,0.18)] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Check size={17} strokeWidth={2.4} /> Resolve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={statusUpdating || isFinal}
+                        onClick={() => setConfirmRejectOpen(true)}
+                        className="tkd-b tkd-rej h-[42px] rounded-[11px] border border-[#FECDCA] bg-white px-4 text-[13px] font-semibold text-[#B42318] disabled:cursor-not-allowed disabled:opacity-40 dark:border-rose-500/40 dark:bg-transparent dark:text-rose-300"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                    {statusError && <p className="mt-2 text-[12px] font-medium text-rose-600 dark:text-rose-400">{statusError}</p>}
+                  </>
+                )}
+              </div>
+
+              <AgentsCard ticket={ticket} onCopy={copyText} />
+
+              {/* 3. Details */}
+              <div className={`${CARD} shrink-0 p-5`}>
+                <div className={`${LABEL} mb-3`}>Details</div>
+                <dl className="grid grid-cols-[96px_1fr] items-center gap-y-3 text-[13px]">
+                  <DetailRow label="Team" value={teamLabel(ticket)} />
+                  <DetailRow label="Type" value={TITLE_LABEL[ticket.title]} />
+                  {ticket.title === 'agent_concern' && <DetailRow label="Issue" value={ticket.issueType ?? '−'} />}
                   {(ticket.title === 'topup_request' || ticket.title === 'settlement_request') && (
                     <>
-                      <DetailBlock label="Shop" value={ticket.shopCodes.join(', ') || '—'} />
-                      <DetailBlock label="Wallet" value={ticket.requestWallet ?? '—'} />
-                      <DetailBlock label="Amount" value={formatAmount(ticket.requestAmount)} />
+                      <DetailRow label="Wallet" value={ticket.requestWallet ?? '−'} />
+                      <DetailRow label="Amount" value={formatAmount(ticket.requestAmount)} />
                     </>
                   )}
                   {ticket.title === 'adding_new_account' && (
                     <>
-                      <DetailBlock label="Daily limit" value={ticket.dailyLimit ?? '—'} />
-                      <DetailBlock label="Limit duration" value={ticket.limitDuration ? DURATION_LABEL[ticket.limitDuration] : '—'} />
-                      <DetailBlock label="Number of shops" value={ticket.numShops != null ? String(ticket.numShops) : '—'} />
+                      <DetailRow label="Daily limit" value={ticket.dailyLimit ? formatAmount(ticket.dailyLimit) : '−'} />
+                      <DetailRow label="Limit duration" value={ticket.limitDuration ? DURATION_LABEL[ticket.limitDuration] : '−'} />
+                      <DetailRow label="No. of shops" value={ticket.numShops != null ? String(ticket.numShops) : '−'} />
                     </>
                   )}
-                  {ticket.details && <DetailBlock label="Details" value={ticket.details} />}
-                </div>
-              </div>
-
-              {canSettle && (
-              <div className="mb-3 rounded-2xl border border-[#DDE0E7] bg-[#FFFFFF] px-4 py-[14px] dark:border-[#262B38] dark:bg-[#12151D]">
-                <h3 className="mb-3 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Settle This Ticket</h3>
-                {statusError && <p className="mb-2 text-[9.5px] font-medium text-rose-600">{statusError}</p>}
-                {closed && (
-                  <p
-                    className={`mb-2 rounded-md border px-3 py-2.5 text-center text-[10px] font-semibold ${
-                      isRejected ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    }`}
-                  >
-                    {isRejected ? 'This ticket is rejected.' : 'This ticket is settled.'}
-                  </p>
+                </dl>
+                {ticket.details && ticket.details.trim() && (
+                  <div className="mt-3.5">
+                    <div className="mb-1.5 text-[13px] text-[#6B7280] dark:text-[#9AA3B2]">Additional details</div>
+                    <div className="whitespace-pre-wrap break-words rounded-[10px] border border-[#EEF0F3] bg-[#F7F8FA] px-3 py-2.5 text-[13px] leading-normal text-[#0B1220] dark:border-[#262B38] dark:bg-[#1A1E29] dark:text-[#E8EAEE]">{ticket.details}</div>
+                  </div>
                 )}
-                {/* Kept visible (disabled) rather than removed once closed —
-                    matches the reference's own locked state, which shows the
-                    banner above a dimmed action set instead of swapping the
-                    buttons out entirely. Still fully locked either way: the
-                    disabled attribute blocks the click, and PATCH .../status
-                    /POST .../messages both reject server-side regardless. */}
-                <div className="flex flex-col gap-2">
-                  <button
-                    type="button"
-                    disabled={statusUpdating || closed}
-                    onClick={() => setConfirmSettleOpen(true)}
-                    className="rounded-lg bg-blue-600 px-[15px] py-[9px] text-center text-[11px] font-bold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Resolve
-                  </button>
-                  {/* Hands the ticket to the leader until they reply — their
-                      reply auto-returns it to Ongoing (POST .../messages). */}
-                  <button
-                    type="button"
-                    disabled={statusUpdating || closed || ticket.status === 'waiting_on_leader'}
-                    onClick={() => handleStatusChange('waiting_on_leader').catch(() => {})}
-                    className="rounded-lg border border-border bg-transparent px-[15px] py-[9px] text-center text-[11px] font-bold text-foreground transition-colors hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    {ticket.status === 'waiting_on_leader' ? 'Waiting on leader…' : 'Mark waiting on leader'}
-                  </button>
-                  {/* Sends the leader a real explanatory message (see
-                      REJECT_MESSAGE in the API route) and closes the
-                      ticket as a distinct terminal "Rejected" status — for
-                      requests outside this system's scope, which should
-                      instead go through the leader's Team Leader via
-                      Telegram. */}
-                  <button
-                    type="button"
-                    disabled={statusUpdating || closed}
-                    onClick={() => setConfirmRejectOpen(true)}
-                    className="rounded-lg bg-transparent px-[15px] py-[9px] text-center text-[11px] font-bold text-rose-600 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Reject
-                  </button>
-                </div>
-                {/* Not persisted — the real ticket schema has no notes
-                    column yet; adding one is a schema change out of this
-                    pass's scope (see the redesign's final report). */}
-                <div className="mt-3 border-t border-border pt-3">
-                  <label className="mb-1.5 block text-[9.5px] font-semibold text-muted-foreground">Internal notes (visible to settlers only)</label>
-                  <textarea
-                    placeholder="Add context for the next person who touches this ticket…"
-                    rows={3}
-                    className="w-full resize-none rounded-lg border border-[#DDE0E7] bg-[#F1F2F5] px-2.5 py-2 text-[10.5px] focus:border-foreground focus:outline-none dark:border-[#262B38] dark:bg-[#1A1E29]"
-                  />
-                </div>
               </div>
-              )}
 
-              <div className="rounded-2xl border border-[#DDE0E7] bg-[#FFFFFF] px-4 py-[14px] dark:border-[#262B38] dark:bg-[#12151D]">
-                <h3 className="mb-3 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Status History</h3>
-                <div className="space-y-4">
-                  {deriveStatusHistory(ticket, messages).map((h, i) => (
-                    <div key={i} className="flex gap-2.5">
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600" aria-hidden />
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-bold text-foreground">{h.label}</p>
-                        <p className="text-[10px] text-muted-foreground">
-                          {formatDateTime(h.timestamp)} · {h.actor}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+              {/* 4. Status history */}
+              <HistoryCard entries={deriveStatusHistory(ticket, messages)} />
+
+              {/* 5. Internal notes — settlers only (API returns none otherwise) */}
+              {notes && <NotesCard ticketId={ticket.id} notes={notes} meId={meId} onNotes={setNotes} />}
+            </aside>
           </div>
         )}
       </div>
 
-      <ConfirmSettleModal
-        isOpen={confirmSettleOpen}
-        onClose={() => setConfirmSettleOpen(false)}
-        onConfirm={() => handleStatusChange('settled')}
-      />
+      <ConfirmSettleModal isOpen={confirmSettleOpen} onClose={() => setConfirmSettleOpen(false)} onConfirm={() => handleStatusChange('settled')} />
       <ConfirmRejectModal isOpen={confirmRejectOpen} onClose={() => setConfirmRejectOpen(false)} onConfirm={handleReject} />
+      {ticket && (
+        <ReassignModal
+          ticketId={ticket.id}
+          isOpen={reassignOpen}
+          onClose={() => setReassignOpen(false)}
+          onDone={(message, assigneeName, assignedTo, status) => {
+            setTicket((prev) => (prev ? { ...prev, assigneeName, assignedTo, status } : prev));
+            setMessages((prev) => [...prev, message]);
+            setToast({ type: 'success', message: `Assigned to ${assigneeName}` });
+          }}
+        />
+      )}
+      {viewer && <ImageViewer viewer={viewer} onClose={() => setViewer(null)} onToast={setToast} />}
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }
 
-function DetailBlock({ label, value }: { label: string; value: string }) {
+function LeaderAvatar({ name, show }: { name: string; show: boolean }) {
+  return show ? (
+    <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-[linear-gradient(135deg,#FFB86B,#F0883E)] text-[12px] font-bold text-white" aria-hidden>
+      {initials(name)}
+    </span>
+  ) : (
+    <span className="w-[34px] shrink-0" aria-hidden />
+  );
+}
+
+function MenuItem({ icon, label, hint, onClick, disabled }: { icon: React.ReactNode; label: string; hint: string; onClick: () => void; disabled?: boolean }) {
   return (
-    <div>
-      <p className="text-[9.5px] font-bold text-muted-foreground">{label}</p>
-      <p className="mt-0.5 text-[11.5px] font-semibold text-foreground">{value}</p>
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      disabled={disabled}
+      className="tkd-mi flex w-full items-center gap-2.5 rounded-lg px-2.5 py-[9px] text-left text-[13px] text-[#0B1220] disabled:cursor-not-allowed disabled:opacity-45 dark:text-[#E8EAEE]"
+    >
+      <span className="shrink-0 text-[#6B7280] dark:text-[#9AA3B2]">{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium">{label}</span>
+        <span className="mt-px block truncate text-[11px] text-[#6B7280] dark:text-[#9AA3B2]">{hint}</span>
+      </span>
+    </button>
+  );
+}
+
+function DetailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <>
+      <dt className="text-[#6B7280] dark:text-[#9AA3B2]">{label}</dt>
+      <dd className="m-0 min-w-0 break-words font-medium text-[#0B1220] dark:text-[#E8EAEE]">{value}</dd>
+    </>
+  );
+}
+
+// 2. Agents (or shops, for shop-based tickets). Over 5: compact rows, first
+// 4 + "Show all", a find box, and a capped scrolling list when expanded.
+function AgentsCard({ ticket, onCopy }: { ticket: TicketDetail; onCopy: (text: string, label?: string) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState('');
+  const isAgents = ticket.agentCodes.length > 0;
+  const ids = isAgents ? ticket.agentCodes : ticket.shopCodes;
+  if (ids.length === 0) return null;
+  const many = ids.length > AGENT_COMPACT_OVER;
+  const q = query.trim().toLowerCase();
+  const filtered = q ? ids.filter((id) => id.toLowerCase().includes(q)) : ids;
+  const visible = many && !expanded && !q ? filtered.slice(0, 4) : filtered;
+  const noun = isAgents ? 'agent' : 'shop';
+  return (
+    <div className={`${CARD} shrink-0 p-5`}>
+      <div className="mb-3 flex items-center justify-between">
+        <div className={`${LABEL} flex items-center gap-2`}>
+          {isAgents ? 'Agents' : 'Shops'}
+          <span className="rounded-full bg-[#F0F4FF] px-[7px] py-px text-[11px] font-semibold tracking-normal text-[#1E40D8] dark:bg-[#2B59FF]/15 dark:text-[#8FA8FF]">{ids.length}</span>
+        </div>
+        <button type="button" onClick={() => onCopy(ids.join('\n'), `Copied ${ids.length} ${noun} ID${ids.length === 1 ? '' : 's'}`)} className="tkd-b flex items-center gap-1.5 rounded-md p-1 text-[12px] font-semibold text-[#2B59FF] dark:text-[#8FA8FF]">
+          <Copy size={13} /> Copy all
+        </button>
+      </div>
+      {many && (
+        <div className="mb-2 flex h-8 items-center gap-1.5 rounded-lg border border-[#E7E9EE] px-2.5 text-[#6B7280] dark:border-[#262B38]">
+          <Search size={14} aria-hidden />
+          <label htmlFor="tkd-agent-q" className="sr-only">
+            Find {noun} ID
+          </label>
+          <input
+            id="tkd-agent-q"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Find ${noun} ID`}
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-[#8A9099]"
+          />
+        </div>
+      )}
+      <div className={`overflow-hidden rounded-xl border border-[#E7E9EE] bg-[#FAFBFC] dark:border-[#262B38] dark:bg-[#1A1E29] ${many && (expanded || q) ? 'max-h-[260px] overflow-y-auto' : ''}`}>
+        {visible.length === 0 && <p className="px-3 py-3 text-[12px] text-muted-foreground">No {noun} ID matches.</p>}
+        {visible.map((id, i) => (
+          <div key={`${id}-${i}`} className={`tkd-agrow flex items-center gap-2.5 ${many ? 'px-2.5 py-[7px]' : 'px-3 py-2.5'} ${i ? 'border-t border-[#EEF0F3] dark:border-[#262B38]' : ''}`}>
+            <span className={`grid shrink-0 place-items-center rounded-[7px] bg-[#F0F4FF] text-[#2B59FF] dark:bg-[#2B59FF]/15 dark:text-[#8FA8FF] ${many ? 'h-[26px] w-[26px]' : 'h-8 w-8'}`} aria-hidden>
+              <UserRound size={many ? 14 : 16} />
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold tabular-nums text-[#0B1220] dark:text-[#E8EAEE]">{id}</span>
+            <button
+              type="button"
+              onClick={() => onCopy(id, `Copied ${id}`)}
+              aria-label={`Copy ${id}`}
+              className="tkd-b tkd-cp grid h-7 w-7 shrink-0 place-items-center rounded-[7px] border border-[#E7E9EE] bg-white text-[#6B7280] dark:border-[#262B38] dark:bg-[#12151D]"
+            >
+              <Copy size={13} />
+            </button>
+          </div>
+        ))}
+      </div>
+      {many && !q && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="tkd-b mt-1.5 h-8 w-full rounded-lg border border-dashed border-[#D0D5DD] bg-white text-[12px] font-semibold text-[#2B59FF] dark:border-[#262B38] dark:bg-transparent dark:text-[#8FA8FF]"
+        >
+          {expanded ? 'Show less' : `Show all ${ids.length} ${noun}s (+${ids.length - 4})`}
+        </button>
+      )}
     </div>
+  );
+}
+
+// 4. Status history — vertical timeline; the latest status is "Current".
+function HistoryCard({ entries }: { entries: HistoryEntry[] }) {
+  let currentIdx = -1;
+  entries.forEach((e, i) => {
+    if (e.isStatus) currentIdx = i;
+  });
+  return (
+    <div className={`${CARD} shrink-0 p-5`}>
+      <div className={`${LABEL} mb-3.5`}>Status history</div>
+      <ol className="m-0 list-none p-0">
+        {entries.map((h, i) => {
+          const current = i === currentIdx;
+          const last = i === entries.length - 1;
+          return (
+            <li key={i} className={`relative flex gap-3 ${last ? '' : 'pb-4'}`}>
+              {!last && <span className="absolute bottom-0 left-[7px] top-[18px] w-0.5 bg-[#E7E9EE] dark:bg-[#262B38]" aria-hidden />}
+              <span
+                className={`mt-px box-border h-4 w-4 shrink-0 rounded-full bg-white dark:bg-[#12151D] ${
+                  current ? 'border-[5px] border-[#2B59FF] shadow-[0_0_0_4px_#E8EDFF] dark:shadow-[0_0_0_4px_rgba(43,89,255,0.2)]' : 'border-2 border-[#D0D5DD] dark:border-[#3A4152]'
+                }`}
+                aria-hidden
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0B1220] dark:text-[#E8EAEE]">
+                  {h.label}
+                  {current && <span className="rounded-full bg-[#F0F4FF] px-1.5 py-px text-[10px] font-semibold text-[#1E40D8] dark:bg-[#2B59FF]/15 dark:text-[#8FA8FF]">Current</span>}
+                </div>
+                {h.detail && <div className="mt-0.5 text-[12px] text-[#4B5563] dark:text-[#C3C9D4]">{h.detail}</div>}
+                <div className="mt-0.5 text-[12px] text-[#6B7280] dark:text-[#9AA3B2]">
+                  {formatDateTime(h.timestamp)} · {h.actor}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+// 5. Internal notes — amber cards; add box hidden until "+"; only a note's
+// author sees Edit (the API enforces the same).
+function NotesCard({ ticketId, notes, meId, onNotes }: { ticketId: number; notes: Note[]; meId: number | null; onNotes: (n: Note[]) => void }) {
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save(url: string, method: 'POST' | 'PATCH', body: string, done: () => void) {
+    if (!body.trim() || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not save the note.');
+      onNotes(data.notes as Note[]);
+      done();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the note.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const ghostBtn = 'tkd-b h-[30px] rounded-lg border border-[#E7E9EE] bg-white px-3 text-[12px] font-semibold text-[#4B5563] dark:border-[#262B38] dark:bg-transparent dark:text-[#C3C9D4]';
+  const saveBtn = 'tkd-b h-[30px] rounded-lg bg-[#0B1220] px-3 text-[12px] font-semibold text-white disabled:opacity-40 dark:bg-white dark:text-[#0B1220]';
+  const area = 'w-full resize-none rounded-lg border border-[#F0C96B] bg-white px-2.5 py-2 text-[13px] text-[#0B1220] shadow-[0_0_0_3px_#FEF3C7] outline-none dark:bg-[#1A1E29] dark:text-[#E8EAEE] dark:shadow-[0_0_0_3px_rgba(240,201,107,0.15)]';
+
+  return (
+    <div className={`${CARD} shrink-0 p-5`}>
+      <div className="mb-1 flex items-center justify-between">
+        <div className={`${LABEL} flex items-center gap-1.5`}>
+          <StickyNote size={13} aria-hidden /> Internal notes
+          <span className="rounded-full bg-[#FEF3C7] px-[7px] py-px text-[11px] tracking-normal text-[#92400E] dark:bg-amber-500/15 dark:text-amber-300">{notes.length}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setAdding(true);
+            setError(null);
+          }}
+          aria-label="Add note"
+          title="Add note"
+          className="tkd-b tkd-icon grid h-7 w-7 place-items-center rounded-lg border border-[#E7E9EE] bg-white text-[#0B1220] dark:border-[#262B38] dark:bg-transparent dark:text-[#E8EAEE]"
+        >
+          <Plus size={15} />
+        </button>
+      </div>
+      <div className="mb-3 text-[12px] text-[#6B7280] dark:text-[#9AA3B2]">Only settlers can see these</div>
+      {error && <p className="mb-2 text-[12px] font-medium text-rose-600 dark:text-rose-400">{error}</p>}
+      <div className="flex flex-col gap-2">
+        {notes.map((n) => {
+          const author = n.authorName || n.authorUsername || 'Staff';
+          const editing = editingId === n.id;
+          return (
+            <div key={n.id} className="tkd-note rounded-[10px] border border-[#F5E1A4] bg-[#FFFCF0] px-3 py-2.5 dark:border-amber-500/25 dark:bg-amber-500/[0.06]">
+              <div className="flex items-center gap-2 text-[12px]">
+                <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#0B1220] text-[9px] font-semibold text-white dark:bg-white dark:text-[#0B1220]" aria-hidden>
+                  {initials(author)}
+                </span>
+                <span className="min-w-0 flex-1 truncate" title={`${author} · ${formatDateTime(n.createdAt)}${n.editedAt ? ' · Edited' : ''}`}>
+                  <b className="font-semibold text-[#0B1220] dark:text-[#E8EAEE]">{author}</b>{' '}
+                  <span className="text-[#6B7280] dark:text-[#9AA3B2]">
+                    {formatDateTime(n.createdAt)}
+                    {n.editedAt ? ' · Edited' : ''}
+                  </span>
+                </span>
+                {n.authorId === meId && !editing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(n.id);
+                      setEditDraft(n.body);
+                      setError(null);
+                    }}
+                    className="tkd-b flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-semibold text-[#92400E] dark:text-amber-300"
+                  >
+                    <Pencil size={12} /> Edit
+                  </button>
+                )}
+              </div>
+              {editing ? (
+                <>
+                  <label htmlFor={`tkd-note-${n.id}`} className="sr-only">
+                    Edit note
+                  </label>
+                  <textarea id={`tkd-note-${n.id}`} rows={3} autoFocus value={editDraft} onChange={(e) => setEditDraft(e.target.value)} className={`${area} mt-2`} />
+                  <div className="mt-2 flex justify-end gap-1.5">
+                    <button type="button" onClick={() => setEditingId(null)} className={ghostBtn}>
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving || !editDraft.trim()}
+                      onClick={() => save(`/api/tickets/${ticketId}/notes/${n.id}`, 'PATCH', editDraft, () => setEditingId(null))}
+                      className={saveBtn}
+                    >
+                      Save
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-normal text-[#3F2A05] dark:text-amber-100/90">{n.body}</div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {adding && (
+        <div className="mt-2.5 rounded-[10px] border border-[#F0C96B] bg-white shadow-[0_0_0_3px_#FEF3C7] dark:bg-[#1A1E29] dark:shadow-[0_0_0_3px_rgba(240,201,107,0.15)]">
+          <label htmlFor="tkd-note-new" className="sr-only">
+            Add internal note
+          </label>
+          <textarea
+            id="tkd-note-new"
+            rows={3}
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Add context for the next person…"
+            className="block w-full resize-none bg-transparent px-3 pb-0.5 pt-2.5 text-[13px] text-[#0B1220] outline-none placeholder:text-[#8A9099] dark:text-[#E8EAEE]"
+          />
+          <div className="flex justify-end gap-1.5 px-2 pb-2 pt-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setAdding(false);
+                setDraft('');
+              }}
+              className={ghostBtn}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={saving || !draft.trim()}
+              onClick={() =>
+                save(`/api/tickets/${ticketId}/notes`, 'POST', draft, () => {
+                  setAdding(false);
+                  setDraft('');
+                })
+              }
+              className={saveBtn}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Full-screen image viewer. No delete anywhere — messages are a permanent
+// record (the API rejects deletes too).
+function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClose: () => void; onToast: (t: ToastState) => void }) {
+  const [zoom, setZoom] = useState(100);
+  const [rotation, setRotation] = useState(0);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  async function copyImage() {
+    try {
+      const blob = await (await fetch(viewer.url)).blob();
+      // Clipboard only takes PNG reliably — convert anything else.
+      let png = blob;
+      if (blob.type !== 'image/png') {
+        const bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
+        png = await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('convert'))), 'image/png'));
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+      onToast({ type: 'success', message: 'Image copied' });
+    } catch {
+      onToast({ type: 'error', message: 'Could not copy the image in this browser.' });
+    }
+  }
+
+  const btn = 'tkd-v grid h-10 w-10 place-items-center rounded-[10px] text-[#E5E7EB]';
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label="Image viewer" className="tkd-viewer fixed inset-0 z-[100] flex flex-col bg-[rgba(8,10,14,0.88)]" onClick={onClose}>
+      <div className="flex shrink-0 items-center gap-3 px-4 py-3" onClick={(e) => e.stopPropagation()}>
+        <span
+          className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-[12px] font-bold text-white ${viewer.isStaff ? 'bg-[#3390EC]' : 'bg-[linear-gradient(135deg,#FFB86B,#F0883E)]'}`}
+          aria-hidden
+        >
+          {initials(viewer.who)}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[14px] font-semibold text-white">{viewer.who}</div>
+          <div className="mt-0.5 text-[12px] text-[#9CA3AF]">{viewer.when}</div>
+        </div>
+        <button type="button" onClick={copyImage} aria-label="Copy image" title="Copy image" className={btn}>
+          <Copy size={18} />
+        </button>
+        <a href={viewer.url} download aria-label="Download" title="Download" className={btn}>
+          <Download size={18} />
+        </a>
+        <button type="button" onClick={() => setRotation((r) => (r + 90) % 360)} aria-label="Rotate" title="Rotate" className={btn}>
+          <RotateCw size={18} />
+        </button>
+        <button type="button" onClick={() => setZoom((z) => Math.max(100, z - 25))} aria-label="Zoom out" title="Zoom out" className={btn}>
+          <ZoomOut size={18} />
+        </button>
+        <button type="button" onClick={() => setZoom((z) => Math.min(300, z + 25))} aria-label="Zoom in" title="Zoom in" className={btn}>
+          <ZoomIn size={18} />
+        </button>
+        <button type="button" onClick={onClose} aria-label="Close" title="Close" className={btn}>
+          <X size={20} />
+        </button>
+      </div>
+      <div className="grid min-h-0 flex-1 place-items-center overflow-hidden p-3">
+        {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image */}
+        <img
+          src={viewer.url}
+          alt={viewer.caption || 'Image'}
+          onClick={(e) => e.stopPropagation()}
+          className="max-h-full max-w-full object-contain transition-transform duration-150"
+          style={{ transform: `rotate(${rotation}deg) scale(${zoom / 100})` }}
+        />
+      </div>
+      <div className="flex shrink-0 flex-col items-center gap-3 px-4 pb-[22px] pt-2" onClick={(e) => e.stopPropagation()}>
+        {viewer.caption && <div className="max-w-[640px] whitespace-pre-wrap text-center text-[14px] text-[#E5E7EB]">{viewer.caption}</div>}
+        <div className="flex items-center gap-3 rounded-[14px] bg-[rgba(55,60,70,0.85)] px-4 py-2.5 text-[#E5E7EB]">
+          <ZoomOut size={16} aria-hidden />
+          <label htmlFor="tkd-zoom" className="sr-only">
+            Zoom
+          </label>
+          <input id="tkd-zoom" type="range" min={100} max={300} step={10} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} className="w-40 accent-white" />
+          <ZoomIn size={16} aria-hidden />
+          <span className="min-w-[38px] text-right text-[12px] tabular-nums">{zoom}%</span>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// Reassign: any active staff who can settle this ticket type; "Claim
+// (assign to me)" first. Logged in the thread + status history.
+function ReassignModal({
+  ticketId,
+  isOpen,
+  onClose,
+  onDone,
+}: {
+  ticketId: number;
+  isOpen: boolean;
+  onClose: () => void;
+  onDone: (message: Message, assigneeName: string, assignedTo: number, status: Status) => void;
+}) {
+  const [data, setData] = useState<{ assignees: { id: number; name: string }[]; assignedTo: number | null; meId: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [savingId, setSavingId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    fetch(`/api/tickets/${ticketId}/assignee`)
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || 'Could not load staff.');
+        if (!cancelled) {
+          setData(body);
+          setError(null);
+        }
+      })
+      .catch((err) => !cancelled && setError(err instanceof Error ? err.message : 'Could not load staff.'));
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, ticketId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
+  async function assign(userId: number) {
+    if (savingId != null) return;
+    setSavingId(userId);
+    setError(null);
+    try {
+      const res = await fetch(`/api/tickets/${ticketId}/assignee`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Could not reassign.');
+      onDone(body.message, body.ticket.assigneeName, body.ticket.assignedTo, body.ticket.status);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reassign.');
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  if (!isOpen || typeof document === 'undefined') return null;
+  const me = data?.assignees.find((a) => a.id === data.meId);
+  const others = data?.assignees.filter((a) => a.id !== data.meId) ?? [];
+  const row = (id: number, label: string, sub?: string) => {
+    const current = data?.assignedTo === id;
+    return (
+      <button
+        key={id}
+        type="button"
+        disabled={current || savingId != null}
+        onClick={() => assign(id)}
+        className="tkd-mi flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#0B1220] text-[10px] font-semibold text-white dark:bg-white dark:text-[#0B1220]" aria-hidden>
+          {initials(label)}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{label}</span>
+          {sub && <span className="block text-[11px] text-muted-foreground">{sub}</span>}
+        </span>
+        {current ? <span className="text-[11px] text-muted-foreground">Current</span> : savingId === id ? <Loader2 size={14} className="animate-spin" /> : null}
+      </button>
+    );
+  };
+  return createPortal(
+    <div className={`${MODAL_OVERLAY_CLASS(false)} tkd`} onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Reassign ticket" onClick={(e) => e.stopPropagation()} className={MODAL_CARD_CLASS(false)}>
+        <h2 className="text-[15px] font-bold text-foreground">Reassign ticket</h2>
+        <p className="mt-1 text-[12px] text-muted-foreground">Staff who can settle this ticket type. The change is logged in the thread.</p>
+        {error && (
+          <p className="mt-3 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-600 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-400">
+            <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+            <span>{error}</span>
+          </p>
+        )}
+        <div className="mt-3 max-h-[320px] overflow-y-auto">
+          {!data && !error && (
+            <div className="flex justify-center py-6 text-muted-foreground">
+              <Loader2 size={18} className="animate-spin" />
+            </div>
+          )}
+          {me && row(me.id, 'Claim (assign to me)', me.name)}
+          {me && others.length > 0 && <div className="mx-2 my-1 h-px bg-border" />}
+          {others.map((a) => row(a.id, a.name))}
+          {data && data.assignees.length === 0 && <p className="py-4 text-center text-[12px] text-muted-foreground">No eligible staff.</p>}
+        </div>
+        <div className="mt-4 flex items-center justify-between border-t border-border pt-4">
+          <span className={MODAL_ESC_HINT_CLASS}>
+            <kbd className={MODAL_ESC_KBD_CLASS}>Esc</kbd> to cancel
+          </span>
+          <button type="button" onClick={onClose} className={MODAL_GHOST_BUTTON_CLASS}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 }
 
