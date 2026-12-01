@@ -8,7 +8,7 @@
 // layout.tsx) — this table IS the entry point.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getCachedQueue, setCachedQueue, consumeReturningFromThread } from './queueCache';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronDown, Loader2, Moon, RefreshCw, Search, Sun } from 'lucide-react';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
@@ -17,13 +17,14 @@ import AccountMenu from '@/app/components/AccountMenu';
 
 const POLL_INTERVAL_MS = 9000;
 const MINUTE = 60_000;
-// Age thresholds (minutes since the ticket was created): under 15 normal,
-// 15–30 amber, over 30 red and counted as Overdue.
+// Age thresholds (SLA minutes — time since creation minus time spent in
+// Waiting on leader, see slaMinutes): under 15 normal, 15–30 amber, over 30
+// red and counted as Overdue.
 const AGE_WARN_MIN = 15;
 const AGE_OVERDUE_MIN = 30;
 
 type TicketType = 'agent_concern' | 'shop_replacement' | 'adding_new_account' | 'topup_request' | 'settlement_request';
-type Status = 'pending' | 'ongoing' | 'waiting_on_leader' | 'settled' | 'rejected';
+type Status = 'pending' | 'ongoing' | 'waiting_on_leader' | 'settled' | 'rejected' | 'closed_no_response';
 type Priority = 'urgent' | 'moderate' | 'normal';
 
 type StaffTicketRow = {
@@ -35,6 +36,10 @@ type StaffTicketRow = {
   status: Status;
   priority: Priority;
   createdAt: string;
+  // Waiting on leader time (migration 0053): the current spell's start, and
+  // finished spells' total — both excluded from the Overdue clock.
+  waitingSince: string | null;
+  waitingAccumSeconds: number;
   leaderName: string | null;
   assignedTo: number | null;
   assigneeName: string | null;
@@ -58,6 +63,7 @@ const STATUS_META: Record<Status, { label: string; dot: string }> = {
   waiting_on_leader: { label: 'Waiting on leader', dot: 'bg-purple-500' },
   settled: { label: 'Settled', dot: 'bg-emerald-500' },
   rejected: { label: 'Rejected', dot: 'bg-gray-400' },
+  closed_no_response: { label: 'Closed – No response', dot: 'bg-gray-400' },
 };
 
 const OPEN_STATUSES: Status[] = ['pending', 'ongoing', 'waiting_on_leader'];
@@ -79,6 +85,7 @@ const CHIPS: { value: ChipValue; label: string }[] = [
   { value: 'waiting_on_leader', label: 'Waiting on leader' },
   { value: 'settled', label: 'Settled' },
   { value: 'rejected', label: 'Rejected' },
+  { value: 'closed_no_response', label: 'Closed – No response' },
 ];
 
 const EMPTY_IDS: Set<number> = new Set();
@@ -88,6 +95,13 @@ type SortValue = 'default' | 'oldest' | 'newest' | 'activity';
 
 function ageMinutes(createdAt: string, now: number): number {
   return Math.max(0, Math.floor((now - new Date(createdAt).getTime()) / MINUTE));
+}
+
+// The SLA clock: age minus every minute spent in Waiting on leader (the
+// ball is in the leader's court then), so Overdue only counts team time.
+function slaMinutes(t: StaffTicketRow, now: number): number {
+  const waitingMs = (t.waitingAccumSeconds ?? 0) * 1000 + (t.waitingSince ? Math.max(0, now - new Date(t.waitingSince).getTime()) : 0);
+  return Math.max(0, Math.floor((now - new Date(t.createdAt).getTime() - waitingMs) / MINUTE));
 }
 
 function formatAge(min: number): string {
@@ -207,7 +221,9 @@ export default function StaffTicketsIndexPage() {
   const [claimingId, setClaimingId] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
-  const [search, setSearch] = useState('');
+  // ?q= pre-fills the search — the detail page's "Leader's other tickets".
+  const searchParams = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get('q') ?? '');
   const [messageMatchState, setMessageMatchState] = useState<{ q: string; ids: Set<number> }>({ q: '', ids: EMPTY_IDS });
   const [chip, setChip] = useState<ChipValue>('open');
   const [activeKpi, setActiveKpi] = useState<Kpi | null>(null);
@@ -299,7 +315,7 @@ export default function StaffTicketsIndexPage() {
           : 'No one working a ticket',
       waiting: all.filter((t) => t.status === 'waiting_on_leader').length,
       unread: open.filter((t) => t.hasUnread).length,
-      overdue: open.filter((t) => ageMinutes(t.createdAt, now) > AGE_OVERDUE_MIN).length,
+      overdue: open.filter((t) => slaMinutes(t, now) > AGE_OVERDUE_MIN).length,
     };
   }, [all, now]);
 
@@ -320,7 +336,7 @@ export default function StaffTicketsIndexPage() {
   );
 
   const chipCounts = useMemo(() => {
-    const c: Record<ChipValue, number> = { open: 0, pending: 0, ongoing: 0, waiting_on_leader: 0, settled: 0, rejected: 0 };
+    const c: Record<ChipValue, number> = { open: 0, pending: 0, ongoing: 0, waiting_on_leader: 0, settled: 0, rejected: 0, closed_no_response: 0 };
     for (const t of base) {
       c[t.status]++;
       if (isOpen(t)) c.open++;
@@ -328,13 +344,13 @@ export default function StaffTicketsIndexPage() {
     return c;
   }, [base]);
 
-  const closedView = chip === 'settled' || chip === 'rejected';
+  const closedView = chip === 'settled' || chip === 'rejected' || chip === 'closed_no_response';
 
   const rows = useMemo(() => {
     let r = base.filter((t) => (chip === 'open' ? isOpen(t) : t.status === chip));
     if (activeKpi === 'unassigned') r = r.filter((t) => !t.assignedTo);
     if (activeKpi === 'unread') r = r.filter((t) => t.hasUnread);
-    if (activeKpi === 'overdue') r = r.filter((t) => ageMinutes(t.createdAt, now) > AGE_OVERDUE_MIN);
+    if (activeKpi === 'overdue') r = r.filter((t) => slaMinutes(t, now) > AGE_OVERDUE_MIN);
     const created = (t: StaffTicketRow) => new Date(t.createdAt).getTime();
     const sorters: Record<SortValue, (a: StaffTicketRow, b: StaffTicketRow) => number> = {
       // Open views: Urgent → Moderate → Normal, oldest first within each.
@@ -523,7 +539,7 @@ export default function StaffTicketsIndexPage() {
                 }`}
               >
                 {c.label}
-                {c.value !== 'settled' && c.value !== 'rejected' && <span className="ml-1 text-muted-foreground">{chipCounts[c.value]}</span>}
+                {c.value !== 'settled' && c.value !== 'rejected' && c.value !== 'closed_no_response' && <span className="ml-1 text-muted-foreground">{chipCounts[c.value]}</span>}
               </button>
             ))}
           </div>
@@ -706,7 +722,7 @@ export default function StaffTicketsIndexPage() {
                             </div>
                           </div>
                         </td>
-                        <td className={`whitespace-nowrap px-4 py-4 text-[12.5px] ${ageClass(t, min)}`} title={new Date(t.createdAt).toLocaleString()}>
+                        <td className={`whitespace-nowrap px-4 py-4 text-[12.5px] ${ageClass(t, slaMinutes(t, now))}`} title={new Date(t.createdAt).toLocaleString()}>
                           {formatAge(min)}
                         </td>
                         <td className="whitespace-nowrap px-4 py-4 text-[12px]">
