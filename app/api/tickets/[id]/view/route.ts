@@ -38,6 +38,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .values({ ticketId, userId: session.userId, side: isStaff ? 'staff' : 'leader', deliveredAt: now, seenAt: now })
     .onConflictDoUpdate({ target: [ticketReads.ticketId, ticketReads.userId], set: { deliveredAt: now, seenAt: now } });
 
+  // ?receipt=1: the thread is open in a visible tab — counts as "seen" for
+  // read ticks only. The unread markers below stay click-only, as before.
+  if (request.nextUrl.searchParams.get('receipt') === '1') {
+    return NextResponse.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+
   // A read-only look (Supervisor, or Admin via the leader pages) doesn't
   // clear the unread marker for the team that actually handles the ticket.
   if (!isStaff || canSettleTicket(session.permissions, ticket.title)) {

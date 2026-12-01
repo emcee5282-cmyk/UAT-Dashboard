@@ -262,6 +262,26 @@ export default function TicketDetailPage() {
     }
   }, [messages]);
 
+  // Read ticks for the team: having this thread open in a visible tab means
+  // the leader has seen the newest message (Telegram-style). Sent once per
+  // new message from the team, and again when the tab comes back into view.
+  // Receipt only (?receipt=1) — the unread markers stay click-only.
+  const receiptSentForRef = useRef<number | null>(null);
+  useEffect(() => {
+    let newestFromTeam: number | null = null;
+    for (const m of messages) if (m.senderRole !== 'leader') newestFromTeam = m.id;
+    function sendReceipt() {
+      if (newestFromTeam == null || document.visibilityState !== 'visible' || receiptSentForRef.current === newestFromTeam) return;
+      receiptSentForRef.current = newestFromTeam;
+      fetch(`/api/tickets/${params.id}/view?receipt=1`, { method: 'POST' }).catch(() => {
+        receiptSentForRef.current = null;
+      });
+    }
+    sendReceipt();
+    document.addEventListener('visibilitychange', sendReceipt);
+    return () => document.removeEventListener('visibilitychange', sendReceipt);
+  }, [messages, params.id]);
+
   // Closes the overflow menu / attach picker on an outside click — each
   // wraps its own toggle button + panel, so a click on the toggle itself
   // still reaches the button's own onClick right after this closes it.
