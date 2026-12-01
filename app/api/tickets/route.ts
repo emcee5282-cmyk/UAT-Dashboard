@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { getDb } from '@/app/lib/db/client';
-import { agents, leaders, ticketMessages, tickets, users } from '@/app/lib/db/schema';
+import { agents, leaders, ticketMessages, ticketReads, tickets, users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, queueTitlesFor } from '@/app/lib/auth/permissions';
 import { classifyTicketPriority } from '@/app/lib/ticketPriorityClassifier';
@@ -18,6 +18,8 @@ const CLOSED_STATUSES: readonly TicketStatus[] = CLOSED_TICKET_STATUSES;
 
 // Second join onto users for tickets.assigned_to (the first is the submitter).
 const assignee = alias(users, 'assignee');
+// Third join: tickets.staff_read_by — the queue's "Seen by <name>".
+const teamReader = alias(users, 'team_reader');
 
 type CreateTicketBody = {
   title?: string;
@@ -71,18 +73,27 @@ export async function GET(request: NextRequest) {
   const isStaffQueue = !can(session.permissions, 'tickets.raise');
   const visibleTitles = queueTitlesFor(session.permissions);
 
-  let rows: (typeof tickets.$inferSelect & { leaderName?: string | null; submittedByUsername?: string | null; assigneeName?: string | null })[];
+  let rows: (typeof tickets.$inferSelect & { leaderName?: string | null; submittedByUsername?: string | null; assigneeName?: string | null; teamReaderName?: string | null })[];
   if (isStaffQueue) {
     const statusFilter = request.nextUrl.searchParams.get('status') as TicketStatus | null;
     const statusClause = statusFilter && VALID_STATUSES.includes(statusFilter) ? eq(tickets.status, statusFilter) : undefined;
     const titleClause = inArray(tickets.title, visibleTitles.length > 0 ? visibleTitles : ['__none__' as never]);
     const whereClause = and(statusClause, titleClause);
     const joined = await db
-      .select({ ticket: tickets, leaderName: leaders.name, submittedByUsername: users.username, assigneeName: assignee.name, assigneeUsername: assignee.username })
+      .select({
+        ticket: tickets,
+        leaderName: leaders.name,
+        submittedByUsername: users.username,
+        assigneeName: assignee.name,
+        assigneeUsername: assignee.username,
+        teamReaderName: teamReader.name,
+        teamReaderUsername: teamReader.username,
+      })
       .from(tickets)
       .leftJoin(users, eq(tickets.createdBy, users.id))
       .leftJoin(leaders, eq(users.leaderId, leaders.id))
       .leftJoin(assignee, eq(tickets.assignedTo, assignee.id))
+      .leftJoin(teamReader, eq(tickets.staffReadBy, teamReader.id))
       .where(whereClause)
       .orderBy(desc(tickets.createdAt));
     rows = joined.map((r) => ({
@@ -90,6 +101,7 @@ export async function GET(request: NextRequest) {
       leaderName: r.leaderName,
       submittedByUsername: r.submittedByUsername,
       assigneeName: r.ticket.assignedTo ? r.assigneeName || r.assigneeUsername : null,
+      teamReaderName: r.ticket.staffReadBy ? r.teamReaderName || r.teamReaderUsername : null,
     }));
   } else {
     rows = await db.select().from(tickets).where(eq(tickets.createdBy, session.userId)).orderBy(desc(tickets.createdAt));
@@ -103,12 +115,17 @@ export async function GET(request: NextRequest) {
   // and the latest person-typed one (the staff queue's unread flag and
   // activity line — a system line such as the auto-return to Ongoing,
   // logged right after a leader's reply, must not hide that reply).
-  type Latest = { senderId: number; senderRole: string; createdAt: Date; message: string; kind: string | null };
+  type Latest = { id: number; senderId: number; senderRole: string; createdAt: Date; message: string; kind: string | null };
   const latestByTicket = new Map<number, Latest>();
   const latestChatByTicket = new Map<number, Latest>();
+  // Unread is derived from message ids (app/lib/ticketReadState.ts): the
+  // newest message from the other side vs. the read pointer. Staff: newest
+  // leader message; leader: newest visible message that isn't their own.
+  const newestOtherIdByTicket = new Map<number, number>();
   if (ticketIds.length > 0) {
     const messages = await db
       .select({
+        id: ticketMessages.id,
         ticketId: ticketMessages.ticketId,
         senderId: ticketMessages.senderId,
         senderRole: ticketMessages.senderRole,
@@ -123,6 +140,7 @@ export async function GET(request: NextRequest) {
       if (!isStaffQueue && m.kind && LEADER_HIDDEN_KINDS.has(m.kind)) continue;
       latestByTicket.set(m.ticketId, m);
       if (m.senderRole !== 'system') latestChatByTicket.set(m.ticketId, m);
+      if (isStaffQueue ? m.senderRole === 'leader' : m.senderRole !== 'leader') newestOtherIdByTicket.set(m.ticketId, Math.max(m.id, newestOtherIdByTicket.get(m.ticketId) ?? 0));
     }
   }
 
@@ -141,15 +159,16 @@ export async function GET(request: NextRequest) {
     let result = rows.map((t) => {
       const latest = latestByTicket.get(t.id);
       const latestChat = latestChatByTicket.get(t.id);
-      // Unread (from-leader): the newest person-typed message is the
-      // leader's and arrived after any staff member last looked (see
-      // staffLastViewedAt in schema.ts — one shared pointer for the team).
-      const hasUnread = Boolean(latestChat && latestChat.senderRole === 'leader' && (!t.staffLastViewedAt || latestChat.createdAt > t.staffLastViewedAt));
+      // Unread (per team): a leader message newer than the team pointer,
+      // which any settling staff member opening the ticket advances.
+      const hasUnread = (newestOtherIdByTicket.get(t.id) ?? 0) > (t.staffReadMessageId ?? 0);
+      const { teamReaderName, ...row } = t;
       return {
-        ...t,
+        ...row,
         requestShopCode: isRequestTitle(t.title) ? (codeById.get(t.shopIds?.[0] ?? -1) ?? null) : null,
         agentCodes: [...(t.agentIds ?? []), ...(t.shopIds ?? [])].map((id) => codeById.get(id) ?? String(id)),
         hasUnread,
+        seenBy: t.staffReadBy && t.staffReadAt ? { name: teamReaderName ?? 'Staff', at: t.staffReadAt } : null,
         canSettle: canSettleTicket(session.permissions, t.title),
         lastMessageAt: latest?.createdAt ?? null,
         lastMessageText: latest?.message ?? null,
@@ -183,21 +202,19 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ tickets: result, meId: session.userId }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
-  // Delivered (two grey ticks on the staff side): the leader's app has
-  // received the team's newest message — this list is what the leader
-  // portal loads/polls, so it counts even before they open the ticket.
-  // One conditional upsert; a ticket whose delivered_at is already newer
-  // than its latest staff message is left untouched (no write per poll).
-  await db.execute(sql`
-    INSERT INTO ticket_reads (ticket_id, user_id, side, delivered_at)
-    SELECT t.id, ${session.userId}, 'leader', now()
-    FROM tickets t
-    WHERE t.created_by = ${session.userId}
-      AND EXISTS (SELECT 1 FROM ticket_messages m WHERE m.ticket_id = t.id AND m.sender_role = 'staff')
-    ON CONFLICT (ticket_id, user_id) DO UPDATE SET delivered_at = now()
-    WHERE ticket_reads.delivered_at IS NULL
-       OR ticket_reads.delivered_at < (SELECT max(m.created_at) FROM ticket_messages m WHERE m.ticket_id = excluded.ticket_id AND m.sender_role = 'staff')
-  `);
+  // Leader's own read pointers (delivered is acked by the list page itself
+  // after it renders — POST /api/tickets/ack — never written by this GET).
+  const myReads = new Map(
+    ticketIds.length > 0
+      ? (
+          await db
+            .select({ ticketId: ticketReads.ticketId, readId: ticketReads.lastReadMessageId })
+            .from(ticketReads)
+            .where(and(eq(ticketReads.userId, session.userId), inArray(ticketReads.ticketId, ticketIds)))
+        ).map((r) => [r.ticketId, r.readId ?? 0] as const)
+      : []
+  );
+
 
   // Leader view: unread if the newest message wasn't the leader's own and
   // arrived after their last view. A leader must never learn who claimed
@@ -206,10 +223,13 @@ export async function GET(request: NextRequest) {
   // served as Ongoing (see app/lib/ticketKinds.ts).
   const result = rows.map((t) => {
     const latest = latestByTicket.get(t.id);
-    const hasUnread = Boolean(latest && latest.senderRole !== 'leader' && (!t.lastViewedAt || latest.createdAt > t.lastViewedAt));
+    const hasUnread = (newestOtherIdByTicket.get(t.id) ?? 0) > (myReads.get(t.id) ?? 0);
     const lastMessageText = latest ? leaderFacingMessageText(latest.kind, latest.message) : null;
     // Waiting timers would reveal the hidden Waiting on leader status.
-    const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, ...leaderSafe } = t;
+    const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, staffReadBy, staffReadAt, staffReadMessageId, ...leaderSafe } = t;
+    void staffReadBy;
+    void staffReadAt;
+    void staffReadMessageId;
     void assignedTo;
     void waitingSince;
     void closeWarningSentAt;
@@ -220,6 +240,8 @@ export async function GET(request: NextRequest) {
       requestShopCode: isRequestTitle(t.title) ? (codeById.get(t.shopIds?.[0] ?? -1) ?? null) : null,
       hasUnread,
       lastMessageAt: latest?.createdAt ?? null,
+      // Newest message this list shows — acked as delivered once rendered.
+      lastMessageId: latest?.id ?? null,
       lastMessageText,
       lastMessageSenderRole: latest?.senderRole ?? null,
     };

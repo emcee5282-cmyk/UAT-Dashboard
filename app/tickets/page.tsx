@@ -13,6 +13,7 @@ import { ArrowDownToLine, ArrowUpFromLine, KeyRound, Loader2, LogOut, Plus, Sear
 import { REQUEST_LABEL, formatAmount } from '@/app/lib/leaderRequests';
 import LeaderBottomNav, { LEADER_NAV_PADDING } from '@/app/components/LeaderBottomNav';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
+import { useListDeliveredAck } from '@/app/lib/ticketAckClient';
 import { useCan } from '@/app/lib/auth/useSession';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 
@@ -37,6 +38,7 @@ type TicketRow = {
   // message wasn't the leader's own and arrived after their lastViewedAt)
   // — no data-model change needed for that concept.
   hasUnread: boolean;
+  lastMessageId?: number | null;
   lastMessageText: string | null;
   lastMessageSenderRole: 'leader' | 'staff' | 'system' | null;
 };
@@ -144,6 +146,8 @@ export default function TicketsListPage() {
   }, [loadTickets]);
 
   useVisibilityPolling(loadTickets, POLL_INTERVAL_MS);
+  // Rows on screen = the team's newest messages reached this leader (✓✓).
+  useListDeliveredAck(tickets);
 
   // Leaders never see the dashboard's AccountMenu (this whole flow bypasses
   // AppShell/Sidebar) — these header buttons are their only way to change

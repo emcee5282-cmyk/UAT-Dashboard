@@ -44,6 +44,8 @@ type StaffTicketRow = {
   assignedTo: number | null;
   assigneeName: string | null;
   hasUnread: boolean;
+  // Who on the team last opened it (the per-team unread pointer).
+  seenBy: { name: string; at: string } | null;
   canSettle: boolean;
   lastMessageAt: string | null;
   lastActivity: { type: 'leader' | 'staff'; at: string; senderId: number } | null;
@@ -718,6 +720,9 @@ export default function StaffTicketsIndexPage() {
                               </div>
                               <div className={`whitespace-nowrap text-[11px] ${unread ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>
                                 {activityText(t, meId, now)}
+                                {!unread && t.lastActivity?.type === 'leader' && t.seenBy && new Date(t.seenBy.at) >= new Date(t.lastActivity.at) && (
+                                  <span className="text-muted-foreground"> · Seen by {t.seenBy.name} · {formatAgo(t.seenBy.at, now)}</span>
+                                )}
                               </div>
                             </div>
                           </div>

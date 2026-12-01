@@ -5,10 +5,14 @@
 // AppShell.tsx's pathname bypass), now on the dashboard's shared design
 // tokens (app/globals.css) instead of a hardcoded palette, so dark mode
 // and the --product-accent color both apply automatically.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import {
+  AlertCircle,
+  ArrowDown,
   ArrowLeft,
+  Check,
+  CheckCheck,
   Camera,
   ChevronDown,
   FileText,
@@ -23,6 +27,8 @@ import {
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { formatAmount } from '@/app/lib/leaderRequests';
+import { prepareImage, postWithTimeout, uploadTicketImage, validateImagePick } from '@/app/lib/ticketImageUpload';
+import { sendTicketAcks, type TicketAck } from '@/app/lib/ticketAckClient';
 
 type TicketDetail = {
   id: number;
@@ -38,11 +44,6 @@ type TicketDetail = {
   details: string | null;
   status: 'pending' | 'ongoing' | 'settled' | 'rejected' | 'closed_no_response';
   createdAt: string;
-  // Read-receipt source — see receiptFor() below. Both are visible to both
-  // roles (unlike the assignee-name redaction elsewhere): each side needs
-  // the OTHER side's viewed-at to compute its own "Seen"/"Delivered".
-  lastViewedAt: string | null;
-  staffLastViewedAt: string | null;
 };
 
 type Message = {
@@ -56,8 +57,27 @@ type Message = {
   // (GET /api/tickets/attachments/:id, cached by the browser). Null for
   // plain text messages and for Document picks (not persisted).
   attachmentUrl: string | null;
-  attachmentMimeType: string | null;
+  // Small preview (newer uploads) — the full image opens on tap.
+  thumbUrl?: string | null;
   attachmentName: string | null;
+  createdAt: string;
+};
+
+// The team's read pointers on this ticket (message ids, no names) — the
+// ticks on the leader's own messages. Moved only by staff clients' acks.
+type TeamReceipt = { deliveredId: number; readId: number };
+type Receipt = 'sent' | 'delivered' | 'seen';
+
+// A message still being sent (optimistic bubble) — joins `messages` only
+// once the server has stored it, image included.
+type OutItem = {
+  key: string;
+  text: string;
+  image: { file: File; url: string } | null;
+  attachmentId: number | null;
+  status: 'sending' | 'failed';
+  progress: number | null;
+  error: string | null;
   createdAt: string;
 };
 
@@ -136,24 +156,23 @@ function condensedSummary(t: TicketDetail): string {
   return parts.join(' · ');
 }
 
-// Last message per sender (system messages never carry a receipt) — same
-// computation both roles see, since lastViewedAt/staffLastViewedAt are
-// both visible to both sides.
-function lastMessageBy(messages: Message[], role: 'leader' | 'staff'): Message | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].senderRole === role) return messages[i];
-  }
-  return null;
+// ✓ sent = stored; ✓✓ delivered = a team member's page rendered it; Seen =
+// a team member had it on screen (POST /api/tickets/ack, their client only).
+function receiptOf(m: Message, team: TeamReceipt | null): Receipt {
+  if (team && team.readId >= m.id) return 'seen';
+  if (team && team.deliveredId >= m.id) return 'delivered';
+  return 'sent';
 }
 
-function receiptFor(message: Message | null, viewedAt: string | null): 'seen' | 'delivered' | null {
-  if (!message) return null;
-  if (!viewedAt) return 'delivered';
-  return new Date(viewedAt) > new Date(message.createdAt) ? 'seen' : 'delivered';
+// First message from the team newer than my read pointer (+ how many).
+function firstUnread(messages: Message[], readId: number): { id: number; count: number } | null {
+  const list = messages.filter((m) => m.senderRole !== 'leader' && m.id > readId);
+  return list.length > 0 ? { id: list[0].id, count: list.length } : null;
 }
 
 type ThreadItem =
   | { kind: 'divider'; id: string; label: string }
+  | { kind: 'unread'; id: string; count: number }
   | { kind: 'system'; id: string; message: Message }
   | { kind: 'group'; id: string; senderRole: 'leader' | 'staff'; messages: Message[] };
 
@@ -161,7 +180,7 @@ type ThreadItem =
 // per group instead of per bubble) and inserts a date divider whenever the
 // calendar day changes. A day change or a system message always breaks the
 // current group — the next real message starts a fresh one.
-function buildThreadItems(messages: Message[]): ThreadItem[] {
+function buildThreadItems(messages: Message[], unread: { id: number; count: number } | null | undefined): ThreadItem[] {
   const items: ThreadItem[] = [];
   let lastDateKey: string | null = null;
   let currentGroup: Message[] | null = null;
@@ -174,6 +193,11 @@ function buildThreadItems(messages: Message[]): ThreadItem[] {
       currentGroupRole = null;
       items.push({ kind: 'divider', id: `divider-${dateKey}`, label: formatDayLabel(m.createdAt) });
       lastDateKey = dateKey;
+    }
+    if (unread && m.id === unread.id) {
+      currentGroup = null;
+      currentGroupRole = null;
+      items.push({ kind: 'unread', id: 'unread-divider', count: unread.count });
     }
     if (m.senderRole === 'system') {
       currentGroup = null;
@@ -200,13 +224,19 @@ export default function TicketDetailPage() {
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
+  const [outbox, setOutbox] = useState<OutItem[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [teamReceipt, setTeamReceipt] = useState<TeamReceipt | null>(null);
+  // "Unread messages" divider, from my read pointer at first load
+  // (undefined = not loaded yet, null = nothing unread).
+  const [unread, setUnread] = useState<{ id: number; count: number } | null | undefined>(undefined);
+  const [newPill, setNewPill] = useState(false);
+  // Our own just-sent images, shown from the local file.
+  const [localImages, setLocalImages] = useState<ReadonlyMap<number, string>>(() => new Map());
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
-  const threadEndRef = useRef<HTMLDivElement>(null);
   const threadContainerRef = useRef<HTMLDivElement>(null);
   const overflowWrapRef = useRef<HTMLDivElement>(null);
   const attachWrapRef = useRef<HTMLDivElement>(null);
@@ -218,6 +248,28 @@ export default function TicketDetailPage() {
   // poll appended anything — measuring after the fact would always read
   // "near bottom" once new content has already grown scrollHeight.
   const wasNearBottomRef = useRef(true);
+  const initialScrollDone = useRef(false);
+  const unreadElRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<Message[]>([]);
+  const outboxRef = useRef<OutItem[]>([]);
+  const sendChain = useRef<Promise<void>>(Promise.resolve());
+  const localUrls = useRef<string[]>([]);
+  const acked = useRef({ delivered: 0, read: 0 });
+  const readTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevCount = useRef(0);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+  useEffect(() => {
+    outboxRef.current = outbox;
+  }, [outbox]);
+  useEffect(() => {
+    const urls = localUrls.current;
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      if (readTimer.current) clearTimeout(readTimer.current);
+    };
+  }, []);
 
   const loadTicket = useCallback(() => {
     return fetch(`/api/tickets/${params.id}`, { headers: BACKGROUND_POLL_HEADERS })
@@ -239,6 +291,14 @@ export default function TicketDetailPage() {
           if (prev && JSON.stringify(prev) === JSON.stringify(next)) return prev;
           return next;
         });
+        setTeamReceipt((prev) => {
+          const next = (data.teamReceipt ?? null) as TeamReceipt | null;
+          return prev && next && prev.deliveredId === next.deliveredId && prev.readId === next.readId ? prev : next;
+        });
+        // Fixed on the first load only: the divider stays put while open.
+        setUnread((prev) => (prev !== undefined ? prev : firstUnread((data.messages ?? []) as Message[], Number(data.myReadId) || 0)));
+        const known = new Set(messagesRef.current.map((m) => m.id));
+        if (initialScrollDone.current && !wasNearBottomRef.current && ((data.messages ?? []) as Message[]).some((m) => !known.has(m.id))) setNewPill(true);
         setMessages((prev) => {
           const next = (data.messages ?? []) as Message[];
           if (prev.length === next.length && prev.every((m, i) => m.id === next[i]?.id)) return prev;
@@ -256,31 +316,65 @@ export default function TicketDetailPage() {
 
   useVisibilityPolling(loadTicket, POLL_INTERVAL_MS);
 
-  useEffect(() => {
-    if (wasNearBottomRef.current) {
-      threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [messages]);
+  const nearBottom = useCallback(() => {
+    const el = threadContainerRef.current;
+    return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_THRESHOLD_PX;
+  }, []);
 
-  // Read ticks for the team: having this thread open in a visible tab means
-  // the leader has seen the newest message (Telegram-style). Sent once per
-  // new message from the team, and again when the tab comes back into view.
-  // Receipt only (?receipt=1) — the unread markers stay click-only.
-  const receiptSentForRef = useRef<number | null>(null);
+  // Read receipt: newest message on screen ~1s (bottom, tab visible).
+  const scheduleRead = useCallback(() => {
+    if (readTimer.current) return;
+    readTimer.current = setTimeout(() => {
+      readTimer.current = null;
+      const newest = messagesRef.current.at(-1)?.id ?? 0;
+      if (!initialScrollDone.current || document.visibilityState !== 'visible' || !nearBottom() || newest <= acked.current.read) return;
+      acked.current.read = newest;
+      void sendTicketAcks([{ ticketId: Number(params.id), read: newest }]);
+    }, 1000);
+  }, [nearBottom, params.id]);
+
+  // Delivered: the thread rendered here (after paint, tab visible).
   useEffect(() => {
-    let newestFromTeam: number | null = null;
-    for (const m of messages) if (m.senderRole !== 'leader') newestFromTeam = m.id;
-    function sendReceipt() {
-      if (newestFromTeam == null || document.visibilityState !== 'visible' || receiptSentForRef.current === newestFromTeam) return;
-      receiptSentForRef.current = newestFromTeam;
-      fetch(`/api/tickets/${params.id}/view?receipt=1`, { method: 'POST' }).catch(() => {
-        receiptSentForRef.current = null;
-      });
+    if (messages.length === 0) return;
+    const send = () => {
+      if (document.visibilityState !== 'visible') return;
+      const newest = messagesRef.current.at(-1)?.id ?? 0;
+      if (newest > acked.current.delivered) {
+        acked.current.delivered = newest;
+        const ack: TicketAck = { ticketId: Number(params.id), delivered: newest };
+        void sendTicketAcks([ack]);
+      }
+      scheduleRead();
+    };
+    const raf = requestAnimationFrame(send);
+    document.addEventListener('visibilitychange', send);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', send);
+    };
+  }, [messages, params.id, scheduleRead]);
+
+  // First load → the "Unread messages" divider if any, else the bottom.
+  // Later: follow new messages only when already at the bottom (otherwise
+  // loadTicket shows the "↓ New message" pill).
+  useLayoutEffect(() => {
+    const el = threadContainerRef.current;
+    if (!el || messages.length === 0 || unread === undefined) return;
+    const count = messages.length + outbox.length;
+    if (!initialScrollDone.current) {
+      const d = unreadElRef.current;
+      if (d) el.scrollTop += d.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+      else el.scrollTop = el.scrollHeight;
+      initialScrollDone.current = true;
+      wasNearBottomRef.current = nearBottom();
+      prevCount.current = count;
+      return;
     }
-    sendReceipt();
-    document.addEventListener('visibilitychange', sendReceipt);
-    return () => document.removeEventListener('visibilitychange', sendReceipt);
-  }, [messages, params.id]);
+    if (count > prevCount.current) {
+      if (wasNearBottomRef.current) el.scrollTop = el.scrollHeight;
+    }
+    prevCount.current = count;
+  }, [messages, outbox, unread, nearBottom]);
 
   // Closes the overflow menu / attach picker on an outside click — each
   // wraps its own toggle button + panel, so a click on the toggle itself
@@ -302,20 +396,22 @@ export default function TicketDetailPage() {
   function handleThreadScroll() {
     const el = threadContainerRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    wasNearBottomRef.current = distanceFromBottom < NEAR_BOTTOM_THRESHOLD_PX;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_THRESHOLD_PX;
+    wasNearBottomRef.current = near;
+    if (near) {
+      setNewPill(false);
+      scheduleRead();
+    }
   }
 
-  // Explicit "I actually looked at this" signal — fired only on focusing
-  // the reply textbox or clicking the thread itself, never from a poll
-  // tick or page load, so having the tab open doesn't silently mark
-  // things "Seen." Best-effort: a failed write here just means the other
-  // side sees "Delivered" a beat longer, not worth surfacing an error for.
-  function markViewed() {
-    // "Seen" only counts while the tab is actually visible.
-    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-    fetch(`/api/tickets/${params.id}/view`, { method: 'POST' }).catch(() => {});
+  function scrollToBottom() {
+    const el = threadContainerRef.current;
+    if (!el) return;
+    wasNearBottomRef.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    setNewPill(false);
   }
+
 
   // Closed – No response (auto-closed, see ticketAutoStatusService.ts) →
   // the leader can reopen it; the team gets it back as Ongoing, logged.
@@ -360,54 +456,91 @@ export default function TicketDetailPage() {
     };
   }, [attachmentPreviewUrl]);
 
-  // Strips the "data:image/png;base64," prefix FileReader's own data URL
-  // includes — the API stores/returns the raw base64 payload plus a
-  // separate mime-type field, not a ready-made data URL.
-  function fileToBase64(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve((reader.result as string).split(',')[1] ?? '');
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
-  }
+  const patchOut = useCallback((key: string, patch: Partial<OutItem>) => {
+    setOutbox((prev) => prev.map((o) => (o.key === key ? { ...o, ...patch } : o)));
+  }, []);
 
-  async function handleSend() {
-    const text = draft.trim();
-    const isImageAttachment = attachment && attachment.kind !== 'document' && attachment.file.type.startsWith('image/');
-    if ((!text && !isImageAttachment) || sending) return;
-    setSending(true);
-    setSendError(null);
-    try {
-      const body: Record<string, unknown> = { message: text };
-      if (isImageAttachment && attachment) {
-        body.attachmentData = await fileToBase64(attachment.file);
-        body.attachmentMimeType = attachment.file.type;
-        body.attachmentName = attachment.name;
+  // One outbox item: compress + upload the image first (30s without
+  // progress / 3 min total), then post the message (30s). Only once the
+  // server has stored both does it become a real (✓) message.
+  const runSend = useCallback(
+    async (key: string) => {
+      const item = outboxRef.current.find((o) => o.key === key);
+      if (!item) return;
+      patchOut(key, { status: 'sending', error: null, progress: item.image && !item.attachmentId ? 0 : null });
+      try {
+        let attachmentId = item.attachmentId;
+        if (item.image && !attachmentId) {
+          const prepared = await prepareImage(item.image.file);
+          attachmentId = await uploadTicketImage(params.id, prepared, (pct) => patchOut(key, { progress: pct }));
+          patchOut(key, { attachmentId, progress: 100 });
+        }
+        const res = await postWithTimeout(`/api/tickets/${params.id}/messages`, { message: item.text, ...(attachmentId ? { attachmentId } : {}) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not send your message.');
+        const posted = ((data.messages ?? (data.message ? [data.message] : [])) as Message[]).filter(Boolean);
+        const created = data.message as Message | undefined;
+        if (item.image && created?.id) {
+          const { id } = created;
+          const url = item.image.url;
+          localUrls.current.push(url);
+          setLocalImages((prev) => new Map(prev).set(id, url));
+        }
+        setMessages((prev) => {
+          const known = new Set(prev.map((m) => m.id));
+          return [...prev, ...posted.filter((m) => !known.has(m.id))].sort((a, b) => a.id - b.id);
+        });
+        setOutbox((prev) => prev.filter((o) => o.key !== key));
+      } catch (err) {
+        patchOut(key, { status: 'failed', progress: null, error: err instanceof Error ? err.message : 'Could not send your message.' });
       }
-      const res = await fetch(`/api/tickets/${params.id}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setSendError(data.error || 'Could not send your message.');
-        setSending(false);
+    },
+    [params.id, patchOut]
+  );
+
+  const enqueueSend = useCallback(
+    (key: string) => {
+      sendChain.current = sendChain.current.then(() => runSend(key));
+    },
+    [runSend]
+  );
+
+  function handleSend() {
+    const text = draft.trim();
+    const image = attachment && attachment.kind !== 'document' ? attachment.file : null;
+    if (!text && !image) return;
+    if (image) {
+      const problem = validateImagePick(image);
+      if (problem) {
+        setSendError(problem);
         return;
       }
-      wasNearBottomRef.current = true;
-      setMessages((prev) => [...prev, data.message]);
-      setDraft('');
-      // No attachment backend yet (see the redesign's backend-gaps note) —
-      // a staged file can't travel with the message, so it's cleared here
-      // rather than silently left attached to nothing.
-      setAttachment(null);
-      setSending(false);
-    } catch {
-      setSendError('Could not send your message.');
-      setSending(false);
     }
+    setSendError(null);
+    const item: OutItem = {
+      key: `out-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      text,
+      image: image ? { file: image, url: URL.createObjectURL(image) } : null,
+      attachmentId: null,
+      status: 'sending',
+      progress: image ? 0 : null,
+      error: null,
+      createdAt: new Date().toISOString(),
+    };
+    outboxRef.current = [...outboxRef.current, item];
+    setOutbox(outboxRef.current);
+    wasNearBottomRef.current = true;
+    setNewPill(false);
+    setDraft('');
+    // Documents still can't be sent (no viewer) — cleared, not kept.
+    setAttachment(null);
+    enqueueSend(item.key);
+  }
+
+  function discardOut(key: string) {
+    const item = outboxRef.current.find((o) => o.key === key);
+    if (item?.image) URL.revokeObjectURL(item.image.url);
+    setOutbox((prev) => prev.filter((o) => o.key !== key));
   }
 
   if (notFound) {
@@ -428,11 +561,7 @@ export default function TicketDetailPage() {
     );
   }
 
-  const lastStaffMessage = lastMessageBy(messages, 'staff');
-  const lastLeaderMessage = lastMessageBy(messages, 'leader');
-  const staffMessageReceipt = receiptFor(lastStaffMessage, ticket?.lastViewedAt ?? null);
-  const leaderMessageReceipt = receiptFor(lastLeaderMessage, ticket?.staffLastViewedAt ?? null);
-  const threadItems = buildThreadItems(messages);
+  const threadItems = buildThreadItems(messages, unread);
 
   return (
     // h-screen + overflow-hidden (not min-h-screen): the thread below is
@@ -537,13 +666,29 @@ export default function TicketDetailPage() {
               )}
             </div>
 
-            <div ref={threadContainerRef} onScroll={handleThreadScroll} onClick={markViewed} className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={threadContainerRef}
+              onScroll={handleThreadScroll}
+              className={`flex-1 space-y-3 overflow-y-auto px-4 py-4 ${messages.length > 0 && unread === undefined ? 'invisible' : ''}`}
+            >
               {messages.length === 0 && <p className="py-6 text-center text-[12px] text-muted-foreground">No messages yet. Send one below.</p>}
               {threadItems.map((item) => {
                 if (item.kind === 'divider') {
                   return (
                     <div key={item.id} className="flex items-center justify-center py-1">
                       <span className="rounded-full bg-muted px-2.5 py-1 text-[10.5px] font-medium text-muted-foreground">{item.label}</span>
+                    </div>
+                  );
+                }
+                if (item.kind === 'unread') {
+                  return (
+                    <div key={item.id} ref={unreadElRef} className="flex items-center gap-3 py-1" role="separator">
+                      <span className="h-px flex-1 bg-[color:var(--ui-accent)]/30" />
+                      <span className="rounded-full bg-[color:var(--ui-accent)]/10 px-3 py-1 text-[11px] font-semibold text-[color:var(--ui-accent)]">
+                        {item.count === 1 ? '1 unread message' : `${item.count} unread messages`}
+                      </span>
+                      <span className="h-px flex-1 bg-[color:var(--ui-accent)]/30" />
                     </div>
                   );
                 }
@@ -556,7 +701,8 @@ export default function TicketDetailPage() {
                 }
                 const isLeader = item.senderRole === 'leader';
                 const lastInGroup = item.messages[item.messages.length - 1];
-                const receipt = lastInGroup.id === lastStaffMessage?.id ? staffMessageReceipt : lastInGroup.id === lastLeaderMessage?.id ? leaderMessageReceipt : null;
+                // Ticks only on my own messages (the team's are theirs).
+                const receipt = isLeader ? receiptOf(lastInGroup, teamReceipt) : null;
                 return (
                   <div key={item.id} className={`flex flex-col ${isLeader ? 'items-end' : 'items-start'}`}>
                     {!isLeader && (
@@ -584,10 +730,12 @@ export default function TicketDetailPage() {
                             // pixel dimensions happen to be (confirmed live:
                             // shrank to near-invisible for a small source
                             // image) instead of a sane, consistent thumbnail.
-                            <img
-                              src={m.attachmentUrl}
+                            <ChatImage
+                              src={localImages.get(m.id) ?? m.thumbUrl ?? m.attachmentUrl}
+                              local={localImages.has(m.id)}
+                              fullUrl={m.attachmentUrl}
                               alt={m.attachmentName ?? 'Attached image'}
-                              className={`h-40 w-56 max-w-full rounded-lg object-cover ${m.message ? 'mb-1.5' : ''}`}
+                              withCaption={!!m.message}
                             />
                           )}
                           {m.message && <p className="whitespace-pre-wrap break-words">{m.message}</p>}
@@ -596,14 +744,27 @@ export default function TicketDetailPage() {
                     </div>
                     <p className={`mt-1 text-[10.5px] ${isLeader ? 'text-muted-foreground' : 'text-muted-foreground'}`}>{formatTime(lastInGroup.createdAt)}</p>
                     {receipt && (
-                      <span className={`px-1 text-[10px] ${receipt === 'seen' ? 'text-[color:var(--ui-accent)]' : 'text-muted-foreground'}`}>
-                        {receipt === 'seen' ? 'Seen' : 'Delivered'}
+                      <span className={`inline-flex items-center gap-1 px-1 text-[10px] ${receipt === 'seen' ? 'text-[color:var(--ui-accent)]' : 'text-muted-foreground'}`}>
+                        {receipt === 'sent' ? <Check size={12} aria-hidden /> : <CheckCheck size={12} aria-hidden />}
+                        {receipt === 'seen' ? 'Seen' : receipt === 'delivered' ? 'Delivered' : 'Sent'}
                       </span>
                     )}
                   </div>
                 );
               })}
-              <div ref={threadEndRef} />
+              {outbox.map((o) => (
+                <OutboxBubble key={o.key} item={o} onRetry={() => enqueueSend(o.key)} onDiscard={() => discardOut(o.key)} />
+              ))}
+            </div>
+            {newPill && (
+              <button
+                type="button"
+                onClick={scrollToBottom}
+                className="absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-[color:var(--ui-accent)] px-3 py-1.5 text-[12px] font-semibold text-white shadow-lg"
+              >
+                <ArrowDown size={14} /> New message
+              </button>
+            )}
             </div>
 
             {sendError && (
@@ -703,7 +864,6 @@ export default function TicketDetailPage() {
                 <textarea
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  onFocus={markViewed}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
@@ -717,13 +877,13 @@ export default function TicketDetailPage() {
                 <button
                   type="button"
                   onClick={handleSend}
-                  disabled={(!draft.trim() && !attachment) || sending}
+                  disabled={!draft.trim() && !attachment}
                   aria-label="Send message"
                   className={`flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[10px] text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ui-accent)] focus-visible:ring-offset-2 ${
-                    (draft.trim() || attachment) && !sending ? 'bg-[color:var(--ui-accent)]' : 'cursor-not-allowed bg-muted-foreground/40'
+                    draft.trim() || attachment ? 'bg-[color:var(--ui-accent)]' : 'cursor-not-allowed bg-muted-foreground/40'
                   }`}
                 >
-                  {sending ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
+                  <Send size={16} />
                 </button>
               </div>
             </div>
@@ -740,6 +900,74 @@ function DetailRow({ label, value, last }: { label: string; value: string; last?
     <div className={`flex justify-between gap-3 py-1.5 ${last ? '' : 'border-b border-border/60'}`}>
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <span className="text-right font-medium text-foreground">{value}</span>
+    </div>
+  );
+}
+
+// Sent image: a fixed box (consistent thumbnail size) with a soft shimmer
+// until it has loaded; our own just-sent image comes from the local file.
+// Tap opens the full image.
+function ChatImage({ src, local, fullUrl, alt, withCaption }: { src: string | null; local: boolean; fullUrl: string | null; alt: string; withCaption: boolean }) {
+  const [loaded, setLoaded] = useState(local);
+  return (
+    <a
+      href={fullUrl ?? undefined}
+      target="_blank"
+      rel="noreferrer"
+      className={`block h-40 w-56 max-w-full overflow-hidden rounded-lg bg-muted ${loaded ? '' : 'animate-pulse'} ${withCaption ? 'mb-1.5' : ''}`}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element -- login-gated API image / local blob, not optimizable by next/image */}
+      <img
+        src={src ?? undefined}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        className={`h-full w-full object-cover transition-opacity duration-200 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+      />
+    </a>
+  );
+}
+
+// A message still being sent: the local image with upload %, a spinner
+// instead of a tick; failed → red icon, the reason and Retry.
+function OutboxBubble({ item, onRetry, onDiscard }: { item: OutItem; onRetry: () => void; onDiscard: () => void }) {
+  const failed = item.status === 'failed';
+  const uploading = item.status === 'sending' && item.progress != null && item.progress < 100;
+  return (
+    <div className="flex flex-col items-end">
+      <div className={`max-w-[75%] overflow-hidden rounded-xl bg-[color:var(--ui-accent)] text-[13px] text-white ${item.text ? 'px-3 py-2' : 'p-1'} ${failed ? 'opacity-70' : ''}`}>
+        {item.image && (
+          <div className={`relative h-40 w-56 max-w-full overflow-hidden rounded-lg ${item.text ? 'mb-1.5' : ''}`}>
+            {/* eslint-disable-next-line @next/next/no-img-element -- local blob: preview of the file being sent */}
+            <img src={item.image.url} alt="Image being sent" className="h-full w-full object-cover" />
+            {uploading && (
+              <div className="absolute inset-0 grid place-items-center bg-black/35">
+                <div className="flex flex-col items-center gap-1 text-white">
+                  <Loader2 size={20} className="animate-spin" />
+                  <span className="text-[11px] font-semibold tabular-nums">{item.progress}%</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {item.text && <p className="whitespace-pre-wrap break-words">{item.text}</p>}
+      </div>
+      <p className="mt-1 inline-flex items-center gap-1 text-[10.5px] text-muted-foreground">
+        {formatTime(item.createdAt)}
+        {failed ? <AlertCircle size={12} className="text-rose-600 dark:text-rose-400" aria-label="Not sent" /> : <Loader2 size={11} className="animate-spin" aria-label="Sending" />}
+      </p>
+      {failed && (
+        <div className="mt-0.5 flex items-center gap-2 text-[11.5px]">
+          <span className="text-rose-600 dark:text-rose-400">{item.error ?? 'Not sent.'}</span>
+          <button type="button" onClick={onRetry} className="rounded-full border border-rose-200 px-2.5 py-0.5 font-semibold text-rose-700 dark:border-rose-500/40 dark:text-rose-300">
+            Retry
+          </button>
+          <button type="button" onClick={onDiscard} aria-label="Discard message" className="grid h-6 w-6 place-items-center rounded-full text-muted-foreground">
+            <X size={13} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

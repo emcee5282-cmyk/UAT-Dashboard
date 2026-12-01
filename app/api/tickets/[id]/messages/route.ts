@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { ticketAttachments, ticketMessages, ticketReads, tickets } from '@/app/lib/db/schema';
+import { ticketAttachments, ticketMessages, tickets } from '@/app/lib/db/schema';
+import { ackTicketRead, markTeamRead } from '@/app/lib/ticketReadState';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permissions';
 import { isClosedStatus } from '@/app/lib/ticketKinds';
@@ -162,11 +163,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .update(tickets)
     .set(isStaff ? { staffLastViewedAt: new Date() } : { lastViewedAt: new Date() })
     .where(eq(tickets.id, ticketId));
-  const postedAt = new Date();
-  await db
-    .insert(ticketReads)
-    .values({ ticketId, userId: session.userId, side: isStaff ? 'staff' : 'leader', deliveredAt: postedAt, seenAt: postedAt })
-    .onConflictDoUpdate({ target: [ticketReads.ticketId, ticketReads.userId], set: { deliveredAt: postedAt, seenAt: postedAt } });
 
   // A staff reply on a still-Pending ticket counts as staff picking it up —
   // same auto-claim semantics as manually hitting "Mark Ongoing" (PATCH
@@ -208,6 +204,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // Everything from this message on, in the chat's shape (the same rows the
   // next after_id poll would return — merged by id, so never doubled).
   const posted = (await loadChatMessages({ ticketId, isStaff, afterId: created.id - 1, limit: 20 })).messages;
+
+  // The sender has obviously read everything up to what they just posted
+  // (incl. the system row their post produced). A settler's post also
+  // counts as the team having opened it.
+  const upTo = Math.max(created.id, ...posted.map((m) => m.id));
+  await ackTicketRead({ ticketId, userId: session.userId, side: isStaff ? 'staff' : 'leader', read: upTo });
+  if (isStaff) await markTeamRead(ticketId, session.userId, upTo);
 
   return NextResponse.json(
     {

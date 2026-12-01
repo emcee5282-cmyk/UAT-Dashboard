@@ -17,6 +17,8 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { markLeftThread, setThreadMounted } from '../queueCache';
 import { getCachedThread, setCachedThread } from '../threadCache';
+import { prepareImage, postWithTimeout, uploadTicketImage, validateImagePick } from '@/app/lib/ticketImageUpload';
+import { sendTicketAcks, type TicketAck } from '@/app/lib/ticketAckClient';
 import { useParams, useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import {
@@ -46,6 +48,7 @@ import {
   UserRoundCog,
   Users,
   X,
+  AlertCircle,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -78,6 +81,7 @@ type TicketDetail = {
   assignedTo: number | null;
   assigneeName: string | null;
   canSettle: boolean;
+  staffReadMessageId?: number | null;
 };
 
 type Message = {
@@ -103,7 +107,21 @@ type SystemEvent = { id: number; kind: string | null; message: string; createdAt
 
 // Leader-side readers only (the API filters) — ticks / "Seen by" on our
 // messages count these.
-type Reader = { userId: number; name: string; deliveredAt: string | null; seenAt: string | null };
+// Pointers are message ids (migration 0055); *At = when each last advanced.
+type Reader = { userId: number; name: string; deliveredId: number; readId: number; deliveredAt: string | null; seenAt: string | null };
+
+// A message this page is still sending (optimistic bubble). Not in
+// `messages` until the server has stored it (and its image).
+type OutItem = {
+  key: string;
+  text: string;
+  image: { file: File; url: string } | null;
+  attachmentId: number | null;
+  status: 'sending' | 'failed';
+  progress: number | null;
+  error: string | null;
+  createdAt: string;
+};
 
 type Note = {
   id: number;
@@ -137,8 +155,6 @@ const STATUS_META: Record<Status, { label: string; pill: string; dot: string }> 
 };
 
 const FINAL_STATUSES: Status[] = ['settled', 'rejected', 'closed_no_response'];
-const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const POLL_INTERVAL_MS = 4000;
 const NEAR_BOTTOM_THRESHOLD_PX = 150;
 const PAGE_SIZE = 30;
@@ -180,10 +196,12 @@ function initials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+// ✓ sent = stored on the server (it's in `messages`); ✓✓ delivered = a
+// leader's client rendered it and acked; blue ✓✓ = their read pointer
+// passed it. Only the leader's own client moves these (POST /api/tickets/ack).
 function receiptOf(m: Message, readers: Reader[]): Receipt {
-  const t = new Date(m.createdAt).getTime();
-  if (readers.some((r) => r.seenAt && new Date(r.seenAt).getTime() >= t)) return 'seen';
-  if (readers.some((r) => r.deliveredAt && new Date(r.deliveredAt).getTime() >= t)) return 'delivered';
+  if (readers.some((r) => r.readId >= m.id)) return 'seen';
+  if (readers.some((r) => r.deliveredId >= m.id)) return 'delivered';
   return 'sent';
 }
 
@@ -300,66 +318,7 @@ const LABEL = 'text-[11px] font-semibold uppercase tracking-[0.07em] text-[#6B72
 const ICON_BTN = 'tkd-b tkd-icon grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] border border-[#E7E9EE] bg-white text-[#4B5563] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#C3C9D4]';
 const PILL = 'self-center rounded-full bg-[#F1F3F5] px-[11px] py-1 text-center text-[12px] font-medium text-[#6B7280] dark:bg-[#1E2330] dark:text-[#9AA3B2]';
 
-type PendingImage = { file: File; url: string; uploadedId: number | null };
-
-// XHR (not fetch) so the upload can report progress.
-// Browser-made thumbnail (the VPS has no native image library) + the
-// original's pixel size, so the thread can reserve the image's box before it
-// loads. Best effort: any failure just uploads without them.
-const THUMB_MAX_PX = 600;
-
-async function makeThumbnail(file: File): Promise<{ thumb: Blob | null; width: number; height: number } | null> {
-  try {
-    const bitmap = await createImageBitmap(file);
-    const { width, height } = bitmap;
-    const scale = Math.min(1, THUMB_MAX_PX / Math.max(width, height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const thumb = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.8));
-    return { thumb: thumb && thumb.size <= 400 * 1024 ? thumb : null, width, height };
-  } catch {
-    return null;
-  }
-}
-
-async function uploadImage(ticketId: string, file: File, onProgress: (pct: number) => void, signal: AbortSignal): Promise<number> {
-  const extra = await makeThumbnail(file);
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/tickets/${ticketId}/attachments`);
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
-    };
-    xhr.onload = () => {
-      let data: { attachmentId?: number; error?: string } = {};
-      try {
-        data = JSON.parse(xhr.responseText);
-      } catch {}
-      if (xhr.status >= 200 && xhr.status < 300 && data.attachmentId) resolve(data.attachmentId);
-      else reject(new Error(data.error || 'Could not upload the image.'));
-    };
-    xhr.onerror = () => reject(new Error('Could not upload the image — check your connection.'));
-    signal.addEventListener('abort', () => xhr.abort());
-    xhr.onabort = () => reject(new DOMException('Aborted', 'AbortError'));
-    const form = new FormData();
-    form.append('file', file);
-    if (extra) {
-      form.append('width', String(extra.width));
-      form.append('height', String(extra.height));
-      if (extra.thumb) form.append('thumb', extra.thumb, 'thumb');
-    }
-    xhr.send(form);
-  });
-}
-
-function validateImage(file: File): string | null {
-  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) return 'Only PNG, JPEG, GIF or WebP images can be sent.';
-  if (file.size > MAX_IMAGE_BYTES) return 'Image is too large (max 5MB).';
-  return null;
-}
+type PendingImage = { file: File; url: string };
 
 // Dedupe by id and keep oldest→newest — every merge (pages, polls, our own
 // sends) goes through this, so a message can never appear twice. Unchanged
@@ -415,9 +374,13 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<PendingImage | null>(null);
-  const [uploadPct, setUploadPct] = useState<number | null>(null);
-  const [sending, setSending] = useState(false);
+  const [outbox, setOutbox] = useState<OutItem[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
+  // "Unread messages" divider: my own read pointer as it was when I opened
+  // the ticket (frozen while open), and the divider computed from it once
+  // the needed history is loaded.
+  const [readSnap, setReadSnap] = useState<number | null>(null);
+  const [divider, setDivider] = useState<{ id: number; count: number } | null | undefined>(undefined);
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [confirmSettleOpen, setConfirmSettleOpen] = useState(false);
@@ -453,6 +416,24 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   const messagesRef = useRef(messages);
   const hasMoreRef = useRef(hasMore);
   const dragDepth = useRef(0);
+  const dividerElRef = useRef<HTMLDivElement>(null);
+  const outboxRef = useRef(outbox);
+  useEffect(() => {
+    outboxRef.current = outbox;
+  }, [outbox]);
+  // Sends go out one at a time, in order.
+  const sendChain = useRef<Promise<void>>(Promise.resolve());
+  // Our own just-sent images: shown from the local file (no blank box while
+  // the server copy loads). Freed on unmount.
+  const [localImages, setLocalImages] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const localUrls = useRef<string[]>([]);
+  useEffect(() => {
+    const urls = localUrls.current;
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
+  // What this client has already acked (POST /api/tickets/ack).
+  const acked = useRef({ delivered: 0, opened: 0, read: 0 });
+  const readTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Final tickets get no new messages — polling only watches their status.
   useEffect(() => {
@@ -497,6 +478,9 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
         setNotes((prev) => (data.notes ? same(prev, data.notes as Note[]) : null));
         setEvents((prev) => same(prev, (data.events ?? []) as SystemEvent[]));
         setMeId(typeof data.meId === 'number' ? data.meId : null);
+        // Snapshot once per open. Someone who never opened this ticket
+        // falls back to the team's pointer (no divider over old history).
+        setReadSnap((prev) => prev ?? (Number(data.myReadId) || Number(data.ticket?.staffReadMessageId) || 0));
       })
       .catch((err) => {
         if (!isAbort(err)) setLoadError('Could not load this ticket. Try refreshing the page.');
@@ -614,16 +598,87 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     return () => io.disconnect();
   }, [threadLoaded, hasMore, loadOlder, chatReady]);
 
+  // Divider: once my read snapshot is known, make sure the first unread
+  // leader message is loaded (pull older pages if it's further back — up to
+  // 1,000 messages), then fix the divider for the rest of this open.
+  useEffect(() => {
+    if (readSnap == null || !threadLoaded || divider !== undefined) return;
+    let cancelled = false;
+    (async () => {
+      for (let i = 0; i < 5; i++) {
+        const first = messagesRef.current[0];
+        if (!first || first.id <= readSnap || !hasMoreRef.current) break;
+        await loadOlder(200);
+      }
+      if (cancelled) return;
+      const unread = messagesRef.current.filter((m) => m.senderRole === 'leader' && m.id > readSnap);
+      setDivider(unread.length > 0 ? { id: unread[0].id, count: unread.length } : null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [readSnap, threadLoaded, divider, loadOlder]);
+
+  const nearBottom = useCallback(() => {
+    const el = threadRef.current;
+    return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_THRESHOLD_PX;
+  }, []);
+
+  // Read receipt: the newest message has been on screen (scrolled to the
+  // bottom, tab visible) for ~1s → advance my read pointer.
+  const scheduleRead = useCallback(() => {
+    if (readTimer.current) return;
+    readTimer.current = setTimeout(() => {
+      readTimer.current = null;
+      const newest = messagesRef.current.at(-1)?.id ?? 0;
+      if (!initialScrollDone.current || document.visibilityState !== 'visible' || !nearBottom() || newest <= acked.current.read) return;
+      acked.current.read = newest;
+      void sendTicketAcks([{ ticketId: Number(ticketId), read: newest }]);
+    }, 1000);
+  }, [nearBottom, ticketId]);
+  useEffect(() => () => {
+    if (readTimer.current) clearTimeout(readTimer.current);
+  }, []);
+
+  // Delivered (rendered here) + opened (clears the team's unread dot) —
+  // after paint, tab visible, whenever newer messages are on the page.
+  useEffect(() => {
+    if (!threadLoaded || !chatReady) return;
+    const send = () => {
+      if (document.visibilityState !== 'visible') return;
+      const newest = messagesRef.current.at(-1)?.id ?? 0;
+      const ack: TicketAck = { ticketId: Number(ticketId) };
+      if (newest > acked.current.delivered) ack.delivered = acked.current.delivered = newest;
+      if (newest > acked.current.opened) ack.opened = acked.current.opened = newest;
+      if (ack.delivered || ack.opened) void sendTicketAcks([ack]);
+      scheduleRead();
+    };
+    const raf = requestAnimationFrame(send);
+    document.addEventListener('visibilitychange', send);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', send);
+    };
+  }, [messages, threadLoaded, chatReady, ticketId, scheduleRead]);
+
   // Scroll bookkeeping after each list change, before paint: first render →
-  // bottom (no animation); prepend → restore the reader's position
+  // the "Unread messages" divider if there is one, else the bottom (no
+  // animation); prepend → restore the reader's position
   // (newHeight − oldHeight + oldTop); append while at the bottom → follow.
   useLayoutEffect(() => {
     const el = threadRef.current;
     if (!el || messages.length === 0) return;
     if (!initialScrollDone.current) {
-      el.scrollTop = el.scrollHeight;
+      if (divider === undefined) return;
+      restoreScroll.current = null;
+      const d = dividerElRef.current;
+      if (d) {
+        el.scrollTop += d.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
       initialScrollDone.current = true;
-      wasNearBottomRef.current = true;
+      wasNearBottomRef.current = nearBottom();
       return;
     }
     if (restoreScroll.current) {
@@ -638,14 +693,15 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     }
     // chatReady: the chat card (and so threadRef) only mounts once the
     // ticket itself has loaded — messages can arrive first.
-  }, [messages, chatReady]);
+  }, [messages, outbox, chatReady, divider, nearBottom]);
 
   function handleThreadScroll() {
-    const el = threadRef.current;
-    if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_THRESHOLD_PX;
+    const near = nearBottom();
     wasNearBottomRef.current = near;
-    if (near) setNewPill(false);
+    if (near) {
+      setNewPill(false);
+      scheduleRead();
+    }
   }
 
   function scrollToBottom() {
@@ -671,13 +727,6 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     else messageEls.current.delete(id);
   }, []);
 
-  // "Seen" only counts while the tab is visible (explicit act: click into
-  // the thread or the reply box — never page load or a poll).
-  function markViewed() {
-    if (document.visibilityState !== 'visible') return;
-    fetch(`/api/tickets/${ticketId}/view`, { method: 'POST' }).catch(() => {});
-  }
-
   // Menus / popovers close on outside click.
   useEffect(() => {
     if (!menuOpen && !seenOpen) return;
@@ -699,58 +748,99 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
 
   function attachFile(file: File | null | undefined) {
     if (!file) return;
-    const problem = validateImage(file);
+    const problem = validateImagePick(file);
     if (problem) {
       setSendError(problem);
       return;
     }
     setSendError(null);
-    setPending({ file, url: URL.createObjectURL(file), uploadedId: null });
+    setPending({ file, url: URL.createObjectURL(file) });
     inputRef.current?.focus();
   }
 
   function clearPending() {
     setPending(null);
-    setUploadPct(null);
   }
 
-  async function handleSend() {
-    const text = draft.trim();
-    if ((!text && !pending) || sending) return;
-    setSending(true);
-    setSendError(null);
-    try {
-      let attachmentId = pending?.uploadedId ?? null;
-      if (pending && !attachmentId) {
-        setUploadPct(0);
-        attachmentId = await uploadImage(ticketId, pending.file, setUploadPct, abortRef.current.signal);
-        // Kept, so a failed send below retries without re-uploading.
-        const uploaded = attachmentId;
-        setPending((p) => (p ? { ...p, uploadedId: uploaded } : p));
+  const patchOut = useCallback((key: string, patch: Partial<OutItem>) => {
+    setOutbox((prev) => prev.map((o) => (o.key === key ? { ...o, ...patch } : o)));
+  }, []);
+
+  // One outbox item: compress + upload the image (watchdogs: 30s without
+  // progress / 3 min total), then post the message (30s). It only leaves the
+  // outbox — and becomes a real ✓ message — once the server has stored it.
+  const runSend = useCallback(
+    async (key: string) => {
+      const item = outboxRef.current.find((o) => o.key === key);
+      if (!item) return;
+      patchOut(key, { status: 'sending', error: null, progress: item.image && !item.attachmentId ? 0 : null });
+      try {
+        let attachmentId = item.attachmentId;
+        if (item.image && !attachmentId) {
+          const prepared = await prepareImage(item.image.file);
+          attachmentId = await uploadTicketImage(ticketId, prepared, (pct) => patchOut(key, { progress: pct }), abortRef.current.signal);
+          // Kept, so Retry after a failed post doesn't upload again.
+          patchOut(key, { attachmentId, progress: 100 });
+        }
+        const res = await postWithTimeout(`/api/tickets/${ticketId}/messages`, { message: item.text, ...(attachmentId ? { attachmentId } : {}) }, abortRef.current.signal);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not send your message.');
+        const created = data.message as Message | undefined;
+        if (item.image && created?.id) {
+          const { id } = created;
+          const url = item.image.url;
+          localUrls.current.push(url);
+          setLocalImages((prev) => new Map(prev).set(id, url));
+        }
+        if (wasNearBottomRef.current) stickToBottom.current = true;
+        setMessages((prev) => mergeMessages(prev, (data.messages ?? []) as Message[]));
+        setOutbox((prev) => prev.filter((o) => o.key !== key));
+        if (data.autoStatus) setTicket((prev) => (prev ? { ...prev, status: data.autoStatus } : prev));
+        loadMeta();
+      } catch (err) {
+        if (isAbort(err)) return;
+        patchOut(key, { status: 'failed', progress: null, error: err instanceof Error ? err.message : 'Could not send your message.' });
       }
-      const res = await fetch(`/api/tickets/${ticketId}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, ...(attachmentId ? { attachmentId } : {}) }),
-        signal: abortRef.current.signal,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not send your message.');
-      wasNearBottomRef.current = true;
-      stickToBottom.current = true;
-      setNewPill(false);
-      setMessages((prev) => mergeMessages(prev, (data.messages ?? []) as Message[]));
-      if (data.autoStatus) setTicket((prev) => (prev ? { ...prev, status: data.autoStatus } : prev));
-      setDraft('');
-      clearPending();
-      loadMeta();
-    } catch (err) {
-      if (isAbort(err)) return;
-      setSendError(err instanceof Error ? err.message : 'Could not send your message.');
-    } finally {
-      setUploadPct(null);
-      setSending(false);
-    }
+    },
+    [loadMeta, patchOut, ticketId]
+  );
+
+  const enqueueSend = useCallback(
+    (key: string) => {
+      sendChain.current = sendChain.current.then(() => runSend(key));
+    },
+    [runSend]
+  );
+
+  function handleSend() {
+    const text = draft.trim();
+    if (!text && !pending) return;
+    setSendError(null);
+    const item: OutItem = {
+      key: `out-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      text,
+      // Its own object URL — the composer's preview is freed when cleared.
+      image: pending ? { file: pending.file, url: URL.createObjectURL(pending.file) } : null,
+      attachmentId: null,
+      status: 'sending',
+      progress: pending ? 0 : null,
+      error: null,
+      createdAt: new Date().toISOString(),
+    };
+    outboxRef.current = [...outboxRef.current, item];
+    setOutbox(outboxRef.current);
+    wasNearBottomRef.current = true;
+    stickToBottom.current = true;
+    setNewPill(false);
+    setDraft('');
+    clearPending();
+    enqueueSend(item.key);
+  }
+
+  function discardOut(key: string) {
+    const item = outboxRef.current.find((o) => o.key === key);
+    if (item?.image) URL.revokeObjectURL(item.image.url);
+    setOutbox((prev) => prev.filter((o) => o.key !== key));
   }
 
   async function handleStatusChange(status: Status) {
@@ -895,7 +985,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   }
   const seenBy = lastSeenStaffMsg
     ? readers
-        .filter((r) => r.seenAt && new Date(r.seenAt).getTime() >= new Date(lastSeenStaffMsg!.createdAt).getTime())
+        .filter((r) => r.readId >= lastSeenStaffMsg!.id)
         .sort((a, b) => new Date(a.seenAt!).getTime() - new Date(b.seenAt!).getTime())
     : [];
 
@@ -1101,8 +1191,9 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                 <div
                   ref={threadRef}
                   onScroll={handleThreadScroll}
-                  onClick={markViewed}
-                  className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pb-2 pt-5 [overflow-anchor:none] md:px-7"
+                  className={`flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pb-2 pt-5 [overflow-anchor:none] md:px-7 ${
+                    threadLoaded && messages.length > 0 && divider === undefined ? 'invisible' : ''
+                  }`}
                 >
                   {/* Infinite scroll up: observed with a 300px margin (see the
                       IntersectionObserver effect). overflow-anchor is off so
@@ -1121,7 +1212,17 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                     const sameAsPrev = !showDay && !!prev && prev.senderRole === m.senderRole && prev.senderId === m.senderId;
                     return (
                       <Fragment key={m.id}>
+                        {divider?.id === m.id && (
+                          <div ref={dividerElRef} className="my-1.5 flex shrink-0 items-center gap-3" role="separator">
+                            <span className="h-px flex-1 bg-[#3390EC]/30" />
+                            <span className="rounded-full bg-[#3390EC]/10 px-3 py-1 text-[12px] font-semibold text-[#1E6FC4] dark:text-[#7DB8F2]">
+                              {divider.count === 1 ? '1 unread message' : `${divider.count} unread messages`}
+                            </span>
+                            <span className="h-px flex-1 bg-[#3390EC]/30" />
+                          </div>
+                        )}
                         <MessageRow
+                          localSrc={localImages.get(m.id) ?? null}
                           m={m}
                           showDay={showDay}
                           firstRow={i === 0}
@@ -1175,6 +1276,9 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                       </Fragment>
                     );
                   })}
+                  {outbox.map((o) => (
+                    <OutboxRow key={o.key} item={o} onRetry={() => enqueueSend(o.key)} onDiscard={() => discardOut(o.key)} />
+                  ))}
                 </div>
                 {newPill && (
                   <button
@@ -1182,7 +1286,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                     onClick={scrollToBottom}
                     className="tkd-b absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-[#2B59FF] px-3 py-1.5 text-[12px] font-semibold text-white shadow-[0_8px_20px_-8px_rgba(43,89,255,0.8)]"
                   >
-                    <ArrowDown size={14} /> New messages
+                    <ArrowDown size={14} /> New message
                   </button>
                 )}
               </div>
@@ -1207,22 +1311,11 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                         {/* eslint-disable-next-line @next/next/no-img-element -- local blob: preview of the picked file */}
                         <img src={pending.url} alt="Image to send" className="block h-16 w-16 rounded-[10px] object-cover" />
                         <div className="text-[12px] leading-[1.4] text-[#6B7280] dark:text-[#9AA3B2]">
-                          {uploadPct != null ? (
-                            <>
-                              Uploading… {uploadPct}%
-                              <div className="mt-1 h-1 w-32 overflow-hidden rounded-full bg-[#E7E9EE] dark:bg-[#262B38]">
-                                <div className="h-full bg-[#3390EC] transition-[width]" style={{ width: `${uploadPct}%` }} />
-                              </div>
-                            </>
-                          ) : (
-                            <>
-                              Image ready
-                              <br />
-                              Add a caption or press send
-                            </>
-                          )}
+                          Image ready
+                          <br />
+                          Add a caption or press send
                         </div>
-                        <button type="button" onClick={clearPending} disabled={sending} aria-label="Remove image" className="tkd-b tkd-icon grid h-[30px] w-[30px] place-items-center rounded-lg text-[#6B7280] disabled:opacity-40">
+                        <button type="button" onClick={clearPending} aria-label="Remove image" className="tkd-b tkd-icon grid h-[30px] w-[30px] place-items-center rounded-lg text-[#6B7280] disabled:opacity-40">
                           <X size={16} />
                         </button>
                       </div>
@@ -1256,7 +1349,6 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                         value={draft}
                         autoComplete="off"
                         onChange={(e) => setDraft(e.target.value)}
-                        onFocus={markViewed}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                             e.preventDefault();
@@ -1278,14 +1370,14 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                       <button
                         type="button"
                         onClick={handleSend}
-                        disabled={!hasDraft || sending}
+                        disabled={!hasDraft}
                         aria-label="Send message"
                         title="Send"
                         className={`tkd-b grid h-10 w-10 shrink-0 place-items-center rounded-full text-white ${
-                          hasDraft && !sending ? 'bg-[#3390EC] shadow-[0_6px_14px_-6px_rgba(51,144,236,0.9)]' : 'cursor-not-allowed bg-[#3390EC]/35 dark:bg-[#3390EC]/25'
+                          hasDraft ? 'bg-[#3390EC] shadow-[0_6px_14px_-6px_rgba(51,144,236,0.9)]' : 'cursor-not-allowed bg-[#3390EC]/35 dark:bg-[#3390EC]/25'
                         }`}
                       >
-                        {sending ? <Loader2 size={17} className="animate-spin" /> : <SendHorizontal size={17} strokeWidth={2} />}
+                        <SendHorizontal size={17} strokeWidth={2} />
                       </button>
                     </div>
                   </>
@@ -1415,6 +1507,7 @@ function captionImageStyle(m: Message): React.CSSProperties {
 // message or a page of older ones only renders the rows that changed.
 const MessageRow = memo(function MessageRow({
   m,
+  localSrc,
   showDay,
   firstRow,
   sameAsPrev,
@@ -1427,6 +1520,8 @@ const MessageRow = memo(function MessageRow({
   register,
 }: {
   m: Message;
+  // Our own just-sent image, from the local file (no reload, no blank box).
+  localSrc: string | null;
   showDay: boolean;
   firstRow: boolean;
   sameAsPrev: boolean;
@@ -1438,6 +1533,10 @@ const MessageRow = memo(function MessageRow({
   onOpenImage: (m: Message) => void;
   register: (id: number, el: HTMLElement | null) => void;
 }) {
+  // Soft shimmer until the image has loaded (older images have no
+  // thumbnail and can take a moment).
+  const [imgLoaded, setImgLoaded] = useState(!!localSrc);
+  const shimmer = imgLoaded ? '' : 'animate-pulse';
   const day = showDay ? <div className={`${PILL} ${firstRow ? '' : 'mt-2'}`}>{dayLabel(m.createdAt)}</div> : null;
   const ref = (el: HTMLElement | null) => register(m.id, el);
   if (m.senderRole === 'system') {
@@ -1452,7 +1551,7 @@ const MessageRow = memo(function MessageRow({
   }
   const isStaffMsg = m.senderRole === 'staff';
   const timeTitle = receipt ? `${RECEIPT_LABEL[receipt]} · ${formatDateTime(m.createdAt)}` : formatDateTime(m.createdAt);
-  const imgSrc = m.thumbUrl ?? m.attachmentUrl;
+  const imgSrc = localSrc ?? m.thumbUrl ?? m.attachmentUrl;
 
   // Image with no caption: no bubble, time pill on the image.
   if (m.attachmentUrl && !m.message) {
@@ -1462,9 +1561,9 @@ const MessageRow = memo(function MessageRow({
         <div ref={ref} className={`flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
           {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
           <div className="relative">
-            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className="tkd-img block cursor-zoom-in overflow-hidden rounded-[14px] bg-[#F1F3F5] dark:bg-[#1E2330]">
+            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block cursor-zoom-in overflow-hidden rounded-[14px] bg-[#E7E9EE] dark:bg-[#1E2330] ${shimmer}`}>
               {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
-              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" style={imageOnlyStyle(m)} className="block rounded-[14px] object-cover" />
+              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" onLoad={() => setImgLoaded(true)} style={imageOnlyStyle(m)} className={`block rounded-[14px] object-cover transition-opacity duration-200 ${imgLoaded ? 'opacity-100' : 'opacity-0'}`} />
             </button>
             <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-[3px] rounded-full bg-black/50 px-[7px] py-0.5 text-[11px] text-white" title={timeTitle}>
               {formatTime(m.createdAt)}
@@ -1488,9 +1587,9 @@ const MessageRow = memo(function MessageRow({
           } ${m.attachmentUrl ? 'w-[268px] max-w-full p-1' : 'px-3 pb-1.5 pt-[7px]'} ${isHit ? 'ring-2 ring-amber-300 dark:ring-amber-500/60' : ''}`}
         >
           {m.attachmentUrl && (
-            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className="tkd-img block w-full cursor-zoom-in overflow-hidden rounded-[11px_11px_6px_6px] bg-black/5">
+            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block w-full cursor-zoom-in overflow-hidden rounded-[11px_11px_6px_6px] bg-black/5 ${shimmer}`}>
               {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
-              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" style={captionImageStyle(m)} className="block w-full object-cover" />
+              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" onLoad={() => setImgLoaded(true)} style={captionImageStyle(m)} className={`block w-full object-cover transition-opacity duration-200 ${imgLoaded ? 'opacity-100' : 'opacity-0'}`} />
             </button>
           )}
           <div className={m.attachmentUrl ? 'px-2 pb-[3px] pt-[5px]' : ''}>
@@ -1509,6 +1608,56 @@ const MessageRow = memo(function MessageRow({
     </>
   );
 });
+
+// A message still being sent: right-aligned like ours, the local image with
+// its upload progress, a clock-spinner instead of ticks; failed → red icon,
+// the reason and Retry (re-uses an already finished upload).
+function OutboxRow({ item, onRetry, onDiscard }: { item: OutItem; onRetry: () => void; onDiscard: () => void }) {
+  const failed = item.status === 'failed';
+  const uploading = item.status === 'sending' && item.progress != null && item.progress < 100;
+  return (
+    <div className="mr-[7px] mt-1 flex max-w-[78%] flex-col items-end gap-1 self-end md:max-w-[62%]">
+      <div className={`tkd-tout min-w-0 rounded-[14px_14px_4px_14px] bg-[#E2F7CF] text-[14px] leading-[1.45] text-[#0B1220] dark:bg-[#24402E] dark:text-[#E8EAEE] ${item.image ? 'w-[268px] max-w-full p-1' : 'px-3 pb-1.5 pt-[7px]'} ${failed ? 'opacity-80' : ''}`}>
+        {item.image && (
+          <div className="relative overflow-hidden rounded-[11px_11px_6px_6px] bg-black/5">
+            {/* eslint-disable-next-line @next/next/no-img-element -- local blob: preview of the file being sent */}
+            <img src={item.image.url} alt="Image being sent" className="block max-h-[320px] w-full object-cover" />
+            {uploading && (
+              <div className="absolute inset-0 grid place-items-center bg-black/35">
+                <div className="flex flex-col items-center gap-1.5 text-white">
+                  <Loader2 size={22} className="animate-spin" />
+                  <span className="text-[12px] font-semibold tabular-nums">{item.progress}%</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        <div className={item.image ? 'px-2 pb-[3px] pt-[5px]' : ''}>
+          {item.text && <span className="whitespace-pre-wrap break-words">{item.text}</span>}
+          <span className="float-right -mb-0.5 ml-3 mt-1.5 inline-flex items-center gap-[3px] text-[11px] text-[#6B8F63] dark:text-[#9FC6A8]">
+            {formatTime(item.createdAt)}
+            {failed ? (
+              <AlertCircle size={14} className="text-rose-600 dark:text-rose-400" aria-label="Not sent" />
+            ) : (
+              <Loader2 size={12} className="animate-spin" aria-label="Sending" />
+            )}
+          </span>
+        </div>
+      </div>
+      {failed && (
+        <div className="flex items-center gap-2 text-[12px]">
+          <span className="text-rose-600 dark:text-rose-400">{item.error ?? 'Not sent.'}</span>
+          <button type="button" onClick={onRetry} className="tkd-b rounded-full border border-rose-200 bg-white px-2.5 py-0.5 font-semibold text-rose-700 dark:border-rose-500/40 dark:bg-transparent dark:text-rose-300">
+            Retry
+          </button>
+          <button type="button" onClick={onDiscard} aria-label="Discard message" className="tkd-b tkd-icon grid h-6 w-6 place-items-center rounded-full text-[#8A9099]">
+            <X size={13} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 // First-open placeholder (no cache yet) — bubble shapes, both sides.
 function ThreadSkeleton() {

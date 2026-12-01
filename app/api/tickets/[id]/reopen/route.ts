@@ -4,6 +4,7 @@ import { getDb } from '@/app/lib/db/client';
 import { leaders, ticketMessages, tickets, users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { ticketForCaller } from '@/app/lib/ticketAccess';
+import { ackTicketRead } from '@/app/lib/ticketReadState';
 
 // The leader reopens their own Closed – No response ticket → Ongoing
 // (assignee unchanged). Only that status — Settled / Rejected stay final.
@@ -38,5 +39,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .values({ ticketId: access.ticket.id, senderId: session.userId, senderRole: 'system', kind: 'reopened', message: `Reopened by ${name}.` })
     .returning();
 
+  await ackTicketRead({ ticketId: access.ticket.id, userId: session.userId, side: 'leader', read: logEntry.id });
   return NextResponse.json({ ticket: updated, message: logEntry }, { headers: { 'Cache-Control': 'no-store' } });
 }

@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { agents, leaders, ticketReads, tickets, users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permissions';
 import { leaderFacingStatus } from '@/app/lib/ticketKinds';
-import { loadChatMessages, loadSystemEvents, newestMessageAt } from '@/app/lib/ticketMessagesQuery';
+import { loadChatMessages, loadSystemEvents } from '@/app/lib/ticketMessagesQuery';
 import { listNotes } from '@/app/lib/ticketNotes';
 import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
 
@@ -17,9 +17,7 @@ import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusServic
 // error code.
 //
 // Images: messages carry attachmentUrl only, never bytes (see
-// app/lib/ticketAccess.ts). Read receipts: the one write this GET does is
-// ticket_reads.delivered_at, and only when the thread holds a message from
-// the other side newer than the stored value — not on every poll.
+// app/lib/ticketAccess.ts). Read-only (receipts: see below).
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await authorizeApi(request);
   if (auth instanceof NextResponse) return auth;
@@ -75,35 +73,43 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const messages = withoutThread ? undefined : (await loadChatMessages({ ticketId, isStaff, all: true })).messages;
   const events = withoutThread && isStaff ? await loadSystemEvents(ticketId) : undefined;
 
-  // Delivered: the newest person-typed message from the OTHER side. Only
-  // written when it's newer than what's stored (conditional upsert — the
-  // WHERE makes an up-to-date row a no-op).
-  const mySide = isStaff ? 'staff' : 'leader';
-  const newestFromOtherSide = await newestMessageAt(ticketId, [isStaff ? 'leader' : 'staff']);
-  if (newestFromOtherSide) {
-    await db
-      .insert(ticketReads)
-      .values({ ticketId, userId: session.userId, side: mySide, deliveredAt: new Date() })
-      .onConflictDoUpdate({
-        target: [ticketReads.ticketId, ticketReads.userId],
-        set: { deliveredAt: sql`now()` },
-        setWhere: sql`${ticketReads.deliveredAt} IS NULL OR ${ticketReads.deliveredAt} < ${newestFromOtherSide.toISOString()}::timestamptz`,
-      });
-  }
-
-  // Staff only: leader-side readers (ticks + "Seen by" on staff messages
-  // count these only) and, for settlers, the internal notes.
-  let readers: { userId: number; name: string; deliveredAt: Date | null; seenAt: Date | null }[] | undefined;
+  // Receipts by message id (app/lib/ticketReadState.ts). This GET writes
+  // nothing — delivered/read are acked by the recipient's client after it
+  // renders (POST /api/tickets/ack). myReadId = this person's own read
+  // pointer, for the chat's "Unread messages" divider. Staff get the
+  // leader-side readers (ticks + "Seen by"); a leader only gets the team's
+  // combined pointers (never names).
+  const readRows = await db
+    .select({
+      userId: ticketReads.userId,
+      side: ticketReads.side,
+      deliveredId: ticketReads.lastDeliveredMessageId,
+      readId: ticketReads.lastReadMessageId,
+      deliveredAt: ticketReads.deliveredAt,
+      seenAt: ticketReads.seenAt,
+      name: users.name,
+      username: users.username,
+      leaderName: leaders.name,
+    })
+    .from(ticketReads)
+    .innerJoin(users, eq(users.id, ticketReads.userId))
+    .leftJoin(leaders, eq(users.leaderId, leaders.id))
+    .where(eq(ticketReads.ticketId, ticketId));
+  const myReadId = readRows.find((r) => r.userId === session.userId)?.readId ?? 0;
+  let readers: { userId: number; name: string; deliveredId: number; readId: number; deliveredAt: Date | null; seenAt: Date | null }[] | undefined;
+  let teamReceipt: { deliveredId: number; readId: number } | undefined;
   let notes: Awaited<ReturnType<typeof listNotes>> | undefined;
   if (isStaff) {
-    const rows = await db
-      .select({ userId: ticketReads.userId, deliveredAt: ticketReads.deliveredAt, seenAt: ticketReads.seenAt, name: users.name, username: users.username, leaderName: leaders.name })
-      .from(ticketReads)
-      .innerJoin(users, eq(users.id, ticketReads.userId))
-      .leftJoin(leaders, eq(users.leaderId, leaders.id))
-      .where(and(eq(ticketReads.ticketId, ticketId), eq(ticketReads.side, 'leader')));
-    readers = rows.map((r) => ({ userId: r.userId, name: r.leaderName || r.name || r.username, deliveredAt: r.deliveredAt, seenAt: r.seenAt }));
+    readers = readRows
+      .filter((r) => r.side === 'leader')
+      .map((r) => ({ userId: r.userId, name: r.leaderName || r.name || r.username, deliveredId: r.deliveredId ?? 0, readId: r.readId ?? 0, deliveredAt: r.deliveredAt, seenAt: r.seenAt }));
     if (canSettle) notes = await listNotes(ticketId);
+  } else {
+    const staffRows = readRows.filter((r) => r.side === 'staff');
+    teamReceipt = {
+      deliveredId: Math.max(0, ...staffRows.map((r) => r.deliveredId ?? 0)),
+      readId: Math.max(0, ...staffRows.map((r) => r.readId ?? 0)),
+    };
   }
 
   // Same redaction boundary for the ticket row itself: a leader never
@@ -117,10 +123,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   void waitingAccumSeconds;
   const ticketForViewer = isStaff ? ticket : { ...leaderSafeTicket, status: leaderFacingStatus(ticket.status) };
 
-  // Deliberately no "mark as seen" write here — viewing is an explicit act,
-  // see POST /api/tickets/:id/view, fired only when the person clicks into
-  // the thread or reply box with the tab visible.
-
   return NextResponse.json(
     {
       ticket: {
@@ -131,7 +133,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       },
       ...(messages ? { messages } : {}),
       ...(events ? { events } : {}),
-      ...(isStaff ? { readers, meId: session.userId } : {}),
+      ...(isStaff ? { readers, meId: session.userId } : { teamReceipt }),
+      myReadId,
       ...(notes ? { notes } : {}),
     },
     { headers: { 'Cache-Control': 'no-store' } }

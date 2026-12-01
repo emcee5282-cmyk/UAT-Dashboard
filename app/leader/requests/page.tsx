@@ -11,6 +11,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { CheckCircle2, ChevronRight, Loader2, RefreshCw } from 'lucide-react';
 import LeaderBottomNav, { LEADER_NAV_PADDING } from '@/app/components/LeaderBottomNav';
+import { useListDeliveredAck } from '@/app/lib/ticketAckClient';
 import { LEADER_STATUS_STYLE, REQUEST_LABEL, formatAmount, isRequestTitle, leaderStatus, type LeaderStatus } from '@/app/lib/leaderRequests';
 
 type TicketRow = {
@@ -26,6 +27,7 @@ type TicketRow = {
   status: string;
   createdAt: string;
   hasUnread: boolean;
+  lastMessageId?: number | null;
 };
 
 const TICKET_LABEL: Record<string, string> = {
@@ -91,6 +93,7 @@ function LeaderRequestsContent() {
   useEffect(() => {
     fetchTickets();
   }, [fetchTickets]);
+  useListDeliveredAck(tickets);
 
   function load() {
     setLoading(true);

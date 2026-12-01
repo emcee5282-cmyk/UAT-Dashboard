@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { ticketReads, tickets } from '@/app/lib/db/schema';
+import { tickets } from '@/app/lib/db/schema';
+import { ackTicketRead, markTeamRead } from '@/app/lib/ticketReadState';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permissions';
 
@@ -32,11 +33,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // Per-person receipt (ticket_reads): this person has seen everything up to
   // now. The client only calls this while the tab is visible. Recorded for
   // every reader; the staff page counts leader-side rows for its ticks.
-  const now = new Date();
-  await db
-    .insert(ticketReads)
-    .values({ ticketId, userId: session.userId, side: isStaff ? 'staff' : 'leader', deliveredAt: now, seenAt: now })
-    .onConflictDoUpdate({ target: [ticketReads.ticketId, ticketReads.userId], set: { deliveredAt: now, seenAt: now } });
+  // Legacy endpoint (tabs opened before POST /api/tickets/ack existed):
+  // treated as "read everything".
+  await ackTicketRead({ ticketId, userId: session.userId, side: isStaff ? 'staff' : 'leader', read: 2147483647 });
 
   // ?receipt=1: the thread is open in a visible tab — counts as "seen" for
   // read ticks only. The unread markers below stay click-only, as before.
@@ -51,6 +50,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .update(tickets)
       .set(isStaff ? { staffLastViewedAt: new Date() } : { lastViewedAt: new Date() })
       .where(eq(tickets.id, ticketId));
+    if (isStaff) await markTeamRead(ticketId, session.userId);
   }
 
   return NextResponse.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });

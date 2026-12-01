@@ -1352,6 +1352,12 @@ export const tickets = pgTable(
     // *a* staff member looked at this since the leader last spoke," which
     // is what the staff queue's unread-from-leader sort needs.
     staffLastViewedAt: timestamp('staff_last_viewed_at', { withTimezone: true }),
+    // Team read pointer (migration 0055): newest message id a settling staff
+    // member had on screen when they opened the ticket. The queue's unread
+    // dot = a leader message with a higher id. staffReadBy/At = "Seen by".
+    staffReadMessageId: integer('staff_read_message_id'),
+    staffReadBy: integer('staff_read_by').references(() => users.id, { onDelete: 'set null' }),
+    staffReadAt: timestamp('staff_read_at', { withTimezone: true }),
     // Auto Waiting on leader / auto-close timers (migration 0053, see
     // app/lib/services/ticketAutoStatusService.ts). waitingSince = start of
     // the current Waiting on leader spell (NULL otherwise); closeWarningSentAt
@@ -1452,6 +1458,11 @@ export const ticketReads = pgTable(
     side: text('side').notNull(),
     deliveredAt: timestamp('delivered_at', { withTimezone: true }),
     seenAt: timestamp('seen_at', { withTimezone: true }),
+    // Migration 0055 — per-person pointers by message id, forward-only.
+    // deliveredAt / seenAt above = when each last advanced.
+    lastDeliveredMessageId: integer('last_delivered_message_id'),
+    lastReadMessageId: integer('last_read_message_id'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.ticketId, t.userId], name: 'ticket_reads_ticket_id_user_id_pk' })]
 );
