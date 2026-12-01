@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { getDb } from '@/app/lib/db/client';
 import { agents, leaders, ticketMessages, tickets, users } from '@/app/lib/db/schema';
@@ -182,6 +182,22 @@ export async function GET(request: NextRequest) {
     }
     return NextResponse.json({ tickets: result, meId: session.userId }, { headers: { 'Cache-Control': 'no-store' } });
   }
+
+  // Delivered (two grey ticks on the staff side): the leader's app has
+  // received the team's newest message — this list is what the leader
+  // portal loads/polls, so it counts even before they open the ticket.
+  // One conditional upsert; a ticket whose delivered_at is already newer
+  // than its latest staff message is left untouched (no write per poll).
+  await db.execute(sql`
+    INSERT INTO ticket_reads (ticket_id, user_id, side, delivered_at)
+    SELECT t.id, ${session.userId}, 'leader', now()
+    FROM tickets t
+    WHERE t.created_by = ${session.userId}
+      AND EXISTS (SELECT 1 FROM ticket_messages m WHERE m.ticket_id = t.id AND m.sender_role = 'staff')
+    ON CONFLICT (ticket_id, user_id) DO UPDATE SET delivered_at = now()
+    WHERE ticket_reads.delivered_at IS NULL
+       OR ticket_reads.delivered_at < (SELECT max(m.created_at) FROM ticket_messages m WHERE m.ticket_id = excluded.ticket_id AND m.sender_role = 'staff')
+  `);
 
   // Leader view: unread if the newest message wasn't the leader's own and
   // arrived after their last view. A leader must never learn who claimed
