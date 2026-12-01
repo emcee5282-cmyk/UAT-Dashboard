@@ -225,13 +225,13 @@ type HistoryEntry = { label: string; detail?: string; timestamp: string; actor: 
 // reassign, reopen routes and the auto-status sweep), parsed back here.
 // The source strings are fully controlled server-side.
 function deriveStatusHistory(ticket: TicketDetail, events: SystemEvent[]): HistoryEntry[] {
-  const leader = `${ticket.leaderName ?? 'Leader'} (leader)`;
+  const leader = ticket.leaderName ?? 'Leader';
   const entries: HistoryEntry[] = [{ label: 'Submitted', timestamp: ticket.createdAt, actor: leader, isStatus: true }];
   for (const m of events) {
     switch (m.kind) {
       case 'assigned': {
         const actor = m.message.match(/assigned to (.+)\.$/)?.[1] ?? 'Staff';
-        entries.push({ label: 'Ongoing', timestamp: m.createdAt, actor: `${actor} (staff)`, isStatus: true });
+        entries.push({ label: 'Ongoing', timestamp: m.createdAt, actor, isStatus: true });
         continue;
       }
       case 'leader_replied':
@@ -248,14 +248,14 @@ function deriveStatusHistory(ticket: TicketDetail, events: SystemEvent[]): Histo
         continue;
       case 'reassigned': {
         const r = m.message.match(/^Reassigned from (.+) to (.+) by (.+)\.$/);
-        entries.push({ label: 'Reassigned', detail: r ? `${r[1]} → ${r[2]}` : undefined, timestamp: m.createdAt, actor: r ? `${r[3]} (staff)` : 'staff', isStatus: false });
+        entries.push({ label: 'Reassigned', detail: r ? `${r[1]} → ${r[2]}` : undefined, timestamp: m.createdAt, actor: r ? r[3] : 'Staff', isStatus: false });
         continue;
       }
       case 'close_warning':
         continue;
     }
     const match = m.message.match(/^Status changed to (.+) by (.+)\.$/);
-    if (match) entries.push({ label: match[1], timestamp: m.createdAt, actor: `${match[2]} (staff)`, isStatus: true });
+    if (match) entries.push({ label: match[1], timestamp: m.createdAt, actor: match[2], isStatus: true });
   }
   return entries;
 }
