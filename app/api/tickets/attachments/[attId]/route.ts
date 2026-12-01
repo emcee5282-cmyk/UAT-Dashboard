@@ -11,6 +11,8 @@ import { LEADER_HIDDEN_KINDS } from '@/app/lib/ticketKinds';
 // whoever may open that ticket; an upload not yet sent in a message is
 // visible to its uploader only. Bytes never change for an id, so the
 // browser may cache it for good (private: it's behind a login).
+// ?thumb=1 serves the upload's thumbnail (falls back to the full image when
+// there is none — older uploads and legacy inline images).
 const NOT_FOUND = () => NextResponse.json({ error: 'Not found' }, { status: 404 });
 
 function imageResponse(body: Buffer, mimeType: string) {
@@ -51,5 +53,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (att.messageId == null && att.uploadedBy !== session.userId) return NOT_FOUND();
   const access = await ticketForCaller(session, att.ticketId);
   if (!access) return NOT_FOUND();
+  if (request.nextUrl.searchParams.get('thumb') === '1' && att.thumbData && att.thumbMimeType) {
+    return imageResponse(att.thumbData, att.thumbMimeType);
+  }
   return imageResponse(att.data, att.mimeType);
 }

@@ -5,8 +5,45 @@ import { ticketAttachments, ticketMessages, ticketReads, tickets } from '@/app/l
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permissions';
 import { isClosedStatus } from '@/app/lib/ticketKinds';
-import { withAttachmentUrl } from '@/app/lib/ticketAccess';
+import { ticketForCaller } from '@/app/lib/ticketAccess';
+import { loadChatMessages } from '@/app/lib/ticketMessagesQuery';
 import { leaveWaitingFields } from '@/app/lib/services/ticketAutoStatusService';
+
+// Cursor-paged chat (id cursors, never offset):
+//   ?limit=30              latest 30
+//   ?before_id=X&limit=30  30 older than X
+//   ?after_id=Y            everything newer than Y (polling; up to 200)
+// → { messages: [...oldest→newest], has_more } — has_more means "more
+// older" for latest/before_id and "more newer" for after_id. Same access
+// rule and leader redaction as GET /api/tickets/:id; no image bytes.
+export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const auth = await authorizeApi(request);
+  if (auth instanceof NextResponse) return auth;
+  const access = await ticketForCaller(auth.session, Number((await params).id));
+  if (!access) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+
+  const sp = request.nextUrl.searchParams;
+  const num = (k: string) => {
+    const v = sp.get(k);
+    if (v == null || v === '') return undefined;
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 ? n : NaN;
+  };
+  const beforeId = num('before_id');
+  const afterId = num('after_id');
+  const limit = num('limit');
+  if ([beforeId, afterId, limit].some((n) => Number.isNaN(n)) || (beforeId != null && afterId != null)) {
+    return NextResponse.json({ error: 'Use before_id or after_id (whole numbers), not both.' }, { status: 400 });
+  }
+  const page = await loadChatMessages({
+    ticketId: access.ticket.id,
+    isStaff: access.isStaff,
+    beforeId,
+    afterId,
+    limit: afterId != null ? (limit ?? 200) : limit,
+  });
+  return NextResponse.json({ messages: page.messages, has_more: page.hasMore }, { headers: { 'Cache-Control': 'no-store' } });
+}
 
 // Messages are a permanent record: nobody can delete one, from any page.
 export function DELETE() {
@@ -168,8 +205,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     });
   }
 
+  // Everything from this message on, in the chat's shape (the same rows the
+  // next after_id poll would return — merged by id, so never doubled).
+  const posted = (await loadChatMessages({ ticketId, isStaff, afterId: created.id - 1, limit: 20 })).messages;
+
   return NextResponse.json(
-    { message: withAttachmentUrl(created), statusLogMessage, autoStatus: statusLogMessage ? 'ongoing' : null },
+    {
+      message: posted.find((m) => m.id === created.id) ?? created,
+      statusLogMessage: statusLogMessage ? (posted.find((m) => m.id === statusLogMessage.id) ?? statusLogMessage) : null,
+      // Same shape as GET .../messages, for the paged chat to merge by id.
+      messages: posted,
+      autoStatus: statusLogMessage ? 'ongoing' : null },
     { headers: { 'Cache-Control': 'no-store' } }
   );
 }

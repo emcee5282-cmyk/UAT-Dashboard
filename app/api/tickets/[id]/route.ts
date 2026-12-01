@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { agents, leaders, ticketMessages, ticketReads, tickets, users } from '@/app/lib/db/schema';
+import { agents, leaders, ticketReads, tickets, users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, canViewQueueTicket } from '@/app/lib/auth/permissions';
-import { LEADER_HIDDEN_KINDS, leaderFacingMessageText, leaderFacingStatus } from '@/app/lib/ticketKinds';
-import { withAttachmentUrl } from '@/app/lib/ticketAccess';
+import { leaderFacingStatus } from '@/app/lib/ticketKinds';
+import { loadChatMessages, loadSystemEvents, newestMessageAt } from '@/app/lib/ticketMessagesQuery';
 import { listNotes } from '@/app/lib/ticketNotes';
 import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
 
@@ -68,40 +68,18 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     }
   }
 
-  const rawMessages = await db
-    .select()
-    .from(ticketMessages)
-    .where(eq(ticketMessages.ticketId, ticketId))
-    .orderBy(asc(ticketMessages.createdAt), asc(ticketMessages.id));
-
-  // A leader must never learn which staff member claimed their ticket —
-  // redacted here, server-side, so the name never leaves in the JSON
-  // response at all (not just hidden by the client's render logic, which a
-  // network-tab inspection would defeat). Staff/admin get the row as-is,
-  // now including a resolved senderName (for the message-bubble avatar/name
-  // treatment) — gated behind the same isStaff check as everything else on
-  // this redaction boundary, so a leader caller never receives it either.
-  let messages;
-  if (isStaff) {
-    const senderIds = [...new Set(rawMessages.filter((m) => m.senderRole !== 'system').map((m) => m.senderId))];
-    const senderUsers =
-      senderIds.length > 0 ? await db.select({ id: users.id, name: users.name, username: users.username }).from(users).where(inArray(users.id, senderIds)) : [];
-    const senderNameById = new Map(senderUsers.map((u) => [u.id, u.name || u.username]));
-    messages = rawMessages.map((m) => ({ ...withAttachmentUrl(m), senderName: m.senderRole === 'system' ? null : (senderNameById.get(m.senderId) ?? null) }));
-  } else {
-    messages = rawMessages
-      .filter((m) => !(m.kind && LEADER_HIDDEN_KINDS.has(m.kind)))
-      .map((m) => ({ ...withAttachmentUrl(m), message: leaderFacingMessageText(m.kind, m.message) }));
-  }
+  // ?messages=none (the staff chat, which pages messages through GET
+  // .../messages): no thread — just the system rows the status history
+  // needs. Otherwise the whole thread (the leader page), byte-free.
+  const withoutThread = request.nextUrl.searchParams.get('messages') === 'none';
+  const messages = withoutThread ? undefined : (await loadChatMessages({ ticketId, isStaff, all: true })).messages;
+  const events = withoutThread && isStaff ? await loadSystemEvents(ticketId) : undefined;
 
   // Delivered: the newest person-typed message from the OTHER side. Only
   // written when it's newer than what's stored (conditional upsert — the
   // WHERE makes an up-to-date row a no-op).
   const mySide = isStaff ? 'staff' : 'leader';
-  let newestFromOtherSide: Date | null = null;
-  for (const m of rawMessages) {
-    if (m.senderRole !== 'system' && m.senderRole !== mySide) newestFromOtherSide = m.createdAt;
-  }
+  const newestFromOtherSide = await newestMessageAt(ticketId, [isStaff ? 'leader' : 'staff']);
   if (newestFromOtherSide) {
     await db
       .insert(ticketReads)
@@ -151,7 +129,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         shopCodes: (ticket.shopIds ?? []).map((id) => agentById.get(id) ?? String(id)),
         ...(isStaff ? { leaderName, submittedByUsername, assigneeName, canSettle } : {}),
       },
-      messages,
+      ...(messages ? { messages } : {}),
+      ...(events ? { events } : {}),
       ...(isStaff ? { readers, meId: session.userId } : {}),
       ...(notes ? { notes } : {}),
     },

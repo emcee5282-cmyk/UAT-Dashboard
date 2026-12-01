@@ -1404,6 +1404,8 @@ export const ticketMessages = pgTable(
   },
   (t) => [
     index('ticket_messages_ticket_id_idx').on(t.ticketId),
+    // Cursor pagination (latest N / before_id / after_id), migration 0054.
+    index('ticket_messages_ticket_id_id_idx').on(t.ticketId, t.id),
   ]
 );
 
@@ -1428,6 +1430,12 @@ export const ticketAttachments = pgTable(
     fileName: text('file_name'),
     sizeBytes: integer('size_bytes').notNull(),
     data: bytea('data').notNull(),
+    // Browser-made thumbnail + original pixel size (migration 0054); null
+    // for older uploads — the chat then shows the full image in a fixed box.
+    thumbData: bytea('thumb_data'),
+    thumbMimeType: text('thumb_mime_type'),
+    width: integer('width'),
+    height: integer('height'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('ticket_attachments_ticket_id_idx').on(t.ticketId)]

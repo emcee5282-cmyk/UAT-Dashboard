@@ -11,6 +11,12 @@ import { ticketForCaller } from '@/app/lib/ticketAccess';
 // only — no SVG (it can carry script), served back with nosniff.
 const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const MAX_BYTES = 5 * 1024 * 1024;
+// Optional browser-made thumbnail (multipart "thumb") + the original's
+// pixel size ("width"/"height") — the chat reserves the image's box from
+// these, so nothing shifts as it loads. Ignored if malformed.
+const THUMB_TYPES = ['image/jpeg', 'image/webp', 'image/png'];
+const MAX_THUMB_BYTES = 400 * 1024;
+const MAX_DIMENSION = 20000;
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await authorizeApi(request);
@@ -25,10 +31,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
 
   let file: File | null = null;
+  let thumb: File | null = null;
+  let width: number | null = null;
+  let height: number | null = null;
   try {
     const form = await request.formData();
     const value = form.get('file');
     file = value instanceof File ? value : null;
+    const t = form.get('thumb');
+    thumb = t instanceof File && THUMB_TYPES.includes(t.type) && t.size > 0 && t.size <= MAX_THUMB_BYTES ? t : null;
+    const w = Number(form.get('width'));
+    const h = Number(form.get('height'));
+    if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 && w <= MAX_DIMENSION && h <= MAX_DIMENSION) {
+      width = w;
+      height = h;
+    }
   } catch {
     return NextResponse.json({ error: 'Invalid upload.' }, { status: 400 });
   }
@@ -48,6 +65,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       fileName: (file.name || 'image').slice(0, 255),
       sizeBytes: data.length,
       data,
+      thumbData: thumb ? Buffer.from(await thumb.arrayBuffer()) : null,
+      thumbMimeType: thumb ? thumb.type : null,
+      width,
+      height,
     })
     .returning({ id: ticketAttachments.id });
 
