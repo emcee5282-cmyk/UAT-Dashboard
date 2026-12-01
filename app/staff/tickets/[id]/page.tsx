@@ -270,7 +270,7 @@ const TKD_CSS = `
 .tkd .tkd-note:hover{border-color:#F0C96B;box-shadow:0 4px 12px -8px rgba(146,64,14,.35)}
 .tkd .tkd-img{transition:transform .15s ease,box-shadow .15s ease}
 .tkd .tkd-img:hover{transform:translateY(-2px);box-shadow:0 10px 20px -12px rgba(11,18,32,.35)}
-.tkd :focus-visible{outline:2px solid #2B59FF;outline-offset:2px}
+.tkd button:focus-visible,.tkd a:focus-visible{outline:2px solid #2B59FF;outline-offset:2px}
 .tkd .tkd-tin,.tkd .tkd-tout{position:relative}
 .tkd .tkd-tin::before,.tkd .tkd-tout::before{content:"";position:absolute;bottom:0;width:8px;height:13px}
 .tkd .tkd-tin::before{left:-7px;background:#F1F3F5;clip-path:polygon(100% 0,100% 100%,0 100%)}
