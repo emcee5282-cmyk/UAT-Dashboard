@@ -23,7 +23,8 @@ import { useI18n } from './i18n';
 import { markTicketReadLocal, refreshTicketRow, useShops, type TicketRow, type TicketStatus } from './store';
 import { popLayer, pushLayer } from './backStack';
 import { useAgent } from './AgentShell';
-import { ISSUES, StatusBadge, isClosed, sentAt, timeOf } from './ticketDisplay';
+import { ISSUES, REPLACE_REASONS, StatusBadge, isClosed, sentAt, ticketIconOf, timeOf } from './ticketDisplay';
+import { formatAmount } from '@/app/lib/leaderRequests';
 import { ActionSheet, ImageViewer, OverlayScrollbar, ReplyQuote, downloadImage, useBubbleGestures, type ReplyPreview } from './ChatExtras';
 import type { G } from './i18n';
 
@@ -50,6 +51,9 @@ type Ticket = Pick<TicketRow, 'id' | 'title' | 'issueType' | 'requestAmount' | '
   status: TicketStatus;
   details: string | null;
   agentCodes: string[];
+  dailyLimit: string | null;
+  limitDuration: 'day_shift' | '24_hours' | null;
+  numShops: number | null;
   shopCodes: string[];
 };
 type Thread = { messages: Msg[]; hasMore: boolean };
@@ -68,7 +72,7 @@ const mergeById = (a: Msg[], b: Msg[]) => {
 };
 
 export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: number | null; open: boolean; onBack: () => void; onCreateNew: () => void }) {
-  const { g } = useI18n();
+  const { g, t } = useI18n();
   const { toast } = useAgent();
   const canRaise = useCan('tickets.raise');
   const shops = useShops();
@@ -82,6 +86,8 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   const [input, setInput] = useState('');
   const [outbox, setOutbox] = useState<Out[]>([]);
   const [sheet, setSheet] = useState(false);
+  const [shopQ, setShopQ] = useState('');
+  const [showAllShops, setShowAllShops] = useState(false);
   // Messenger-style: quoted reply, long-press menu, full-screen photo
   const [replyingTo, setReplyingTo] = useState<Msg | null>(null);
   const [menuFor, setMenuFor] = useState<Msg | null>(null);
@@ -452,7 +458,6 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     if (!w || messages.some((m) => m.senderRole === 'leader' && m.id > w.id)) return null;
     return Math.max(0, Math.ceil((new Date(w.createdAt).getTime() + CLOSE_WARNING_MINUTES * 60000 - now) / 60000));
   })();
-  const multi = shopInfo.length > 1;
 
   const titleKey = !ticket
     ? ''
@@ -462,6 +467,55 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
           return m ? g(m.key) : ticket.issueType || g('tOthers');
         })()
       : g({ shop_replacement: 'tReplace', adding_new_account: 'tAdd', settlement_request: 'tSettlement', topup_request: 'tTopup' }[ticket.title]);
+
+  // Header strip + "Ticket info" sheet (Shops / Details; no status history)
+  const team = ticket ? (ticket.title === 'agent_concern' ? 'Operations Team' : 'Account Team') : '';
+  const lineText = [...new Set(shopInfo.map((s) => s.line).filter((l): l is string => !!l))].map((l) => g(l)).join(', ');
+  const shopsLabel = !ticket
+    ? ''
+    : ticket.title === 'adding_new_account'
+      ? g('nShops', ticket.numShops ?? 0)
+      : shopInfo.length === 1
+        ? shopInfo[0].id
+        : shopInfo.length > 1
+          ? g('nShops', shopInfo.length)
+          : '';
+  const typeName = !ticket
+    ? ''
+    : { agent_concern: t('concern'), shop_replacement: t('replace'), adding_new_account: t('add'), settlement_request: g('tSettlement'), topup_request: g('tTopup') }[ticket.title];
+  const replaceReason = ticket?.title === 'shop_replacement' && ticket.issueType ? (REPLACE_REASONS.find((r) => r.v === ticket.issueType)?.key ?? null) : null;
+  const detailRows: [string, string][] = !ticket
+    ? []
+    : [
+        [g('team'), team],
+        [g('typeL'), typeName],
+        ...(ticket.title === 'agent_concern' ? ([[g('issueL'), titleKey]] as [string, string][]) : []),
+        ...(ticket.title === 'shop_replacement' && ticket.issueType ? ([[g('reasonL'), replaceReason ? t(replaceReason) : ticket.issueType]] as [string, string][]) : []),
+        ...(ticket.title === 'adding_new_account'
+          ? ([
+              [g('dailyLimitL'), 'BDT ' + formatAmount(ticket.dailyLimit)],
+              [g('durationL'), ticket.limitDuration === 'day_shift' ? t('dayShift') : ticket.limitDuration === '24_hours' ? t('h24') : '—'],
+              [g('numShopsL'), String(ticket.numShops ?? '—')],
+            ] as [string, string][])
+          : []),
+        ...(ticket.requestAmount
+          ? ([
+              [g('wallet'), ticket.requestWallet || '—'],
+              [g('amountL'), 'BDT ' + formatAmount(ticket.requestAmount)],
+            ] as [string, string][])
+          : []),
+        ...(lineText ? ([[g('lineL'), lineText]] as [string, string][]) : []),
+        [g('sent'), sentAt(ticket.createdAt)],
+      ];
+  const SHOPS_PREVIEW = 3;
+  const shopMatches = shopQ.trim() ? shopInfo.filter((s) => s.id.toLowerCase().includes(shopQ.trim().toLowerCase())) : shopInfo;
+  const shopsShown = shopQ.trim() || showAllShops ? shopMatches : shopMatches.slice(0, SHOPS_PREVIEW);
+  const copy = (text: string) => {
+    void navigator.clipboard?.writeText(text).then(
+      () => toast(g('copied')),
+      () => {}
+    );
+  };
 
   // one thread row: system pill or a chat bubble
   const renderRow = (m: Msg) => {
@@ -495,6 +549,8 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   };
 
   function openSheet() {
+    setShopQ('');
+    setShowAllShops(false);
     setSheet(true);
     pushLayer('bs', () => {
       setSheet(false);
@@ -516,8 +572,11 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
             <Svg inner={I.back} size={20} sw={2.3} join />
           </button>
           <div className="td-h">
-            <b id="tdTitle">{titleKey}</b>
-            <span>{id != null ? formatTicketId(id) : ''}</span>
+            <b id="tdTitle">{id != null ? formatTicketId(id) : ''}</b>
+            <span className="td-sub">
+              {ticket && <Svg inner={ticketIconOf(ticket).icon} size={13} />}
+              {titleKey}
+            </span>
           </div>
           <div className="td-tags">
             {ticket && ticket.priority === 'urgent' && !closed && <span className="badge b-urgent">{g('urgent')}</span>}
@@ -525,51 +584,33 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
           </div>
         </header>
 
-        {/* Pinned: what this ticket is about stays visible while scrolling */}
+        {/* Pinned strip: what this ticket is about; Details opens the Ticket info sheet */}
         {ticket && (
-          <div className="td-pin">
-          <div className="td-info">
-            {!multi ? (
-              <>
-                <div className="ti-row">
-                  <span>{g('shop')}</span>
-                  <b className="mono">{shopInfo[0]?.id || '—'}</b>
-                </div>
-                <div className="ti-row">
-                  <span>{g('wallet')}</span>
-                  <b>
-                    {shopInfo[0]?.wallet || '—'}
-                    {shopInfo[0]?.line ? ' · ' + g(shopInfo[0].line) : ''}
+          <button type="button" className="td-strip" onClick={openSheet}>
+            <Svg inner={I.info} size={16} />
+            <span className="td-strip-t">
+              {[
+                shopsLabel ? (
+                  <b key="s" className={shopInfo.length === 1 && ticket.title !== 'adding_new_account' ? 'mono' : undefined}>
+                    {shopsLabel}
                   </b>
-                </div>
-                <div className="ti-row">
-                  <span>{g('sent')}</span>
-                  <b>{sentAt(ticket.createdAt)}</b>
-                </div>
-              </>
-            ) : (
-              <div className="ti-multi">
-                <div className="ti-hd">
-                  <span>{g('nShops', shopInfo.length)}</span>
-                  <button className="ti-all" onClick={openSheet}>
-                    {g('viewAll')}
-                    <Svg inner={I.chevRight} size={13} sw={2.6} />
-                  </button>
-                </div>
-                <div className="ti-chips">
-                  {shopInfo.slice(0, 3).map((s) => (
-                    <span key={s.id}>{s.id}</span>
-                  ))}
-                  {shopInfo.length > 3 && (
-                    <span className="more" onClick={openSheet}>
-                      {g('moreN', shopInfo.length - 3)}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-          </div>
+                ) : null,
+                lineText || null,
+                team,
+              ]
+                .filter(Boolean)
+                .map((part, i) => (
+                  <span key={i}>
+                    {i > 0 && ' · '}
+                    {part}
+                  </span>
+                ))}
+            </span>
+            <span className="td-strip-more">
+              {g('tDetails')}
+              <Svg inner={I.chevRight} size={13} sw={2.6} />
+            </span>
+          </button>
         )}
 
         {/* scroll area + Messenger-style overlay scrollbar */}
@@ -709,22 +750,62 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
       </div>
 
       <div className={`bs-bg${sheet ? ' open' : ''}`} onClick={closeSheet} />
-      <div className={`bs${sheet ? ' open' : ''}`} role="dialog" aria-modal="true" aria-labelledby="bsT">
+      <div className={`bs ix${sheet ? ' open' : ''}`} role="dialog" aria-modal="true" aria-labelledby="bsT">
         <div className="bs-grab" />
-        <div className="bs-head">
-          <b id="bsT">{g('shopsInTicket')}</b>
-          <span>{g('nShops', shopInfo.length)}</span>
+        <div className="ix-head">
+          <b id="bsT">{g('ticketInfo')}</b>
+          <button type="button" aria-label="Close" onClick={closeSheet}>
+            <Svg inner={I.x} size={16} sw={2.4} />
+          </button>
         </div>
         <div className="bs-list">
-          {shopInfo.map((s) => (
-            <div key={s.id} className="bs-row">
-              <b>{s.id}</b>
-              <span className="w">
-                {s.wallet && <i className={`w-${s.wallet.split(',')[0].trim().toLowerCase()}`} />}
-                {s.wallet || '—'}
-              </span>
+          {shopInfo.length > 0 && (
+            <section className="ix-sec">
+              <div className="ix-lbl">
+                <span>{g('shopsN', shopInfo.length)}</span>
+                <button type="button" onClick={() => copy(shopInfo.map((s) => s.id).join('\n'))}>
+                  <Svg inner={I.copy} size={13} join />
+                  {g('copyAll')}
+                </button>
+              </div>
+              {shopInfo.length > SHOPS_PREVIEW && (
+                <label className="ix-find">
+                  <Svg inner={I.search} size={14} sw={2.2} />
+                  <input autoComplete="off" placeholder={g('findShop')} value={shopQ} onChange={(e) => setShopQ(e.target.value)} />
+                </label>
+              )}
+              <div className="ix-shops">
+                {shopsShown.map((s) => (
+                  <div key={s.id} className="ix-shop">
+                    <b>{s.id}</b>
+                    <span>{s.wallet || '—'}</span>
+                    <button type="button" className="ix-copy" aria-label={`${g('copy')} ${s.id}`} onClick={() => copy(s.id)}>
+                      <Svg inner={I.copy} size={14} join />
+                    </button>
+                  </div>
+                ))}
+                {shopsShown.length === 0 && <div className="ix-none">{g('noShops')}</div>}
+              </div>
+              {!shopQ.trim() && !showAllShops && shopInfo.length > SHOPS_PREVIEW && (
+                <button type="button" className="ix-more" onClick={() => setShowAllShops(true)}>
+                  {g('showAllShops', shopInfo.length)} (+{shopInfo.length - SHOPS_PREVIEW})
+                </button>
+              )}
+            </section>
+          )}
+          <section className="ix-sec">
+            <div className="ix-lbl">
+              <span>{g('tDetails')}</span>
             </div>
-          ))}
+            <dl className="ix-dl">
+              {detailRows.map(([k, v]) => (
+                <div key={k}>
+                  <dt>{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
         </div>
       </div>
 

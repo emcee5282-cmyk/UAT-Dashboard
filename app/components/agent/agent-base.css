@@ -93,8 +93,6 @@
 .agent-app .td-unread{display:flex;align-items:center;gap:10px;margin:8px 2px 2px;color:var(--brand);font-size:11.5px;font-weight:700}
 .agent-app .td-unread::before,.agent-app .td-unread::after{content:"";flex:1;height:1px;background:var(--brand);opacity:.35}
 .agent-app .td-unread span{flex:none;padding:3px 10px;border-radius:999px;background:var(--brand-soft)}
-/* Pinned ticket info (Shop / Wallet / Sent) between header and chat */
-.agent-app .td-pin{flex:none;padding:10px 14px;background:var(--bg);border-bottom:1px solid var(--line)}
 /* Telegram-style ↓ jump-to-latest button */
 .agent-app .td-jumpdown{position:absolute;right:14px;bottom:10px;width:42px;height:42px;border-radius:50%;border:1px solid var(--line);
   background:var(--surface);color:var(--ink-2);display:grid;place-items:center;box-shadow:0 6px 18px -6px rgba(15,23,42,.35);animation:ag-pop-in .16s ease}
@@ -113,3 +111,42 @@
 .agent-app .td-sb.drag .td-sb-thumb{cursor:grabbing}
 [data-theme="dark"] .agent-app .td-sb-thumb{background:rgba(255,255,255,.3)}
 [data-theme="dark"] .agent-app .td-sb.drag .td-sb-thumb,[data-theme="dark"] .agent-app .td-sb-thumb:hover{background:rgba(255,255,255,.5)}
+/* ---------- Chat header: ticket ID + type, info strip, "Ticket info" sheet ---------- */
+.agent-app .td-h b{font:700 16.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.2px}
+.agent-app .td-h .td-sub{display:flex;align-items:center;gap:5px;margin-top:2px;font:500 12.5px var(--ag-ff);color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-app .td-h .td-sub svg{flex:none}
+.agent-app .td-strip{flex:none;display:flex;align-items:center;gap:8px;width:100%;padding:10px 14px;border:0;border-bottom:1px solid var(--line);
+  background:var(--fill-2);color:var(--ink-2);font:400 13px var(--ag-ff);text-align:left;cursor:pointer}
+.agent-app .td-strip:active{background:var(--fill)}
+.agent-app .td-strip > svg{flex:none;color:var(--brand)}
+.agent-app .td-strip-t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-app .td-strip-t b{font-weight:700;color:var(--ink)}
+.agent-app .td-strip-t b.mono{font-weight:600;font-size:12.5px}
+.agent-app .td-strip-more{flex:none;display:inline-flex;align-items:center;gap:2px;color:var(--brand);font-weight:600;font-size:12.5px}
+/* Ticket info sheet (design .bs) */
+.agent-app .bs.ix{padding-bottom:calc(env(safe-area-inset-bottom) + 14px)}
+.agent-app .ix-head{display:flex;justify-content:space-between;align-items:center;padding:2px 16px 6px}
+.agent-app .ix-head b{font-size:18px;font-weight:800;letter-spacing:-.2px}
+.agent-app .ix-head button{width:34px;height:34px;border:0;border-radius:50%;background:var(--fill);color:var(--ink);display:grid;place-items:center}
+.agent-app .ix-sec{padding:4px 16px 10px}
+.agent-app .ix-lbl{display:flex;justify-content:space-between;align-items:center;margin:8px 0 8px;font-size:11px;font-weight:700;letter-spacing:.8px;
+  text-transform:uppercase;color:var(--faint)}
+.agent-app .ix-lbl button{border:0;background:none;padding:0;display:inline-flex;align-items:center;gap:4px;color:var(--brand);
+  font:600 12.5px var(--ag-ff);letter-spacing:0;text-transform:none}
+.agent-app .ix-find{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;margin-bottom:8px;border-radius:10px;background:var(--fill);color:var(--muted)}
+.agent-app .ix-find input{flex:1;min-width:0;border:0;outline:0;background:transparent;font:400 14px var(--ag-ff);color:var(--ink)}
+.agent-app .ix-find input::placeholder{color:var(--muted)}
+.agent-app .ix-shops{border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.agent-app .ix-shop{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px}
+.agent-app .ix-shop + .ix-shop{border-top:1px solid var(--line)}
+.agent-app .ix-shop b{flex:none;font:600 13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink)}
+.agent-app .ix-shop span{flex:1;min-width:0;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-app .ix-copy{flex:none;width:30px;height:30px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--ink-2);display:grid;place-items:center}
+.agent-app .ix-copy:active{background:var(--fill-2)}
+.agent-app .ix-none{padding:12px;text-align:center;font-size:12.5px;color:var(--faint)}
+.agent-app .ix-more{width:100%;height:38px;margin-top:8px;border:1px dashed var(--brand);border-radius:10px;background:transparent;color:var(--brand);font:600 13px var(--ag-ff)}
+.agent-app .ix-dl{margin:0}
+.agent-app .ix-dl div{display:grid;grid-template-columns:96px 1fr;gap:10px;padding:4px 0;font-size:13.5px}
+.agent-app .ix-dl dt{color:var(--muted)}
+.agent-app .ix-dl dd{margin:0;color:var(--ink);font-weight:500;min-width:0;word-break:break-word}

@@ -36,14 +36,18 @@ export function ticketTitle(t: T, g: G): string {
   }
 }
 
+// Type icon + its tint class (list row) — also used small in the chat header.
+export function ticketIconOf(t: T): { cls: string; icon: string } {
+  if (t.title === 'shop_replacement') return { cls: 'shop', icon: I.shop };
+  if (t.title === 'adding_new_account') return { cls: 'settle', icon: I.plus };
+  if (t.title === 'settlement_request') return { cls: 'settle', icon: I.arrowUp };
+  if (t.title === 'topup_request') return { cls: 'settle', icon: I.arrowDown };
+  if (t.issueType === 'Reconnect wallet/OTP') return { cls: 'settle', icon: I.reconnect };
+  return { cls: 'wallet', icon: I.wallet };
+}
+
 export function TicketIcon({ t }: { t: T }) {
-  let cls = 'wallet';
-  let icon = I.wallet;
-  if (t.title === 'shop_replacement') [cls, icon] = ['shop', I.shop];
-  else if (t.title === 'adding_new_account') [cls, icon] = ['settle', I.plus];
-  else if (t.title === 'settlement_request') [cls, icon] = ['settle', I.arrowUp];
-  else if (t.title === 'topup_request') [cls, icon] = ['settle', I.arrowDown];
-  else if (t.issueType === 'Reconnect wallet/OTP') [cls, icon] = ['settle', I.reconnect];
+  const { cls, icon } = ticketIconOf(t);
   return (
     <div className={`ic ${cls}`}>
       <Svg inner={icon} size={20} />
