@@ -34,3 +34,10 @@
 .agent-app .td-newpill{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);height:30px;padding:0 12px;border:0;border-radius:999px;
   background:var(--brand);color:#fff;font:600 12px var(--ag-ff);white-space:nowrap;box-shadow:0 6px 16px -6px rgba(91,75,245,.6)}
 .agent-app .ag-more{display:flex;justify-content:center;padding:12px 0}
+/* Header avatar (Account) — same 38px circle as the bell, the design's
+   profile-avatar colors; its dropdown reuses the notifications frame. */
+.agent-app .icon-btn.av{background:var(--t-blue);color:var(--tx-blue);font:700 13px var(--ag-ff);letter-spacing:.2px}
+.agent-app .acc-dd .np-list.acc{padding:12px 12px 14px}
+.agent-app .acc-dd .profile,.agent-app .acc-dd .grp,.agent-app .acc-dd .row{background:transparent}
+.agent-app .acc-dd .grp-lbl{margin:16px 4px 8px}
+.agent-app .acc-dd .logout{margin-top:16px}

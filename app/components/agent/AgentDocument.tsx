@@ -3,6 +3,8 @@
 // applies the saved theme before first paint (no white flash).
 import { Noto_Sans_Bengali } from 'next/font/google';
 import { AGENT_THEME_SCRIPT } from './agentThemeScript';
+import { AgentMetaProvider } from './AgentMeta';
+import pkg from '@/package.json';
 
 const bengali = Noto_Sans_Bengali({
   subsets: ['bengali'],
@@ -22,7 +24,7 @@ export default function AgentDocument({ children }: { children: React.ReactNode 
   return (
     <div className={bengali.variable} style={{ display: 'contents' }}>
       <div hidden suppressHydrationWarning dangerouslySetInnerHTML={{ __html: THEME_HTML }} />
-      {children}
+      <AgentMetaProvider version={pkg.version}>{children}</AgentMetaProvider>
     </div>
   );
 }

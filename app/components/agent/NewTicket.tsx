@@ -7,23 +7,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatTicketId } from '@/app/lib/ticketId';
 import { I, Svg } from './icons';
-import { setLang, useI18n } from './i18n';
+import { useI18n } from './i18n';
 import { loadTickets, useShops } from './store';
 import { popLayer, pushLayer } from './backStack';
 import { useAgent } from './AgentShell';
 import ShopPicker, { type PickItem } from './ShopPicker';
-import { ISSUES } from './ticketDisplay';
+import { ISSUES, REPLACE_REASONS } from './ticketDisplay';
 
 type Type = 'concern' | 'replace' | 'add';
 type Done = { id: number; rows: [string, React.ReactNode][] };
 
 export default function NewTicket({ open, onClosed, onViewTicket }: { open: boolean; onClosed: () => void; onViewTicket: (id: number) => void }) {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const { toast } = useAgent();
   const shops = useShops();
   const [type, setType] = useState<Type | null>(null);
   const [picked, setPicked] = useState(false); // types collapsed to the selected card
   const [issue, setIssue] = useState<string | null>(null);
+  const [reason, setReason] = useState<string | null>(null); // shop replacement
   const [agentPicks, setAgentPicks] = useState<string[]>([]);
   const [shopPicks, setShopPicks] = useState<string[]>([]);
   const [details, setDetails] = useState('');
@@ -54,6 +55,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
     setType(null);
     setPicked(false);
     setIssue(null);
+    setReason(null);
     setAgentPicks([]);
     setShopPicks([]);
     setDetails('');
@@ -67,7 +69,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
 
   /* has the user entered anything? (just picking a type doesn't count) */
   const dirty =
-    !done && (!!issue || agentPicks.length > 0 || shopPicks.length > 0 || details.trim() !== '' || limit !== '' || !!duration || count !== 1);
+    !done && (!!issue || !!reason || agentPicks.length > 0 || shopPicks.length > 0 || details.trim() !== '' || limit !== '' || !!duration || count !== 1);
   const dirtyRef = useRef(dirty);
   const dlgRef = useRef(dlg);
   useEffect(() => {
@@ -116,7 +118,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
     type === 'concern'
       ? !!issue && agentPicks.length > 0 && (issue !== 'Others' || details.trim() !== '')
       : type === 'replace'
-        ? shopPicks.length > 0
+        ? !!reason && shopPicks.length > 0
         : type === 'add'
           ? limitNum > 0 && !!duration && count >= 1
           : false;
@@ -127,7 +129,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
       type === 'concern'
         ? { title: 'agent_concern', issueType: issue, agentIds: agentPicks.map((c) => idByCode.get(c)), details: details.trim() || undefined }
         : type === 'replace'
-          ? { title: 'shop_replacement', shopIds: shopPicks.map((c) => idByCode.get(c)) }
+          ? { title: 'shop_replacement', issueType: reason, shopIds: shopPicks.map((c) => idByCode.get(c)) }
           : { title: 'adding_new_account', dailyLimit: String(limitNum), limitDuration: duration === 'day' ? 'day_shift' : '24_hours', numShops: count };
     setSubmitting(true);
     try {
@@ -147,7 +149,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
         rows.push([t('sIssue'), t(ISSUES.find((i) => i.v === issue)!.formKey)], [t('sShops'), shopsList(agentPicks)]);
         if (details.trim()) rows.push([t('sDetails'), details.trim()]);
       }
-      if (type === 'replace') rows.push([t('sShops'), shopsList(shopPicks)]);
+      if (type === 'replace') rows.push([t('sReason'), t(REPLACE_REASONS.find((r) => r.v === reason)!.key)], [t('sShops'), shopsList(shopPicks)]);
       if (type === 'add') rows.push([t('sLimit'), 'BDT ' + limit], [t('sDuration'), t(duration === 'day' ? 'dayShift' : 'h24')], [t('sCount'), count]);
       rows.push(
         [
@@ -207,14 +209,8 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
             <Svg inner={I.x} sw={2.4} />
           </button>
           <h2 id="ntTitle">{t('newTicket')}</h2>
-          <div className="lang">
-            <button className={lang === 'en' ? 'on' : undefined} onClick={() => setLang('en')}>
-              EN
-            </button>
-            <button className={lang === 'bn' ? 'on' : undefined} onClick={() => setLang('bn')}>
-              বাংলা
-            </button>
-          </div>
+          {/* Language lives in the account dropdown; spacer keeps the title centered */}
+          <span style={{ width: 38 }} aria-hidden="true" />
         </header>
 
         <div className="nt-body" ref={bodyRef}>
@@ -273,6 +269,19 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
 
           {type === 'replace' && (
             <section className="form">
+              <div className="field">
+                <div className="f-lbl">
+                  <span>{t('reason')}</span>
+                  <span className="req">*</span>
+                </div>
+                <div className="opts">
+                  {REPLACE_REASONS.map((r) => (
+                    <button key={r.v} type="button" className={`o${reason === r.v ? ' sel' : ''}`} onClick={() => setReason(r.v)}>
+                      {t(r.key)}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="field">
                 <div className="f-lbl">
                   <span>{t('shopsReplace')}</span>

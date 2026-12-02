@@ -107,3 +107,10 @@ export function LastLine({ t, g }: { t: TicketRow; g: G }) {
   }
   return <div className="last">{g('sysCreated')}</div>;
 }
+
+// Shop replacement reasons — stored values (POST /api/tickets issueType,
+// validated server-side) → New ticket label keys.
+export const REPLACE_REASONS = [
+  { v: 'eWallet issue', key: 'rEwallet' },
+  { v: 'Agent request', key: 'rAgent' },
+] as const;

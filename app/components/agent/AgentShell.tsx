@@ -4,7 +4,8 @@
 // 2px inset shadow once scrolled), bottom nav with the raised "+", the
 // notifications dropdown, and the ticket-detail / New-ticket overlays,
 // which every tab can open. Tabs are real routes: /tickets,
-// /leader/balance, /leader/reports, /leader/account.
+// /leader/balance, /leader/reports, /leader/missing. Account lives in the
+// header avatar's dropdown (no page of its own).
 import './agent-design.css';
 import './agent-base.css';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,10 +19,12 @@ import { useI18n } from './i18n';
 import { loadShops, loadTickets, pendingAction, useTicketMeta, useTickets } from './store';
 import { popLayer, pushLayer } from './backStack';
 import NotificationDropdown from './NotificationDropdown';
+import AccountDropdown from './AccountDropdown';
+import { useSession } from '@/app/lib/auth/useSession';
 import TicketDetail from './TicketDetail';
 import NewTicket from './NewTicket';
 
-export type AgentTab = 'tickets' | 'balance' | 'reports' | 'account';
+export type AgentTab = 'tickets' | 'balance' | 'reports' | 'missing';
 
 type Ctx = {
   tab: AgentTab;
@@ -41,7 +44,7 @@ export function useAgent() {
 // shell so the bell badge is current on every tab.
 const POLL_INTERVAL_MS = 9000;
 
-const TAB_HREF: Record<AgentTab, string> = { tickets: '/tickets', balance: '/leader/balance', reports: '/leader/reports', account: '/leader/account' };
+const TAB_HREF: Record<AgentTab, string> = { tickets: '/tickets', balance: '/leader/balance', reports: '/leader/reports', missing: '/leader/missing' };
 
 export default function AgentShell({
   tab,
@@ -67,7 +70,29 @@ export default function AgentShell({
   const [tdId, setTdId] = useState<number | null>(null);
   const [tdOpen, setTdOpen] = useState(false);
   const [ntOpen, setNtOpen] = useState(false);
-  const [npOpen, setNpOpen] = useState(false);
+  // Header dropdowns (bell / avatar): one open at a time; each is a back-stack
+  // layer so Android back closes it first.
+  const [dd, setDd] = useState<'np' | 'acc' | null>(null);
+  const closeDd = useCallback((which: 'np' | 'acc', then?: () => void) => {
+    setDd((cur) => (cur === which ? null : cur));
+    popLayer(which, then);
+  }, []);
+  const toggleDd = (which: 'np' | 'acc', e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (dd === which) return closeDd(which);
+    const open = () => {
+      setDd(which);
+      pushLayer(which, () => {
+        setDd((cur) => (cur === which ? null : cur));
+        return true;
+      });
+    };
+    if (dd) closeDd(dd, open);
+    else open();
+  };
+  const session = useSession();
+  const display = session?.name || session?.username || '';
+  const initials = display.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase();
   const [flashId, setFlashId] = useState<number | null>(null);
   const [toastMsg, setToastMsg] = useState<{ text: string; n: number } | null>(null);
 
@@ -182,26 +207,14 @@ export default function AgentShell({
                 <h1 className="tk-title">{title}</h1>
               </div>
               <div className="tk-actions">
-                <button
-                  className="icon-btn"
-                  aria-label="Notifications"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (npOpen) {
-                      setNpOpen(false);
-                      popLayer('np');
-                      return;
-                    }
-                    setNpOpen(true);
-                    pushLayer('np', () => {
-                      setNpOpen(false);
-                      return true;
-                    });
-                  }}
-                >
+                <button className="icon-btn" aria-label="Notifications" aria-expanded={dd === 'np'} onClick={(e) => toggleDd('np', e)}>
                   <Svg inner={I.bell} />
                   <span className="dot" />
                   <span className="nb">{badge ? (badge > 9 ? '9+' : badge) : ''}</span>
+                </button>
+                {/* Account: avatar in the top-right corner opens the account dropdown (replaces the Account tab) */}
+                <button className="icon-btn av" aria-label="Account" aria-expanded={dd === 'acc'} onClick={(e) => toggleDd('acc', e)}>
+                  {initials}
                 </button>
               </div>
             </div>
@@ -229,17 +242,12 @@ export default function AgentShell({
               <span className="req-gap" />
             </a>
             <NavLink href={TAB_HREF.reports} active={tab === 'reports'} icon={I.navReports} label={g('reports')} />
-            <NavLink href={TAB_HREF.account} active={tab === 'account'} icon={I.navAccount} label={g('account')} />
+            <NavLink href={TAB_HREF.missing} active={tab === 'missing'} icon={I.navMissing} label={g('missing')} />
           </nav>
         )}
 
-        <NotificationDropdown
-          open={npOpen}
-          onClose={(then) => {
-            setNpOpen(false);
-            popLayer('np', then);
-          }}
-        />
+        <NotificationDropdown open={dd === 'np'} onClose={(then) => closeDd('np', then)} />
+        <AccountDropdown open={dd === 'acc'} onClose={(then) => closeDd('acc', then)} />
 
         <TicketDetail
           id={tdId}

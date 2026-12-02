@@ -32,7 +32,7 @@ const D: Record<Lang, Record<string, string>> = {
     replyWithin:'Reply within {n} min or this closes',qConfirm:'Confirmed, done',qStill:'Still not working',qAllDone:'All done',qSome:'Some still not working',
     sysOngoing:'Status changed to Ongoing',sysSettled:'Settled',sysAuto:'Auto-closed · no reply in 30 min',sysCreated:'Ticket created',
     // not in the design's dictionary — labels for data the design has no string for
-    rejected:'Rejected',tTopup:'Top-up',you:'You',noTickets:'No tickets',newMsg:'New message',loadFail:'Could not load. Check your connection.',sendFail:'Not sent',retry:'Retry'},
+    rejected:'Rejected',tTopup:'Top-up',you:'You',noTickets:'No tickets',newMsg:'New message',missing:'Missing',missingTitle:'Missing deposits',missingD:'Report and track deposits that did not arrive.',loadFail:'Could not load. Check your connection.',sendFail:'Not sent',retry:'Retry'},
   bn: {tickets:'টিকিট',balance:'ব্যালেন্স',request:'অনুরোধ',reports:'রিপোর্ট',account:'অ্যাকাউন্ট',search:'খুঁজুন',
     all:'সব',pending:'অপেক্ষমাণ',ongoing:'চলমান',noResponse:'সাড়া নেই',settled:'সম্পন্ন',urgent:'জরুরি',
     tOpenClose:'ওয়ালেট খোলা/বন্ধ',tSettlement:'সেটেলমেন্ট',tReplace:'শপ পরিবর্তন',
@@ -54,7 +54,7 @@ const D: Record<Lang, Record<string, string>> = {
     shopsInTicket:'এই টিকিটের শপ',doneS:'সম্পন্ন',writeMsg:'মেসেজ লিখুন',closedNote:'এই টিকিট বন্ধ হয়ে গেছে।',createNew:'নতুন টিকিট তৈরি করুন',
     replyWithin:'{n} মিনিটের মধ্যে উত্তর দিন, না হলে এটি বন্ধ হবে',qConfirm:'নিশ্চিত, সম্পন্ন',qStill:'এখনও কাজ করছে না',qAllDone:'সব সম্পন্ন',qSome:'কিছু এখনও কাজ করছে না',
     sysOngoing:'স্ট্যাটাস চলমান করা হয়েছে',sysSettled:'সম্পন্ন',sysAuto:'স্বয়ংক্রিয়ভাবে বন্ধ · ৩০ মিনিটে উত্তর নেই',sysCreated:'টিকিট তৈরি হয়েছে',
-    rejected:'প্রত্যাখ্যাত',tTopup:'টপ-আপ',you:'আপনি',noTickets:'কোনো টিকিট নেই',newMsg:'নতুন মেসেজ',loadFail:'লোড করা যায়নি। আপনার সংযোগ পরীক্ষা করুন।',sendFail:'পাঠানো হয়নি',retry:'আবার চেষ্টা'},
+    rejected:'প্রত্যাখ্যাত',tTopup:'টপ-আপ',you:'আপনি',noTickets:'কোনো টিকিট নেই',newMsg:'নতুন মেসেজ',missing:'মিসিং',missingTitle:'মিসিং ডিপোজিট',missingD:'যে ডিপোজিট আসেনি তা জানান ও ট্র্যাক করুন।',loadFail:'লোড করা যায়নি। আপনার সংযোগ পরীক্ষা করুন।',sendFail:'পাঠানো হয়নি',retry:'আবার চেষ্টা'},
 };
 
 // New ticket form (design's T). en = the design markup's own texts.
@@ -75,6 +75,7 @@ const T: Record<Lang, Record<string, string>> = {
     fWallet:'Wallet',fLine:'Line',fStatus:'Status',cashout:'Cashout',sendMoney:'Send Money',active:'Active',disconnected:'Disconnected',
     resetFilters:'Reset filters',results:'results',selected:'selected',selectAll:'Select all',unselectAll:'Unselect all',more:'more — refine your search',
     done:'Done',pasteTip:'Tip: paste a list of IDs to add them all',clearAll:'Clear all',added:'Added',notFound:'not found',
+    reason:'Reason',rEwallet:'eWallet issue',rAgent:'Agent request',sReason:'Reason',
     sType:'Type',sIssue:'Issue',sShops:'Shop(s)',sDetails:'Details',sLimit:'Daily limit',sDuration:'Duration',sCount:'No. of shops',sStatus:'Status',sTime:'Submitted',pending:'Pending'},
   bn: {newTicket:'নতুন টিকিট',whatType:'আপনার কী প্রয়োজন?',change:'পরিবর্তন',
     concern:'এজেন্ট সমস্যা',concernD:'এজেন্ট, ওয়ালেট বা অ্যাকাউন্ট সংক্রান্ত সমস্যা জানান।',
@@ -88,6 +89,7 @@ const T: Record<Lang, Record<string, string>> = {
     addNote:'শপ নির্বাচন লাগবে না। শুধু দৈনিক লিমিট, সময়কাল ও শপের সংখ্যা দিন।',
     dailyLimit:'দৈনিক লিমিট',duration:'লিমিটের সময়কাল',dayShift:'ডে শিফট',h24:'২৪ ঘণ্টা',howMany:'কতটি শপ',
     submit:'টিকিট জমা দিন',scopeHint:'শুধু আপনার অ্যাকাউন্টে বরাদ্দ করা শপগুলো দেখানো হচ্ছে।',doneT:'টিকিট জমা হয়েছে',doneB:'আমাদের টিম শীঘ্রই এটি দেখবে। উত্তর এলে টিকিটে একটি বেগুনি ডট দেখবেন।',
+    reason:'কারণ',rEwallet:'ই-ওয়ালেট সমস্যা',rAgent:'এজেন্টের অনুরোধ',sReason:'কারণ',
     viewTicket:'টিকিট দেখুন',another:'আরেকটি টিকিট তৈরি করুন',sType:'ধরন',sIssue:'সমস্যা',sShops:'শপ',sDetails:'তথ্য',sLimit:'দৈনিক লিমিট',
     sDuration:'সময়কাল',sCount:'শপের সংখ্যা',sStatus:'স্ট্যাটাস',sTime:'জমার সময়',pending:'অপেক্ষমাণ',discardT:'এই টিকিট বাতিল করবেন?',discardB:'আপনার পরিবর্তনগুলো সংরক্ষণ হবে না।',keep:'এডিট চালিয়ে যান',discard:'বাতিল করুন',fWallet:'ওয়ালেট',fLine:'লাইন',fStatus:'স্ট্যাটাস',cashout:'ক্যাশআউট',sendMoney:'সেন্ড মানি',active:'সক্রিয়',disconnected:'সংযোগ বিচ্ছিন্ন',
     resetFilters:'ফিল্টার রিসেট',results:'ফলাফল',selected:'নির্বাচিত',selectAll:'সব নির্বাচন',unselectAll:'সব বাদ দিন',more:'আরও — সার্চ আরও নির্দিষ্ট করুন',

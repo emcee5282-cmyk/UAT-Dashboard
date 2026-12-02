@@ -37,11 +37,11 @@ type Counts = Record<Line, number>;
 type Derived = {
   items: Item[]; // sorted by Agent WD, highest first
   countsByStatus: Record<St, Counts>;
-  totalDisc: number;
-  companyBalance: number;
-  shopCount: number;
+  // Summary tiles per Status filter × line chip (All / Cashout / Send Money)
+  summary: Record<St, Record<Line, Summary>>;
   lastUpdate: string | null;
 };
+type Summary = { disc: number; company: number; shops: number };
 
 const PAGE = 30;
 const SEARCH_DEBOUNCE_MS = 150;
@@ -64,14 +64,23 @@ function derive(d: Data): Derived {
   const countsByStatus = Object.fromEntries(
     STATUSES.map((s) => [s, countLines(s === 'all' ? items : items.filter((it) => it.row.status === s))])
   ) as Record<St, Counts>;
-  return {
-    items,
-    countsByStatus,
-    totalDisc: d.rows.reduce((s, r) => s + r.agentWd, 0),
-    companyBalance: d.total.companyBalance,
-    shopCount: d.shopCount,
-    lastUpdate: d.lastUpdate,
-  };
+  // Total discrepancy = Σ Agent WD; Company balance = Σ Company; Shops = count —
+  // for every Status filter × line chip, in one pass. (Status All + line All
+  // equals the API's own total/shopCount, which are the same row sums.)
+  const summary = Object.fromEntries(
+    STATUSES.map((s) => [s, { all: { disc: 0, company: 0, shops: 0 }, cashout: { disc: 0, company: 0, shops: 0 }, send: { disc: 0, company: 0, shops: 0 } }])
+  ) as Record<St, Record<Line, Summary>>;
+  for (const it of items) {
+    for (const s of ['all', it.row.status] as St[]) {
+      for (const l of ['all', it.line] as Line[]) {
+        const t = summary[s][l];
+        t.disc += it.row.agentWd;
+        t.company += it.row.companyBalance;
+        t.shops++;
+      }
+    }
+  }
+  return { items, countsByStatus, summary, lastUpdate: d.lastUpdate };
 }
 
 // Module-level: survives switching tabs (client navigation).
@@ -206,15 +215,15 @@ export default function LeaderBalancePage() {
         <div className="tiles">
           <div className="tile red">
             <span>{g('totalDisc')}</span>
-            <b>{data ? fmt(data.totalDisc) : '–'}</b>
+            <b>{data ? fmt(data.summary[status][line].disc) : '–'}</b>
           </div>
           <div className="tile">
             <span>{g('companyBal')}</span>
-            <b>{data ? fmt(data.companyBalance) : '–'}</b>
+            <b>{data ? fmt(data.summary[status][line].company) : '–'}</b>
           </div>
           <div className="tile">
             <span>{g('shops')}</span>
-            <b>{data ? data.shopCount : '–'}</b>
+            <b>{data ? data.summary[status][line].shops : '–'}</b>
           </div>
         </div>
         <UpdatedPill lastUpdate={data?.lastUpdate ?? null} />
