@@ -86,9 +86,28 @@ function setLists(f: (lists: Map<string, TicketList>) => void, meta?: Partial<{ 
   ticketState.set({ ...cur, ...meta, lists });
 }
 const applyMeta = (d: PageResp) => {
-  since ??= d.serverTime;
+  if (d.serverTime) since ??= d.serverTime;
   return { counts: d.counts, unread: d.unreadCount };
 };
+
+// Admin support view (tickets.leaderView, no tickets.raise): the server
+// has no leader paging for staff accounts and returns its normal full list
+// (no counts / cursor / serverTime, raw statuses). Shape it like a single
+// page: leader-facing statuses, counts and unread from the rows, the chip
+// and search applied here. `since` stays unset, so the poll reloads this
+// list — the old leader page's behavior for this view.
+function fromUnpaged(raw: PageResp, status: ListStatus, q: string): PageResp {
+  const all = (raw.tickets ?? []).map((t) => (String(t.status) === 'waiting_on_leader' ? { ...t, status: 'ongoing' as const } : t));
+  const counts: Counts = { all: all.length, pending: 0, ongoing: 0, settled: 0, rejected: 0, closed_no_response: 0 };
+  for (const t of all) if (t.status in counts) counts[t.status]++;
+  const query = q.trim().toLowerCase().replace(/^#/, '');
+  const tickets = all.filter(
+    (t) =>
+      (status === 'all' || t.status === status) &&
+      (!query || String(t.id) === query.replace(/^0+/, '') || (t.issueType ?? '').toLowerCase().includes(query) || (t.lastMessageText ?? '').toLowerCase().includes(query))
+  );
+  return { tickets, nextCursor: null, counts, unreadCount: all.filter((t) => t.hasUnread).length, serverTime: '' };
+}
 const qs = (p: Record<string, string | number | null | undefined>) =>
   Object.entries(p)
     .filter(([, v]) => v != null && v !== '' && v !== 'all')
@@ -116,7 +135,10 @@ export function loadFirstPage(status: ListStatus, q: string, signal?: AbortSigna
   if (!signal && inflight.has(key)) return inflight.get(key)!;
   const p = fetch(`/api/tickets?${qs({ limit: PAGE_SIZE, status, q })}`, { headers: BACKGROUND_POLL_HEADERS, cache: 'no-store', signal })
     .then((r) => (r.ok ? (r.json() as Promise<PageResp>) : Promise.reject(new Error('http'))))
-    .then((d) => setLists((l) => l.set(key, { rows: d.tickets, next: d.nextCursor, loadingMore: false, error: false }), applyMeta(d)))
+    .then((raw) => {
+      const d = raw.serverTime ? raw : fromUnpaged(raw, status, q);
+      setLists((l) => l.set(key, { rows: d.tickets, next: d.nextCursor, loadingMore: false, error: false }), applyMeta(d));
+    })
     .catch((e) => {
       if ((e as Error)?.name === 'AbortError') return;
       if (!ticketState.get().lists.get(key)?.rows) setLists((l) => l.set(key, { ...EMPTY_LIST, error: true }));
