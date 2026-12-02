@@ -446,14 +446,12 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   const closed = ticket ? isClosed(ticket.status) : false;
   // replies only while the leader can still write in this chat
   const canReplyHere = !!ticket && canRaise && !closed;
-  const lastChat = [...messages].reverse().find((m) => m.senderRole !== 'system');
   const warn = (() => {
     if (!ticket || ticket.status !== 'ongoing') return null;
     const w = [...messages].reverse().find((m) => m.kind === 'close_warning');
     if (!w || messages.some((m) => m.senderRole === 'leader' && m.id > w.id)) return null;
     return Math.max(0, Math.ceil((new Date(w.createdAt).getTime() + CLOSE_WARNING_MINUTES * 60000 - now) / 60000));
   })();
-  const showQuick = !!ticket && canRaise && ticket.status === 'ongoing' && lastChat?.senderRole === 'staff' && outbox.length === 0;
   const multi = shopInfo.length > 1;
 
   const titleKey = !ticket
@@ -508,9 +506,6 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     popLayer('bs');
   }
 
-  // Quick replies go to staff in English (they read the thread); the
-  // button labels follow the app language.
-  const quick = (en: string) => enqueue({ text: en });
 
 
   return (
@@ -642,7 +637,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
           )}
         </div>
 
-        {/* zero-height anchor just above the quick replies / composer */}
+        {/* zero-height anchor just above the composer */}
         <div className="td-pill-host">
           {farFromBottom && !newPill && (
             <button type="button" className="td-jumpdown" aria-label="Jump to latest message" onClick={jumpToBottom}>
@@ -656,28 +651,6 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
           )}
         </div>
 
-        <div className="td-quick">
-          {showQuick &&
-            (multi ? (
-              <>
-                <button className="qr ok" onClick={() => quick('All done')}>
-                  {g('qAllDone')}
-                </button>
-                <button className="qr" onClick={() => quick('Some still not working')}>
-                  {g('qSome')}
-                </button>
-              </>
-            ) : (
-              <>
-                <button className="qr ok" onClick={() => quick('Confirmed, done')}>
-                  ✓ {g('qConfirm')}
-                </button>
-                <button className="qr" onClick={() => quick('Still not working')}>
-                  {g('qStill')}
-                </button>
-              </>
-            ))}
-        </div>
 
         {replyingTo && ticket && canRaise && !closed && (
           <div className="td-reply">
