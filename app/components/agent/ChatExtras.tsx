@@ -279,3 +279,109 @@ export function ImageViewer({
   );
 }
 
+
+/* ---------------- Messenger-style overlay scrollbar ---------------- */
+// The design hides native scrollbars app-wide; the chat gets a thin bar on
+// the right that appears while scrolling (or hovering) and fades ~1 s after,
+// sized to the thread and draggable. Updated straight on the DOM (no React
+// re-render per scroll frame).
+const SB_MIN_THUMB = 36;
+const SB_HIDE_MS = 1000;
+
+export function OverlayScrollbar({ target }: { target: React.RefObject<HTMLElement | null> }) {
+  const track = useRef<HTMLDivElement>(null);
+  const thumb = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = target.current;
+    const tr = track.current;
+    const th = thumb.current;
+    if (!el || !tr || !th) return;
+    let raf = 0;
+    let hideTimer: ReturnType<typeof setTimeout> | undefined;
+    let dragging: { y: number; top: number } | null = null;
+    let thumbH = SB_MIN_THUMB;
+
+    const layout = () => {
+      raf = 0;
+      const sh = el.scrollHeight;
+      const ch = el.clientHeight;
+      const can = sh > ch + 1;
+      tr.style.display = can ? '' : 'none';
+      if (!can) return;
+      const trackH = tr.clientHeight;
+      thumbH = Math.max(SB_MIN_THUMB, (trackH * ch) / sh);
+      const top = (el.scrollTop / (sh - ch)) * (trackH - thumbH);
+      th.style.height = `${thumbH}px`;
+      th.style.transform = `translateY(${Math.max(0, Math.min(trackH - thumbH, top))}px)`;
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(layout);
+    };
+    const show = () => {
+      tr.classList.add('on');
+      clearTimeout(hideTimer);
+      if (!dragging) hideTimer = setTimeout(() => tr.classList.remove('on'), SB_HIDE_MS);
+    };
+    const onScroll = () => {
+      schedule();
+      show();
+    };
+    const onEnter = () => {
+      schedule();
+      show();
+    };
+
+    // drag the thumb to scroll
+    const onDown = (e: PointerEvent) => {
+      e.preventDefault();
+      th.setPointerCapture(e.pointerId);
+      dragging = { y: e.clientY, top: el.scrollTop };
+      tr.classList.add('on', 'drag');
+      clearTimeout(hideTimer);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!dragging) return;
+      const range = tr.clientHeight - thumbH;
+      if (range <= 0) return;
+      el.scrollTop = dragging.top + ((e.clientY - dragging.y) * (el.scrollHeight - el.clientHeight)) / range;
+    };
+    const onUp = () => {
+      if (!dragging) return;
+      dragging = null;
+      tr.classList.remove('drag');
+      show();
+    };
+
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('mouseenter', onEnter);
+    th.addEventListener('pointerdown', onDown);
+    th.addEventListener('pointermove', onMove);
+    th.addEventListener('pointerup', onUp);
+    th.addEventListener('pointercancel', onUp);
+    // thread grows/shrinks (new messages, older page, images loading, resize)
+    const ro = new ResizeObserver(schedule);
+    ro.observe(el);
+    const mo = new MutationObserver(schedule);
+    mo.observe(el, { childList: true, subtree: true });
+    layout();
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(hideTimer);
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('mouseenter', onEnter);
+      th.removeEventListener('pointerdown', onDown);
+      th.removeEventListener('pointermove', onMove);
+      th.removeEventListener('pointerup', onUp);
+      th.removeEventListener('pointercancel', onUp);
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [target]);
+
+  return (
+    <div ref={track} className="td-sb" aria-hidden="true">
+      <div ref={thumb} className="td-sb-thumb" />
+    </div>
+  );
+}

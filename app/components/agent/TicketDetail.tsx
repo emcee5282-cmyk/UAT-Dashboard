@@ -24,7 +24,7 @@ import { markTicketReadLocal, refreshTicketRow, useShops, type TicketRow, type T
 import { popLayer, pushLayer } from './backStack';
 import { useAgent } from './AgentShell';
 import { ISSUES, StatusBadge, isClosed, sentAt, timeOf } from './ticketDisplay';
-import { ActionSheet, ImageViewer, ReplyQuote, downloadImage, useBubbleGestures, type ReplyPreview } from './ChatExtras';
+import { ActionSheet, ImageViewer, OverlayScrollbar, ReplyQuote, downloadImage, useBubbleGestures, type ReplyPreview } from './ChatExtras';
 import type { G } from './i18n';
 
 const POLL_MS = 4500; // same as the old leader thread page
@@ -572,6 +572,8 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
           </div>
         )}
 
+        {/* scroll area + Messenger-style overlay scrollbar */}
+        <div className="td-scroll">
         <div
           className="td-body"
           ref={bodyRef}
@@ -635,6 +637,8 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
               </div>
             </>
           )}
+        </div>
+          <OverlayScrollbar target={bodyRef} />
         </div>
 
         {/* zero-height anchor just above the composer */}

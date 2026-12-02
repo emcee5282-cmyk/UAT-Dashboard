@@ -101,3 +101,15 @@
 .agent-app .td-jumpdown:active{transform:scale(.94)}
 [data-theme="dark"] .agent-app .td-jumpdown{background:#171A21;border-color:var(--border)}
 @keyframes ag-pop-in{from{opacity:0;transform:scale(.85)}}
+/* Chat scroll area + Messenger-style overlay scrollbar (shows while scrolling, fades after ~1 s) */
+.agent-app .td-scroll{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
+.agent-app .td-scroll > .td-body{flex:1;min-height:0}
+.agent-app .td-sb{position:absolute;top:4px;bottom:4px;right:1px;width:14px;z-index:2;opacity:0;pointer-events:none;transition:opacity .3s ease}
+.agent-app .td-sb.on{opacity:1;pointer-events:auto;transition-duration:.12s}
+.agent-app .td-sb-thumb{position:absolute;top:0;right:3px;width:4px;min-height:36px;border-radius:3px;background:rgba(15,23,42,.32);
+  touch-action:none;cursor:grab;transition:width .12s ease,background-color .12s ease}
+.agent-app .td-sb-thumb::before{content:"";position:absolute;inset:0 -6px}/* bigger touch target */
+.agent-app .td-sb.drag .td-sb-thumb,.agent-app .td-sb-thumb:hover{width:6px;background:rgba(15,23,42,.5)}
+.agent-app .td-sb.drag .td-sb-thumb{cursor:grabbing}
+[data-theme="dark"] .agent-app .td-sb-thumb{background:rgba(255,255,255,.3)}
+[data-theme="dark"] .agent-app .td-sb.drag .td-sb-thumb,[data-theme="dark"] .agent-app .td-sb-thumb:hover{background:rgba(255,255,255,.5)}
