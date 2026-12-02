@@ -32,7 +32,7 @@ const D: Record<Lang, Record<string, string>> = {
     replyWithin:'Reply within {n} min or this closes',qConfirm:'Confirmed, done',qStill:'Still not working',qAllDone:'All done',qSome:'Some still not working',
     sysOngoing:'Status changed to Ongoing',sysSettled:'Settled',sysAuto:'Auto-closed · no reply in 30 min',sysCreated:'Ticket created',
     // not in the design's dictionary — labels for data the design has no string for
-    rejected:'Rejected',tTopup:'Top-up',you:'You',noTickets:'No tickets',newMsg:'New message',reply:'Reply',copy:'Copy',copied:'Copied',download:'Download',replyingTo:'Replying to {n}',photo:'Photo',downloadFail:'Could not download the photo.',missing:'Missing',missingTitle:'Missing deposits',missingD:'Report and track deposits that did not arrive.',loadFail:'Could not load. Check your connection.',sendFail:'Not sent',retry:'Retry'},
+    rejected:'Rejected',tTopup:'Top-up',you:'You',noTickets:'No tickets',newMsg:'New message',unreadMsgs:'{n} unread messages',reply:'Reply',copy:'Copy',copied:'Copied',download:'Download',replyingTo:'Replying to {n}',photo:'Photo',downloadFail:'Could not download the photo.',missing:'Missing',missingTitle:'Missing deposits',missingD:'Report and track deposits that did not arrive.',loadFail:'Could not load. Check your connection.',sendFail:'Not sent',retry:'Retry'},
   bn: {tickets:'টিকিট',balance:'ব্যালেন্স',request:'অনুরোধ',reports:'রিপোর্ট',account:'অ্যাকাউন্ট',search:'খুঁজুন',
     all:'সব',pending:'অপেক্ষমাণ',ongoing:'চলমান',noResponse:'সাড়া নেই',settled:'সম্পন্ন',urgent:'জরুরি',
     tOpenClose:'ওয়ালেট খোলা/বন্ধ',tSettlement:'সেটেলমেন্ট',tReplace:'শপ পরিবর্তন',
@@ -54,7 +54,7 @@ const D: Record<Lang, Record<string, string>> = {
     shopsInTicket:'এই টিকিটের শপ',doneS:'সম্পন্ন',writeMsg:'মেসেজ লিখুন',closedNote:'এই টিকিট বন্ধ হয়ে গেছে।',createNew:'নতুন টিকিট তৈরি করুন',
     replyWithin:'{n} মিনিটের মধ্যে উত্তর দিন, না হলে এটি বন্ধ হবে',qConfirm:'নিশ্চিত, সম্পন্ন',qStill:'এখনও কাজ করছে না',qAllDone:'সব সম্পন্ন',qSome:'কিছু এখনও কাজ করছে না',
     sysOngoing:'স্ট্যাটাস চলমান করা হয়েছে',sysSettled:'সম্পন্ন',sysAuto:'স্বয়ংক্রিয়ভাবে বন্ধ · ৩০ মিনিটে উত্তর নেই',sysCreated:'টিকিট তৈরি হয়েছে',
-    rejected:'প্রত্যাখ্যাত',tTopup:'টপ-আপ',you:'আপনি',noTickets:'কোনো টিকিট নেই',newMsg:'নতুন মেসেজ',reply:'উত্তর দিন',copy:'কপি',copied:'কপি হয়েছে',download:'ডাউনলোড',replyingTo:'{n}-কে উত্তর দিচ্ছেন',photo:'ছবি',downloadFail:'ছবি ডাউনলোড করা যায়নি।',missing:'মিসিং',missingTitle:'মিসিং ডিপোজিট',missingD:'যে ডিপোজিট আসেনি তা জানান ও ট্র্যাক করুন।',loadFail:'লোড করা যায়নি। আপনার সংযোগ পরীক্ষা করুন।',sendFail:'পাঠানো হয়নি',retry:'আবার চেষ্টা'},
+    rejected:'প্রত্যাখ্যাত',tTopup:'টপ-আপ',you:'আপনি',noTickets:'কোনো টিকিট নেই',newMsg:'নতুন মেসেজ',unreadMsgs:'{n}টি অপঠিত মেসেজ',reply:'উত্তর দিন',copy:'কপি',copied:'কপি হয়েছে',download:'ডাউনলোড',replyingTo:'{n}-কে উত্তর দিচ্ছেন',photo:'ছবি',downloadFail:'ছবি ডাউনলোড করা যায়নি।',missing:'মিসিং',missingTitle:'মিসিং ডিপোজিট',missingD:'যে ডিপোজিট আসেনি তা জানান ও ট্র্যাক করুন।',loadFail:'লোড করা যায়নি। আপনার সংযোগ পরীক্ষা করুন।',sendFail:'পাঠানো হয়নি',retry:'আবার চেষ্টা'},
 };
 
 // New ticket form (design's T). en = the design markup's own texts.

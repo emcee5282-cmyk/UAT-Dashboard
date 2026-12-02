@@ -84,6 +84,12 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   const [menuFor, setMenuFor] = useState<Msg | null>(null);
   const [viewer, setViewer] = useState<Msg | null>(null);
   const msgEls = useRef(new Map<number, HTMLElement>());
+  // "Unread messages" line: my read pointer as it was when this chat opened
+  // (frozen while it stays open). undefined = not known yet → the read ack
+  // waits for it, so opening the chat can't erase the line before it shows.
+  const [readSnap, setReadSnap] = useState<number | undefined>(undefined);
+  const dividerRef = useRef<HTMLDivElement>(null);
+  const dividerScrolled = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [now, setNow] = useState(() => Date.now());
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -100,6 +106,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
 
   // another ticket opened: show its cache (instant) or nothing yet
   const [prevId, setPrevId] = useState(id);
+  const [prevSnapId, setPrevSnapId] = useState(id);
   if (id !== prevId) {
     setPrevId(id);
     setTicketState(id != null ? (ticketCache.get(id) ?? null) : null);
@@ -112,6 +119,15 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     setReplyingTo(null);
     setMenuFor(null);
     setViewer(null);
+  }
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) setReadSnap(undefined);
+  }
+  if (id !== prevSnapId) {
+    setPrevSnapId(id);
+    setReadSnap(undefined);
   }
   // design: closing the chat closes its sheet (and the menu / photo viewer)
   if (!open && (sheet || menuFor || viewer)) {
@@ -139,7 +155,10 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     (tid: number, signal?: AbortSignal) =>
       fetch(`/api/tickets/${tid}?messages=none`, { headers: BACKGROUND_POLL_HEADERS, cache: 'no-store', signal })
         .then((r) => (r.ok ? r.json() : Promise.reject()))
-        .then((d) => setTicket(tid, d.ticket as Ticket)),
+        .then((d) => {
+          setTicket(tid, d.ticket as Ticket);
+          if (idRef.current === tid) setReadSnap((s) => (s === undefined ? Number(d.myReadId ?? 0) : s));
+        }),
     [setTicket]
   );
   // newest page (first open) or everything after what we have (catch-up / poll)
@@ -267,7 +286,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
 
   // read receipt: newest message on screen ~1s, tab visible
   useEffect(() => {
-    if (!open || id == null || !newestId || newestId <= acked.current) return;
+    if (!open || id == null || !newestId || newestId <= acked.current || readSnap === undefined) return;
     const t = setTimeout(() => {
       if (document.visibilityState !== 'visible') return;
       acked.current = newestId;
@@ -275,7 +294,28 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
       markTicketReadLocal([id]);
     }, 1000);
     return () => clearTimeout(t);
-  }, [open, id, newestId]);
+  }, [open, id, newestId, readSnap]);
+
+  // First Admin/system message after the snapshot = where the line goes.
+  const unread = useMemo(() => {
+    if (readSnap === undefined) return { firstId: null as number | null, count: 0 };
+    const after = messages.filter((m) => m.id > readSnap && m.senderRole !== 'leader');
+    return { firstId: after.length ? after[0].id : null, count: after.filter((m) => m.senderRole === 'staff').length || after.length };
+  }, [messages, readSnap]);
+  // Open at the line (once per opening) instead of the very bottom.
+  useEffect(() => {
+    if (!open) {
+      dividerScrolled.current = false;
+      return;
+    }
+    if (dividerScrolled.current || !unread.firstId) return;
+    const b = bodyRef.current;
+    const d = dividerRef.current;
+    if (!b || !d) return;
+    dividerScrolled.current = true;
+    b.scrollTop = Math.max(0, b.scrollTop + d.getBoundingClientRect().top - b.getBoundingClientRect().top - 12);
+    atBottom.current = b.scrollHeight - b.scrollTop - b.clientHeight < AT_BOTTOM_PX;
+  }, [open, unread.firstId]);
 
   /* ---------- sending (sequential, optimistic) ---------- */
   const run = useCallback(
@@ -414,6 +454,37 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
         })()
       : g({ shop_replacement: 'tReplace', adding_new_account: 'tAdd', settlement_request: 'tSettlement', topup_request: 'tTopup' }[ticket.title]);
 
+  // one thread row: system pill or a chat bubble
+  const renderRow = (m: Msg) => {
+    if (m.senderRole === 'system') {
+      if (m.kind === 'close_warning') return null; // shown as the amber pill below while it applies
+      const text = m.kind === 'auto_closed' ? g('sysAuto') : m.message;
+      return (
+        <div key={m.id} className="sys">
+          {text} · {timeOf(m.createdAt)}
+        </div>
+      );
+    }
+    return (
+      <ChatBubble
+        key={m.id}
+        m={m}
+        g={g}
+        canReply={canReplyHere}
+        onReply={startReply}
+        onMenu={openMenu}
+        onOpenImage={openViewer}
+        onJump={jumpTo}
+        register={register}
+        onImgLoad={() => {
+          // older images have no stored size: stay pinned to the bottom when one loads
+          const b = bodyRef.current;
+          if (b && atBottom.current && !m.imageWidth) b.scrollTop = b.scrollHeight;
+        }}
+      />
+    );
+  };
+
   function openSheet() {
     setSheet(true);
     pushLayer('bs', () => {
@@ -514,33 +585,14 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
                   </div>
                 )}
                 {messages.map((m) => {
-                  if (m.senderRole === 'system') {
-                    if (m.kind === 'close_warning') return null; // shown as the amber pill below while it applies
-                    const text = m.kind === 'auto_closed' ? g('sysAuto') : m.message;
-                    return (
-                      <div key={m.id} className="sys">
-                        {text} · {timeOf(m.createdAt)}
+                  const line =
+                    m.id === unread.firstId ? (
+                      <div key={`u${m.id}`} ref={dividerRef} className="td-unread">
+                        <span>{g('unreadMsgs', unread.count)}</span>
                       </div>
-                    );
-                  }
-                  return (
-                    <ChatBubble
-                      key={m.id}
-                      m={m}
-                      g={g}
-                      canReply={canReplyHere}
-                      onReply={startReply}
-                      onMenu={openMenu}
-                      onOpenImage={openViewer}
-                      onJump={jumpTo}
-                      register={register}
-                      onImgLoad={() => {
-                        // older images have no stored size: stay pinned to the bottom when one loads
-                        const b = bodyRef.current;
-                        if (b && atBottom.current && !m.imageWidth) b.scrollTop = b.scrollHeight;
-                      }}
-                    />
-                  );
+                    ) : null;
+                  const row = renderRow(m);
+                  return line ? [line, row] : row;
                 })}
                 {outbox.map((o) => (
                   <div key={o.key} className={`m me${o.localUrl ? ' img' : ''} ${o.status === 'failed' ? 'failed' : 'sending'}`}>
