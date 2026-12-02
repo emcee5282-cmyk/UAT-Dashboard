@@ -93,3 +93,11 @@
 .agent-app .td-unread{display:flex;align-items:center;gap:10px;margin:8px 2px 2px;color:var(--brand);font-size:11.5px;font-weight:700}
 .agent-app .td-unread::before,.agent-app .td-unread::after{content:"";flex:1;height:1px;background:var(--brand);opacity:.35}
 .agent-app .td-unread span{flex:none;padding:3px 10px;border-radius:999px;background:var(--brand-soft)}
+/* Pinned ticket info (Shop / Wallet / Sent) between header and chat */
+.agent-app .td-pin{flex:none;padding:10px 14px;background:var(--bg);border-bottom:1px solid var(--line)}
+/* Telegram-style ↓ jump-to-latest button */
+.agent-app .td-jumpdown{position:absolute;right:14px;bottom:10px;width:42px;height:42px;border-radius:50%;border:1px solid var(--line);
+  background:var(--surface);color:var(--ink-2);display:grid;place-items:center;box-shadow:0 6px 18px -6px rgba(15,23,42,.35);animation:ag-pop-in .16s ease}
+.agent-app .td-jumpdown:active{transform:scale(.94)}
+[data-theme="dark"] .agent-app .td-jumpdown{background:#171A21;border-color:var(--border)}
+@keyframes ag-pop-in{from{opacity:0;transform:scale(.85)}}

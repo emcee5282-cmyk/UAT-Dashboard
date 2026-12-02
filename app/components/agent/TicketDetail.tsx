@@ -31,6 +31,7 @@ const POLL_MS = 4500; // same as the old leader thread page
 const PAGE = 30;
 const CLOSE_WARNING_MINUTES = 20; // CLOSE_WARNING_TEXT: "auto-close in 20 minutes"
 const AT_BOTTOM_PX = 40;
+const JUMP_ARROW_PX = 240; // show the ↓ arrow after scrolling up this far
 
 type Msg = {
   id: number;
@@ -76,6 +77,8 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   const [loadErr, setLoadErr] = useState(false);
   const [olderLoading, setOlderLoading] = useState(false);
   const [newPill, setNewPill] = useState(false);
+  // ↓ arrow once the user has scrolled up a bit (Telegram-style)
+  const [farFromBottom, setFarFromBottom] = useState(false);
   const [input, setInput] = useState('');
   const [outbox, setOutbox] = useState<Out[]>([]);
   const [sheet, setSheet] = useState(false);
@@ -208,6 +211,14 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     if (b) b.scrollTop = b.scrollHeight;
     atBottom.current = true;
     setNewPill(false);
+    setFarFromBottom(false);
+  };
+  const jumpToBottom = () => {
+    const b = bodyRef.current;
+    if (b) b.scrollTo({ top: b.scrollHeight, behavior: 'smooth' });
+    atBottom.current = true;
+    setNewPill(false);
+    setFarFromBottom(false);
   };
   useLayoutEffect(() => {
     const b = bodyRef.current;
@@ -519,13 +530,63 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
           </div>
         </header>
 
+        {/* Pinned: what this ticket is about stays visible while scrolling */}
+        {ticket && (
+          <div className="td-pin">
+          <div className="td-info">
+            {!multi ? (
+              <>
+                <div className="ti-row">
+                  <span>{g('shop')}</span>
+                  <b className="mono">{shopInfo[0]?.id || '—'}</b>
+                </div>
+                <div className="ti-row">
+                  <span>{g('wallet')}</span>
+                  <b>
+                    {shopInfo[0]?.wallet || '—'}
+                    {shopInfo[0]?.line ? ' · ' + g(shopInfo[0].line) : ''}
+                  </b>
+                </div>
+                <div className="ti-row">
+                  <span>{g('sent')}</span>
+                  <b>{sentAt(ticket.createdAt)}</b>
+                </div>
+              </>
+            ) : (
+              <div className="ti-multi">
+                <div className="ti-hd">
+                  <span>{g('nShops', shopInfo.length)}</span>
+                  <button className="ti-all" onClick={openSheet}>
+                    {g('viewAll')}
+                    <Svg inner={I.chevRight} size={13} sw={2.6} />
+                  </button>
+                </div>
+                <div className="ti-chips">
+                  {shopInfo.slice(0, 3).map((s) => (
+                    <span key={s.id}>{s.id}</span>
+                  ))}
+                  {shopInfo.length > 3 && (
+                    <span className="more" onClick={openSheet}>
+                      {g('moreN', shopInfo.length - 3)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+          </div>
+        )}
+
         <div
           className="td-body"
           ref={bodyRef}
           onScroll={(e) => {
             const b = e.currentTarget;
-            atBottom.current = b.scrollHeight - b.scrollTop - b.clientHeight < AT_BOTTOM_PX;
+            const dist = b.scrollHeight - b.scrollTop - b.clientHeight;
+            atBottom.current = dist < AT_BOTTOM_PX;
             if (atBottom.current && newPill) setNewPill(false);
+            const far = dist > JUMP_ARROW_PX;
+            if (far !== farFromBottom) setFarFromBottom(far);
           }}
         >
           {/* zero-height sticky host: the spinner never shifts the content */}
@@ -533,48 +594,6 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
           {!ticket && <div className={loadErr ? 'ag-error' : 'ag-loading'}>{loadErr ? g('loadFail') : '…'}</div>}
           {ticket && (
             <>
-              <div className="td-info">
-                {!multi ? (
-                  <>
-                    <div className="ti-row">
-                      <span>{g('shop')}</span>
-                      <b className="mono">{shopInfo[0]?.id || '—'}</b>
-                    </div>
-                    <div className="ti-row">
-                      <span>{g('wallet')}</span>
-                      <b>
-                        {shopInfo[0]?.wallet || '—'}
-                        {shopInfo[0]?.line ? ' · ' + g(shopInfo[0].line) : ''}
-                      </b>
-                    </div>
-                    <div className="ti-row">
-                      <span>{g('sent')}</span>
-                      <b>{sentAt(ticket.createdAt)}</b>
-                    </div>
-                  </>
-                ) : (
-                  <div className="ti-multi">
-                    <div className="ti-hd">
-                      <span>{g('nShops', shopInfo.length)}</span>
-                      <button className="ti-all" onClick={openSheet}>
-                        {g('viewAll')}
-                        <Svg inner={I.chevRight} size={13} sw={2.6} />
-                      </button>
-                    </div>
-                    <div className="ti-chips">
-                      {shopInfo.slice(0, 3).map((s) => (
-                        <span key={s.id}>{s.id}</span>
-                      ))}
-                      {shopInfo.length > 3 && (
-                        <span className="more" onClick={openSheet}>
-                          {g('moreN', shopInfo.length - 3)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
               <div className="td-msgs">
                 <div ref={topRef} aria-hidden="true" />
                 {/* the leader's own details = first message; shown once the start is reached */}
@@ -625,6 +644,11 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
 
         {/* zero-height anchor just above the quick replies / composer */}
         <div className="td-pill-host">
+          {farFromBottom && !newPill && (
+            <button type="button" className="td-jumpdown" aria-label="Jump to latest message" onClick={jumpToBottom}>
+              <Svg inner={I.chevDown} size={22} sw={2.4} />
+            </button>
+          )}
           {newPill && (
             <button className="td-newpill" onClick={toBottom}>
               {g('newMsg')} ↓
