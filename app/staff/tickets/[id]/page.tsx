@@ -2221,7 +2221,12 @@ function ConfirmSettleModal({ isOpen, onClose, onConfirm }: { isOpen: boolean; o
   const [rendered, setRendered] = useState(isOpen);
   const [closing, setClosing] = useState(false);
 
-  useEffect(() => {
+  // Open → fresh state; close → play the 120ms exit, then unmount. The
+  // open/close switch is handled while rendering (React's "adjust state
+  // when a prop changes" pattern) instead of setState inside an effect.
+  const [prevOpen, setPrevOpen] = useState(isOpen);
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen);
     if (isOpen) {
       setConfirming(false);
       setError(null);
@@ -2229,10 +2234,13 @@ function ConfirmSettleModal({ isOpen, onClose, onConfirm }: { isOpen: boolean; o
       setClosing(false);
     } else if (rendered) {
       setClosing(true);
-      const timer = setTimeout(() => setRendered(false), 120);
-      return () => clearTimeout(timer);
     }
-  }, [isOpen, rendered]);
+  }
+  useEffect(() => {
+    if (!closing || !rendered) return;
+    const timer = setTimeout(() => setRendered(false), 120);
+    return () => clearTimeout(timer);
+  }, [closing, rendered]);
 
   useEffect(() => {
     if (!rendered || closing) return;
@@ -2313,7 +2321,12 @@ function ConfirmRejectModal({ isOpen, onClose, onConfirm }: { isOpen: boolean; o
   const [rendered, setRendered] = useState(isOpen);
   const [closing, setClosing] = useState(false);
 
-  useEffect(() => {
+  // Open → fresh state; close → play the 120ms exit, then unmount. The
+  // open/close switch is handled while rendering (React's "adjust state
+  // when a prop changes" pattern) instead of setState inside an effect.
+  const [prevOpen, setPrevOpen] = useState(isOpen);
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen);
     if (isOpen) {
       setConfirming(false);
       setError(null);
@@ -2321,10 +2334,13 @@ function ConfirmRejectModal({ isOpen, onClose, onConfirm }: { isOpen: boolean; o
       setClosing(false);
     } else if (rendered) {
       setClosing(true);
-      const timer = setTimeout(() => setRendered(false), 120);
-      return () => clearTimeout(timer);
     }
-  }, [isOpen, rendered]);
+  }
+  useEffect(() => {
+    if (!closing || !rendered) return;
+    const timer = setTimeout(() => setRendered(false), 120);
+    return () => clearTimeout(timer);
+  }, [closing, rendered]);
 
   useEffect(() => {
     if (!rendered || closing) return;
