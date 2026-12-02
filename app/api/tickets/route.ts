@@ -235,7 +235,8 @@ export async function GET(request: NextRequest) {
     const hasUnread = (newestOtherIdByTicket.get(t.id) ?? 0) > (myReads.get(t.id) ?? 0);
     const lastMessageText = latest ? leaderFacingMessageText(latest.kind, latest.message) : null;
     // Waiting timers would reveal the hidden Waiting on leader status.
-    const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, staffReadBy, staffReadAt, staffReadMessageId, ...leaderSafe } = t;
+    const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, staffReadBy, staffReadAt, staffReadMessageId, replyUrgentBy, ...leaderSafe } = t;
+    void replyUrgentBy;
     void staffReadBy;
     void staffReadAt;
     void staffReadMessageId;

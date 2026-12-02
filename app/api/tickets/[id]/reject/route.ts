@@ -45,7 +45,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const [updated] = await db
     .update(tickets)
-    .set({ status: 'rejected', updatedAt: new Date(), staffLastViewedAt: new Date(), ...leaveWaitingFields() })
+    .set({ status: 'rejected', updatedAt: new Date(), staffLastViewedAt: new Date(), ...leaveWaitingFields(), replyUrgentAt: null, replyUrgentBy: null })
     .where(eq(tickets.id, ticketId))
     .returning();
 

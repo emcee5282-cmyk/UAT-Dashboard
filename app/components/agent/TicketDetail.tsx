@@ -48,7 +48,7 @@ type Msg = {
   replyTo: ReplyPreview | null;
   createdAt: string;
 };
-type Ticket = Pick<TicketRow, 'id' | 'title' | 'issueType' | 'requestAmount' | 'requestWallet' | 'priority' | 'createdAt'> & {
+type Ticket = Pick<TicketRow, 'id' | 'title' | 'issueType' | 'requestAmount' | 'requestWallet' | 'priority' | 'replyUrgentAt' | 'createdAt'> & {
   status: TicketStatus;
   details: string | null;
   agentCodes: string[];
@@ -462,8 +462,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     const by = new Map((shops ?? []).map((s) => [s.agentCode, s]));
     return codes.map((code) => {
       const s = by.get(code);
-      const wallet = ticket?.requestWallet || s?.wallet || '';
-      return { id: code, wallet, line: s ? (s.product === 'cashout' ? 'cashout' : 'sendMoney') : null };
+      return { id: code, line: s ? (s.product === 'cashout' ? 'cashout' : 'sendMoney') : null };
     });
   }, [ticket, shops]);
 
@@ -597,32 +596,18 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
             </span>
           </div>
           <div className="td-tags">
-            {ticket && ticket.priority === 'urgent' && !closed && <span className="badge b-urgent">{g('urgent')}</span>}
+            {/* Staff-set: the team needs a quick reply (not the leader's own priority) */}
+            {ticket && ticket.replyUrgentAt && !closed && <span className="badge b-urgent">{g('urgent')}</span>}
             {ticket && <StatusBadge status={ticket.status} g={g} />}
           </div>
         </header>
 
-        {/* Pinned strip: what this ticket is about; Details opens the Ticket info sheet */}
+        {/* Pinned strip: just the shop(s); line, team etc. live in the Ticket info sheet (Details) */}
         {ticket && (
           <button type="button" className="td-strip" onClick={openSheet}>
             <Svg inner={I.info} size={16} />
             <span className="td-strip-t">
-              {[
-                shopsLabel ? (
-                  <b key="s" className={shopInfo.length === 1 && ticket.title !== 'adding_new_account' ? 'mono' : undefined}>
-                    {shopsLabel}
-                  </b>
-                ) : null,
-                lineText || null,
-                team,
-              ]
-                .filter(Boolean)
-                .map((part, i) => (
-                  <span key={i}>
-                    {i > 0 && ' · '}
-                    {part}
-                  </span>
-                ))}
+              {shopsLabel ? <b className={shopInfo.length === 1 && ticket.title !== 'adding_new_account' ? 'mono' : undefined}>{shopsLabel}</b> : typeName}
             </span>
             <span className="td-strip-more">
               {g('tDetails')}
@@ -796,7 +781,6 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
                 {shopsShown.map((s) => (
                   <div key={s.id} className="ix-shop">
                     <b>{s.id}</b>
-                    <span>{s.wallet || '—'}</span>
                     <button type="button" className="ix-copy" aria-label={`${g('copy')} ${s.id}`} onClick={() => copy(s.id)}>
                       <Svg inner={I.copy} size={14} join />
                     </button>

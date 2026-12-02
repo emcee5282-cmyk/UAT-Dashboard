@@ -105,7 +105,7 @@ function List({ filter, q }: { filter: ListStatus; q: string }) {
             <div className="row3">
               <LastLine t={t} g={g} />
               <div className="tags">
-                {t.priority === 'urgent' && <span className="badge b-urgent">{g('urgent')}</span>}
+                {t.replyUrgentAt && <span className="badge b-urgent">{g('urgent')}</span>}
                 <StatusBadge status={t.status} g={g} list />
               </div>
             </div>

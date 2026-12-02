@@ -6,8 +6,8 @@
 // where color only appears as small dots. Selecting a row navigates to
 // /staff/tickets/[id] (a sibling route under the same layout, see
 // layout.tsx) — this table IS the entry point.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getCachedQueue, setCachedQueue, consumeReturningFromThread } from './queueCache';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getCachedQueue, setCachedQueue, consumeReturningFromThread, getListScroll, isFreshListEntry, markListMounted, setListQuery, setListScroll, setOpenedFromList } from './queueCache';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronDown, Loader2, Moon, RefreshCw, Search, Sun } from 'lucide-react';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
@@ -79,9 +79,11 @@ type Team = 'OPS' | 'ACC';
 const TEAM_LABEL: Record<Team, string> = { OPS: 'Operations Team', ACC: 'Account Team' };
 const teamOf = (t: StaffTicketRow): Team => (t.title === 'agent_concern' ? 'OPS' : 'ACC');
 
-type ChipValue = 'open' | Status;
+// 'unread' = open tickets with a leader reply the team hasn't opened yet.
+type ChipValue = 'open' | 'unread' | Status;
 const CHIPS: { value: ChipValue; label: string }[] = [
   { value: 'open', label: 'Open' },
+  { value: 'unread', label: 'Unread' },
   { value: 'pending', label: 'Pending' },
   { value: 'ongoing', label: 'Ongoing' },
   { value: 'waiting_on_leader', label: 'Waiting on leader' },
@@ -94,6 +96,58 @@ const EMPTY_IDS: Set<number> = new Set();
 
 type Kpi = 'unassigned' | 'ongoing' | 'waiting' | 'unread' | 'overdue';
 type SortValue = 'default' | 'oldest' | 'newest' | 'activity';
+
+// ---- List state <-> URL query ----
+// Every filter lives in the URL (?status=&kpi=&team=&priority=&type=&sort=
+// &scope=&q=), defaults left out, so Back / browser Back / reload all bring
+// the same list back. Unknown values fall back to the default.
+type ListState = {
+  chip: ChipValue;
+  kpi: Kpi | null;
+  team: 'all' | Team;
+  priority: 'all' | Priority;
+  type: 'all' | TicketType;
+  sort: SortValue;
+  scope: 'all' | 'mine';
+  q: string;
+};
+const DEFAULT_LIST: ListState = { chip: 'open', kpi: null, team: 'all', priority: 'all', type: 'all', sort: 'default', scope: 'all', q: '' };
+const KPI_VALUES: Kpi[] = ['unassigned', 'ongoing', 'waiting', 'unread', 'overdue'];
+const SORT_VALUES: SortValue[] = ['default', 'oldest', 'newest', 'activity'];
+
+function pick<T extends string>(v: string | null, allowed: readonly T[]): T | undefined {
+  return v != null && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
+}
+
+function readListState(sp: { get(name: string): string | null }): ListState {
+  return {
+    chip: pick(sp.get('status'), CHIPS.map((c) => c.value)) ?? DEFAULT_LIST.chip,
+    kpi: pick(sp.get('kpi'), KPI_VALUES) ?? null,
+    team: pick(sp.get('team'), ['OPS', 'ACC'] as const) ?? 'all',
+    priority: pick(sp.get('priority'), Object.keys(PRIORITY_RANK) as Priority[]) ?? 'all',
+    type: pick(sp.get('type'), Object.keys(TYPE_LABEL) as TicketType[]) ?? 'all',
+    sort: pick(sp.get('sort'), SORT_VALUES) ?? DEFAULT_LIST.sort,
+    scope: sp.get('scope') === 'mine' ? 'mine' : 'all',
+    q: sp.get('q') ?? '',
+  };
+}
+
+// '' for the default list, else '?…' with only the non-default values.
+function listQueryString(s: ListState): string {
+  const p = new URLSearchParams();
+  if (s.chip !== DEFAULT_LIST.chip) p.set('status', s.chip);
+  if (s.kpi) p.set('kpi', s.kpi);
+  if (s.team !== 'all') p.set('team', s.team);
+  if (s.priority !== 'all') p.set('priority', s.priority);
+  if (s.type !== 'all') p.set('type', s.type);
+  if (s.sort !== DEFAULT_LIST.sort) p.set('sort', s.sort);
+  if (s.scope !== 'all') p.set('scope', s.scope);
+  if (s.q.trim()) p.set('q', s.q);
+  const qs = p.toString();
+  return qs ? `?${qs}` : '';
+}
+
+const SEARCH_URL_DEBOUNCE_MS = 300;
 
 function ageMinutes(createdAt: string, now: number): number {
   return Math.max(0, Math.floor((now - new Date(createdAt).getTime()) / MINUTE));
@@ -137,6 +191,20 @@ function activityText(t: StaffTicketRow, meId: number | null, now: number): stri
   if (!a) return 'Submitted · no reply yet';
   if (a.type === 'leader') return `Leader replied · ${formatAgo(a.at, now)}`;
   return `${a.senderId === meId ? 'You' : 'Team'} replied · ${formatAgo(a.at, now)}`;
+}
+
+// Text whose weight changes (read → unread) without changing its width: an
+// invisible copy in the heaviest weight sets the size, the visible copy is
+// laid over it. Keeps the table's auto-sized columns from shifting.
+function StableWeight({ text, weight, reserve }: { text: string; weight: string; reserve: string }) {
+  return (
+    <span className="inline-grid">
+      <span className={`invisible col-start-1 row-start-1 ${reserve}`} aria-hidden>
+        {text}
+      </span>
+      <span className={`col-start-1 row-start-1 ${weight}`}>{text}</span>
+    </span>
+  );
 }
 
 function matchesSearch(t: StaffTicketRow, q: string, messageMatches: Set<number>): boolean {
@@ -223,19 +291,77 @@ export default function StaffTicketsIndexPage() {
   const [claimingId, setClaimingId] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
-  // ?q= pre-fills the search — the detail page's "Leader's other tickets".
+  // Coming back (in-app Back, Esc, browser Back): filters + search from the
+  // URL (see readListState) — also how "Leader's other tickets" pre-fills
+  // ?q=. A fresh open (new tab, hard refresh, typed URL) starts at the
+  // defaults and the URL effect below drops the old query (queueCache.ts).
   const searchParams = useSearchParams();
-  const [search, setSearch] = useState(() => searchParams.get('q') ?? '');
+  const [initial] = useState(() => (isFreshListEntry() ? DEFAULT_LIST : readListState(searchParams)));
+  useEffect(() => {
+    markListMounted();
+  }, []);
+  const [search, setSearch] = useState(initial.q);
+  // The search as last written to the URL (typing settles first).
+  const [urlSearch, setUrlSearch] = useState(initial.q);
   const [messageMatchState, setMessageMatchState] = useState<{ q: string; ids: Set<number> }>({ q: '', ids: EMPTY_IDS });
-  const [chip, setChip] = useState<ChipValue>('open');
-  const [activeKpi, setActiveKpi] = useState<Kpi | null>(null);
-  const [team, setTeam] = useState<'all' | Team>('all');
-  const [priority, setPriority] = useState<'all' | Priority>('all');
-  const [type, setType] = useState<'all' | TicketType>('all');
-  const [sort, setSort] = useState<SortValue>('default');
-  const [scope, setScope] = useState<'all' | 'mine'>('all');
+  const [chip, setChip] = useState<ChipValue>(initial.chip);
+  const [activeKpi, setActiveKpi] = useState<Kpi | null>(initial.kpi);
+  const [team, setTeam] = useState<'all' | Team>(initial.team);
+  const [priority, setPriority] = useState<'all' | Priority>(initial.priority);
+  const [type, setType] = useState<'all' | TicketType>(initial.type);
+  const [sort, setSort] = useState<SortValue>(initial.sort);
+  const [scope, setScope] = useState<'all' | 'mine'>(initial.scope);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+
+  // Search reaches the URL ~300ms after typing stops (clearing it, at once).
+  useEffect(() => {
+    const id = setTimeout(() => setUrlSearch(search), search.trim() ? SEARCH_URL_DEBOUNCE_MS : 0);
+    return () => clearTimeout(id);
+  }, [search]);
+
+  const listQuery = listQueryString({ chip, kpi: activeKpi, team, priority, type, sort, scope, q: urlSearch });
+
+  // State → URL. history.replaceState (not router.replace): Next keeps
+  // useSearchParams in sync with it, without a server round-trip per change,
+  // and no history entry per filter click. Polling never touches any of this.
+  useEffect(() => {
+    setListQuery(listQuery);
+    if (window.location.search !== listQuery) window.history.replaceState(null, '', `${window.location.pathname}${listQuery}`);
+  }, [listQuery]);
+
+  // URL → state, when the URL changes from outside while the list stays
+  // mounted (e.g. the sidebar's Tickets link = the default list). Our own
+  // writes above already match the state, so they're no-ops here.
+  const spString = searchParams.toString();
+  const [seenSp, setSeenSp] = useState(spString);
+  if (spString !== seenSp) {
+    setSeenSp(spString);
+    const next = readListState(searchParams);
+    if (listQueryString(next) !== listQuery) {
+      setChip(next.chip);
+      setActiveKpi(next.kpi);
+      setTeam(next.team);
+      setPriority(next.priority);
+      setType(next.type);
+      setSort(next.sort);
+      setScope(next.scope);
+      setSearch(next.q);
+      setUrlSearch(next.q);
+    }
+  }
+
+  // Back from a ticket: same list, same scroll position (only if the
+  // filters match the ones that position belongs to). The list renders from
+  // the cached queue at once, so the rows are there to scroll to.
+  useLayoutEffect(() => {
+    setOpenedFromList(null);
+    const el = tableScrollRef.current;
+    if (el && !animateIn) el.scrollTop = getListScroll(listQuery);
+    // mount only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const load = useCallback(() => {
     return fetch('/api/tickets', { headers: BACKGROUND_POLL_HEADERS })
@@ -338,10 +464,11 @@ export default function StaffTicketsIndexPage() {
   );
 
   const chipCounts = useMemo(() => {
-    const c: Record<ChipValue, number> = { open: 0, pending: 0, ongoing: 0, waiting_on_leader: 0, settled: 0, rejected: 0, closed_no_response: 0 };
+    const c: Record<ChipValue, number> = { open: 0, unread: 0, pending: 0, ongoing: 0, waiting_on_leader: 0, settled: 0, rejected: 0, closed_no_response: 0 };
     for (const t of base) {
       c[t.status]++;
       if (isOpen(t)) c.open++;
+      if (isOpen(t) && t.hasUnread) c.unread++;
     }
     return c;
   }, [base]);
@@ -349,7 +476,7 @@ export default function StaffTicketsIndexPage() {
   const closedView = chip === 'settled' || chip === 'rejected' || chip === 'closed_no_response';
 
   const rows = useMemo(() => {
-    let r = base.filter((t) => (chip === 'open' ? isOpen(t) : t.status === chip));
+    let r = base.filter((t) => (chip === 'open' ? isOpen(t) : chip === 'unread' ? isOpen(t) && t.hasUnread : t.status === chip));
     if (activeKpi === 'unassigned') r = r.filter((t) => !t.assignedTo);
     if (activeKpi === 'unread') r = r.filter((t) => t.hasUnread);
     if (activeKpi === 'overdue') r = r.filter((t) => slaMinutes(t, now) > AGE_OVERDUE_MIN);
@@ -633,8 +760,11 @@ export default function StaffTicketsIndexPage() {
 
         {tickets !== null && (
           <>
-            <div className={`min-h-[320px] flex-1 overflow-auto rounded-xl border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] ${tableInClass}`}
-              onScroll={(e) => setHeadScrolled(e.currentTarget.scrollTop > 0)}
+            <div ref={tableScrollRef} className={`min-h-[320px] flex-1 overflow-auto rounded-xl border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] ${tableInClass}`}
+              onScroll={(e) => {
+                setHeadScrolled(e.currentTarget.scrollTop > 0);
+                setListScroll(listQuery, e.currentTarget.scrollTop);
+              }}
             >
               <table className="w-full min-w-[900px] border-collapse">
                 <thead className={`tix-head sticky top-0 z-10 bg-card dark:bg-[#12151D] ${headScrolled ? 'is-scrolled' : ''}`}>
@@ -668,7 +798,13 @@ export default function StaffTicketsIndexPage() {
                     const min = ageMinutes(t.createdAt, now);
                     const sm = STATUS_META[t.status];
                     const unread = t.hasUnread && isOpen(t);
-                    const open = () => router.push(`/staff/tickets/${t.id}`);
+                    const open = () => {
+                      // Back on the ticket can then go back in history to this
+                      // exact list entry (URL with filters, scroll kept above).
+                      setListScroll(listQuery, tableScrollRef.current?.scrollTop ?? 0);
+                      setOpenedFromList(t.id);
+                      router.push(`/staff/tickets/${t.id}`);
+                    };
                     return (
                       <tr
                         key={t.id}
@@ -711,17 +847,20 @@ export default function StaffTicketsIndexPage() {
                           </div>
                         </td>
                         <td className="px-4 py-4">
-                          <div className="flex items-start gap-2">
-                            <span className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${unread ? 'bg-blue-600' : 'bg-transparent'}`} aria-hidden />
+                          {/* Text keeps its place whether read or unread: each line
+                              always reserves its bold width (StableWeight), and the
+                              dot sits in a fixed slot on the right. */}
+                          <div className="flex items-start gap-3">
                             <div className="min-w-0">
-                              <div className={`whitespace-nowrap text-[12.5px] text-foreground ${unread ? 'font-bold' : 'font-medium'}`}>
-                                {TYPE_LABEL[t.title]}
+                              <div className="whitespace-nowrap text-[12.5px] text-foreground">
+                                <StableWeight text={TYPE_LABEL[t.title]} weight={unread ? 'font-bold' : 'font-medium'} reserve="font-bold" />
                                 {unread && <span className="sr-only"> (unread)</span>}
                               </div>
-                              <div className={`whitespace-nowrap text-[11px] ${unread ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>
-                                {activityText(t, meId, now)}
+                              <div className={`whitespace-nowrap text-[11px] ${unread ? 'text-foreground' : 'text-muted-foreground'}`}>
+                                <StableWeight text={activityText(t, meId, now)} weight={unread ? 'font-semibold' : 'font-normal'} reserve="font-semibold" />
                               </div>
                             </div>
+                            <span className={`ml-auto mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${unread ? 'bg-blue-600' : 'bg-transparent'}`} aria-hidden />
                           </div>
                         </td>
                         <td className={`whitespace-nowrap px-4 py-4 text-[12.5px] ${ageClass(t, slaMinutes(t, now))}`} title={new Date(t.createdAt).toLocaleString()}>

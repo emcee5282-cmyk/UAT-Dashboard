@@ -10,7 +10,7 @@
 // Params: limit (1–100) · cursor · status (pending|ongoing|settled|
 // rejected|closed_no_response; ongoing includes waiting_on_leader) ·
 // q (ticket id "#07"/"7", type/issue name, request amount, last message) ·
-// since=<ISO> (tickets with visible activity after it, for in-place
+// since=<ISO> (tickets with visible activity or a row change after it, for in-place
 // updates; 10 s overlap so a slow-committing message is never missed).
 // Response: { tickets (same row shape as the full list), nextCursor,
 // counts (totals ignoring status/q), unreadCount, serverTime }.
@@ -54,7 +54,9 @@ export async function leaderTicketsPage(userId: number, sp: URLSearchParams) {
 
   const where: SQL[] = [];
   if (status) where.push(status === 'ongoing' ? sql`b.status IN ('ongoing', 'waiting_on_leader')` : sql`b.status = ${status}`);
-  if (since) where.push(sql`b.activity_at > (${since}::timestamptz - interval '10 seconds')`);
+  // Changed = new visible activity, or the ticket row itself changed (status,
+  // staff "Urgent" — tickets.updated_at); the client keeps the latter in place.
+  if (since) where.push(sql`(b.activity_at > (${since}::timestamptz - interval '10 seconds') OR b.updated_at > (${since}::timestamptz - interval '10 seconds'))`);
   if (cursor) where.push(sql`(b.activity_us, b.id) < (${cursor.us}::bigint, ${cursor.id})`);
   if (q) {
     const like = `%${q}%`;
@@ -74,7 +76,7 @@ export async function leaderTicketsPage(userId: number, sp: URLSearchParams) {
     await db.execute(sql`
       WITH b AS (
         SELECT t.id, t.status, t.title, t.issue_type, t.request_amount,
-               coalesce(lm.created_at, t.created_at) AS activity_at,
+               coalesce(lm.created_at, t.created_at) AS activity_at, t.updated_at,
                (extract(epoch FROM coalesce(lm.created_at, t.created_at)) * 1000000)::bigint AS activity_us,
                lm.message AS last_text
         FROM tickets t
@@ -168,6 +170,8 @@ export async function leaderTicketsPage(userId: number, sp: URLSearchParams) {
       status: leaderFacingStatus(String(t.status)),
       priority: t.priority,
       prioritySource: t.priority_source ?? null,
+      // Staff "Urgent — reply needed" (migration 0058); who set it stays staff-only.
+      replyUrgentAt: iso(t.reply_urgent_at),
       createdBy: t.created_by,
       createdAt: iso(t.created_at),
       updatedAt: iso(t.updated_at),

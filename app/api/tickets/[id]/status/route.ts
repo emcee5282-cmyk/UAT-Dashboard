@@ -78,7 +78,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         : {};
   const [updated] = await db
     .update(tickets)
-    .set({ status, updatedAt: new Date(), staffLastViewedAt: new Date(), ...assignment, ...waitingFields })
+    // Settled = done: the staff "Urgent" for the leader goes for good (0058).
+    .set({ status, updatedAt: new Date(), staffLastViewedAt: new Date(), ...assignment, ...waitingFields, ...(isClosedStatus(status) ? { replyUrgentAt: null, replyUrgentBy: null } : {}) })
     .where(eq(tickets.id, ticketId))
     .returning();
 

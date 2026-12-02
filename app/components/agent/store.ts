@@ -24,6 +24,8 @@ export type TicketRow = {
   requestShopCode: string | null;
   status: TicketStatus;
   priority: 'urgent' | 'moderate' | 'normal';
+  // Staff-set "Urgent": the team needs this leader's reply quickly (0058).
+  replyUrgentAt: string | null;
   createdAt: string;
   hasUnread: boolean;
   lastMessageId: number | null;
@@ -192,9 +194,19 @@ export function pollTicketChanges(): Promise<void> {
             if (!list.rows) continue;
             const [status, q] = key.split('|') as [ListStatus, string];
             const fits = (t: TicketRow) => status === 'all' || t.status === status;
-            const had = new Set(list.rows.map((r) => r.id));
-            const top = changed.filter((t) => fits(t) && (had.has(t.id) || !q));
-            const rest = list.rows.filter((r) => !byId.has(r.id));
+            const prev = new Map(list.rows.map((r) => [r.id, r]));
+            // Same activity = only the row changed (status, staff "Urgent"):
+            // update it where it is. New activity moves it to the top.
+            const inPlace = (t: TicketRow) => {
+              const p = prev.get(t.id);
+              return !!p && activity(p) === activity(t);
+            };
+            const top = changed.filter((t) => fits(t) && (prev.has(t.id) || !q) && !inPlace(t));
+            const rest = list.rows.flatMap((r) => {
+              const c = byId.get(r.id);
+              if (!c) return [r];
+              return inPlace(c) && fits(c) ? [c] : [];
+            });
             const rows = [...top, ...rest];
             if (rows.length !== list.rows.length || rows.some((r, i) => r !== list.rows![i])) lists.set(key, { ...list, rows });
           }

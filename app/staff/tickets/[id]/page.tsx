@@ -15,7 +15,7 @@
 // Settled / Rejected / Closed – No response are final — enforced here
 // (actions disabled) and server-side. Nobody can delete a message.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { markLeftThread, setThreadMounted } from '../queueCache';
+import { getListQuery, markLeftThread, setOpenedFromList, setThreadMounted, wasOpenedFromList } from '../queueCache';
 import { getCachedThread, setCachedThread } from '../threadCache';
 import { prepareImage, postWithTimeout, uploadTicketImage, validateImagePick } from '@/app/lib/ticketImageUpload';
 import { sendTicketAcks, type TicketAck } from '@/app/lib/ticketAckClient';
@@ -83,6 +83,8 @@ type TicketDetail = {
   assignedTo: number | null;
   assigneeName: string | null;
   canSettle: boolean;
+  // Staff-set "Urgent — leader reply needed" (migration 0058).
+  replyUrgentAt: string | null;
   staffReadMessageId?: number | null;
   // Submitting leader group's presence (app/lib/presence.ts).
   leaderPresence?: LeaderPresence | null;
@@ -338,6 +340,13 @@ type PendingImage = { file: File; url: string };
 // rows keep their object identity, so memoized rows don't re-render.
 const isAbort = (err: unknown) => err instanceof DOMException && err.name === 'AbortError';
 
+// Every request of this view gives up after this long. A request that never
+// settles (a tab throttled/asleep while idle, a dropped connection) would
+// otherwise hold its in-flight lock forever and silently stop new messages.
+const FETCH_TIMEOUT_MS = 10_000;
+// focus / visible / online can fire together — one fresh sync covers them.
+const WAKE_SYNC_MIN_GAP_MS = 2_000;
+
 function mergeMessages(prev: Message[], incoming: Message[]): Message[] {
   if (incoming.length === 0) return prev;
   const byId = new Map(prev.map((m) => [m.id, m]));
@@ -385,6 +394,10 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   const [meId, setMeId] = useState<number | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Set when a request comes back 401 (2h idle / 12h session ended) — shown
+  // as a banner instead of failing silently; polling stops.
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const sessionExpiredRef = useRef(false);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<PendingImage | null>(null);
   const [outbox, setOutbox] = useState<OutItem[]>([]);
@@ -395,6 +408,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   const [readSnap, setReadSnap] = useState<number | null>(null);
   const [divider, setDivider] = useState<{ id: number; count: number } | null | undefined>(undefined);
   const [statusUpdating, setStatusUpdating] = useState(false);
+  const [urgentSaving, setUrgentSaving] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [confirmSettleOpen, setConfirmSettleOpen] = useState(false);
   const [confirmRejectOpen, setConfirmRejectOpen] = useState(false);
@@ -419,7 +433,10 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   // One controller for every request this view makes — aborted on unmount.
   const abortRef = useRef<AbortController>(new AbortController());
   const olderInFlight = useRef(false);
-  const newerInFlight = useRef(false);
+  // The current newer/latest request (null = none). A token rather than a
+  // boolean so a superseded request's late finish can't clear a newer one's lock.
+  const newerInFlight = useRef<object | null>(null);
+  const lastWakeSync = useRef(0);
   // Set right before prepending older messages; the layout effect restores
   // the reader's position from it (no jump).
   const restoreScroll = useRef<{ height: number; top: number } | null>(null);
@@ -465,17 +482,40 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   useEffect(() => {
     const controller = new AbortController();
     abortRef.current = controller;
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      // Locks don't outlive the mount (dev Strict Mode remounts with the
+      // same refs — a held lock would make the second mount skip its fetch).
+      newerInFlight.current = null;
+      olderInFlight.current = false;
+    };
   }, []);
 
+  // Aborted on unmount OR after FETCH_TIMEOUT_MS (body read included).
   const getJson = useCallback(async (url: string) => {
-    const res = await fetch(url, { headers: BACKGROUND_POLL_HEADERS, signal: abortRef.current.signal });
-    if (res.status === 404) {
-      setNotFound(true);
-      return null;
+    const parent = abortRef.current.signal;
+    const ctrl = new AbortController();
+    const onParentAbort = () => ctrl.abort();
+    if (parent.aborted) ctrl.abort();
+    else parent.addEventListener('abort', onParentAbort, { once: true });
+    const timer = setTimeout(() => ctrl.abort(new DOMException('Request timed out', 'TimeoutError')), FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { headers: BACKGROUND_POLL_HEADERS, signal: ctrl.signal, cache: 'no-store' });
+      if (res.status === 401) {
+        sessionExpiredRef.current = true;
+        setSessionExpired(true);
+        throw new Error('Session expired');
+      }
+      if (res.status === 404) {
+        setNotFound(true);
+        return null;
+      }
+      if (!res.ok) throw new Error(`Request failed (${res.status})`);
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+      parent.removeEventListener('abort', onParentAbort);
     }
-    if (!res.ok) throw new Error(`Request failed (${res.status})`);
-    return res.json();
   }, []);
 
   // Ticket, readers, notes, status-history events — everything but the
@@ -500,42 +540,63 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
       });
   }, [getJson, ticketId]);
 
-  // Only messages newer than the newest we hold (polling, after actions).
-  const loadNewer = useCallback(() => {
-    const newest = messagesRef.current.at(-1)?.id;
-    if (newerInFlight.current) return Promise.resolve();
-    newerInFlight.current = true;
-    // An empty thread (fresh ticket — the leader's details live on the ticket,
-    // not as a message) has no id to page after: ask for the first page, so
-    // the leader's first reply shows here without a reload.
-    const url = newest == null ? `/api/tickets/${ticketId}/messages?limit=${PAGE_SIZE}` : `/api/tickets/${ticketId}/messages?after_id=${newest}`;
-    return getJson(url)
-      .then((data) => {
-        const incoming = (data?.messages ?? []) as Message[];
-        if (newest == null && data) {
-          hasMoreRef.current = Boolean(data.has_more);
-          setHasMore(Boolean(data.has_more));
-        }
-        if (incoming.length === 0) return;
-        const known = new Set(messagesRef.current.map((m) => m.id));
-        if (incoming.some((m) => !known.has(m.id))) {
-          if (wasNearBottomRef.current) stickToBottom.current = true;
-          else setNewPill(true);
-        }
-        setMessages((prev) => mergeMessages(prev, incoming));
-      })
-      .catch(() => {})
-      .finally(() => {
-        newerInFlight.current = false;
-      });
-  }, [getJson, ticketId]);
+  // Polling: only messages newer than the newest we hold.
+  // { latest: true }: the fresh latest page instead, merged by id — used on
+  // open and on wake, so nothing depends on the cached thread's cursor (a
+  // stale cache or a message saved out of id order still shows up).
+  // { force: true }: take over from a request that may be stuck.
+  const loadNewer = useCallback(
+    (opts: { latest?: boolean; force?: boolean } = {}) => {
+      if (newerInFlight.current && !opts.force) return Promise.resolve();
+      const token = {};
+      newerInFlight.current = token;
+      const newest = messagesRef.current.at(-1)?.id;
+      // An empty thread (fresh ticket — the leader's details live on the
+      // ticket, not as a message) has no id to page after: ask for the first
+      // page, so the leader's first reply shows here without a reload.
+      const latest = opts.latest || newest == null;
+      const url = latest ? `/api/tickets/${ticketId}/messages?limit=${PAGE_SIZE}` : `/api/tickets/${ticketId}/messages?after_id=${newest}`;
+      return getJson(url)
+        .then((data) => {
+          if (!data) return;
+          const incoming = (data.messages ?? []) as Message[];
+          const known = new Set(messagesRef.current.map((m) => m.id));
+          const hasNew = incoming.some((m) => !known.has(m.id));
+          if (hasNew) {
+            if (wasNearBottomRef.current) stickToBottom.current = true;
+            else setNewPill(true);
+          }
+          if (latest) {
+            const more = Boolean(data.has_more);
+            // More than a page arrived since what we hold: there may be a
+            // hole between the two, so start over from the latest page
+            // (older ones load on scroll-up as usual).
+            const gap = newest != null && more && incoming.length > 0 && incoming[0].id > newest;
+            if (newest == null || gap) {
+              hasMoreRef.current = more;
+              setHasMore(more);
+            }
+            if (gap) {
+              setMessages(incoming);
+              return;
+            }
+          }
+          if (incoming.length > 0) setMessages((prev) => mergeMessages(prev, incoming));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (newerInFlight.current === token) newerInFlight.current = null;
+        });
+    },
+    [getJson, ticketId]
+  );
 
-  // First open: the latest page — or the cache instantly, then only what's
-  // new since it.
+  // First open: the latest page — or the cache instantly, then the fresh
+  // latest page merged over it.
   useEffect(() => {
     loadMeta();
     if (getCachedThread<Message>(ticketId)) {
-      loadNewer();
+      loadNewer({ latest: true, force: true });
       return;
     }
     getJson(`/api/tickets/${ticketId}/messages?limit=${PAGE_SIZE}`)
@@ -591,9 +652,32 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   // hidden tab): meta always (status, ticks), new messages unless the ticket
   // is final — a leader Reopen flips the status back and it resumes.
   useVisibilityPolling(() => {
+    if (sessionExpiredRef.current) return;
     loadMeta();
     if (!ticketFinalRef.current) loadNewer();
   }, POLL_INTERVAL_MS);
+
+  // Coming back (tab visible again, window focus, network back online):
+  // drop whatever lock an idle/sleeping tab may have left behind and pull
+  // the fresh latest page.
+  useEffect(() => {
+    const wake = () => {
+      if (document.visibilityState !== 'visible' || sessionExpiredRef.current) return;
+      const now = Date.now();
+      if (now - lastWakeSync.current < WAKE_SYNC_MIN_GAP_MS) return;
+      lastWakeSync.current = now;
+      loadMeta();
+      loadNewer({ latest: true, force: true });
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('focus', wake);
+    window.addEventListener('online', wake);
+    return () => {
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('online', wake);
+    };
+  }, [loadMeta, loadNewer]);
 
   const refreshAll = useCallback(() => {
     loadMeta();
@@ -908,6 +992,31 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     }
   }
 
+  // Staff "Urgent" (Details card): tells the LEADER a quick reply is needed —
+  // shown on the agent app. Optimistic; reverted on failure.
+  async function toggleReplyUrgent() {
+    if (!ticket || urgentSaving) return;
+    const prev = ticket.replyUrgentAt;
+    const urgent = !prev;
+    setUrgentSaving(true);
+    setTicket((t) => (t ? { ...t, replyUrgentAt: urgent ? new Date().toISOString() : null } : t));
+    try {
+      const res = await fetch(`/api/tickets/${ticketId}/reply-urgent`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ urgent }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not update Urgent.');
+      setTicket((t) => (t ? { ...t, replyUrgentAt: data.replyUrgentAt ?? null } : t));
+    } catch (err) {
+      setTicket((t) => (t ? { ...t, replyUrgentAt: prev } : t));
+      setToast({ type: 'error', message: err instanceof Error ? err.message : 'Could not update Urgent.' });
+    } finally {
+      setUrgentSaving(false);
+    }
+  }
+
   // Rejecting sends the leader a real explanatory message and closes the
   // ticket — its own POST .../reject endpoint (see that route).
   async function handleReject() {
@@ -939,10 +1048,29 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     }
   }
 
+  // Back to the list as it was left: through history when this ticket was
+  // opened from a list row (that entry's URL carries the filters + search,
+  // and its scroll is restored), else to the last list query remembered
+  // (e.g. a reload here, or arriving from a notification).
+  // `query` = an explicit new search ("Leader's other tickets").
   function goToQueue(query?: string) {
     markLeftThread();
-    router.push(query ? `/staff/tickets?q=${encodeURIComponent(query)}` : '/staff/tickets');
+    if (query) {
+      router.push(`/staff/tickets?q=${encodeURIComponent(query)}`);
+      return;
+    }
+    if (wasOpenedFromList(Number(ticketId)) && window.history.length > 1) {
+      setOpenedFromList(null);
+      router.back();
+      return;
+    }
+    router.push(`/staff/tickets${getListQuery()}`);
   }
+  // Latest goToQueue for the Esc listener below (no re-subscribe per render).
+  const goToQueueRef = useRef(goToQueue);
+  useEffect(() => {
+    goToQueueRef.current = goToQueue;
+  });
 
   // Esc = back to the queue. Anything open closes first instead (image
   // viewer / confirm / reassign dialogs handle their own Esc; menus, the
@@ -963,12 +1091,11 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
         el.blur();
         return;
       }
-      markLeftThread();
-      router.push('/staff/tickets');
+      goToQueueRef.current();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [viewer, confirmSettleOpen, confirmRejectOpen, reassignOpen, menuOpen, seenOpen, searchOpen, router]);
+  }, [viewer, confirmSettleOpen, confirmRejectOpen, reassignOpen, menuOpen, seenOpen, searchOpen]);
 
   // In-chat search: one result per message containing the query; arrows
   // step through them (newest = start), scrolling each into view.
@@ -1066,11 +1193,18 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
           </div>
         </div>
 
-        {loadError && (
-          <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">{loadError}</div>
+        {sessionExpired ? (
+          <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+            Your session has expired, so new messages can&apos;t load.{' '}
+            <a href="/login" className="font-semibold underline">
+              Sign in again
+            </a>
+          </div>
+        ) : (
+          loadError && <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">{loadError}</div>
         )}
 
-        {!ticket && !loadError && (
+        {!ticket && !loadError && !sessionExpired && (
           <div className="flex flex-1 items-center justify-center text-muted-foreground">
             <Loader2 size={20} className="animate-spin" strokeWidth={1.75} />
           </div>
@@ -1482,7 +1616,36 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
 
               {/* 3. Details */}
               <div className={`${CARD} shrink-0 p-5`}>
-                <div className={`${LABEL} mb-3`}>Details</div>
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div className={LABEL}>Details</div>
+                  {/* Urgent for the LEADER (agent app shows it); gone once the ticket is done */}
+                  {!isFinal &&
+                    (canSettle ? (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={!!ticket.replyUrgentAt}
+                        aria-label="Urgent — leader needs to reply quickly"
+                        title={ticket.replyUrgentAt ? 'Urgent: shown to the leader. Click to turn off.' : 'Mark urgent: tells the leader to reply quickly.'}
+                        onClick={toggleReplyUrgent}
+                        disabled={urgentSaving}
+                        className={`inline-flex items-center gap-2 rounded-full border py-1 pl-2.5 pr-1 text-[12px] font-semibold transition-colors disabled:opacity-70 ${
+                          ticket.replyUrgentAt
+                            ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
+                            : 'border-[#E7E9EE] bg-white text-[#6B7280] hover:bg-[#F7F8FA] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9AA3B2] dark:hover:bg-[#1A1E29]'
+                        }`}
+                      >
+                        Urgent
+                        <span className={`relative h-[18px] w-[30px] rounded-full transition-colors ${ticket.replyUrgentAt ? 'bg-rose-500' : 'bg-[#D1D5DB] dark:bg-[#3A4150]'}`}>
+                          <span className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-[left] ${ticket.replyUrgentAt ? 'left-[14px]' : 'left-[2px]'}`} />
+                        </span>
+                      </button>
+                    ) : (
+                      ticket.replyUrgentAt && (
+                        <span className="inline-flex items-center rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">Urgent</span>
+                      )
+                    ))}
+                </div>
                 <dl className="grid grid-cols-[96px_1fr] items-center gap-y-3 text-[13px]">
                   <DetailRow label="Team" value={teamLabel(ticket)} />
                   <DetailRow label="Type" value={TITLE_LABEL[ticket.title]} />

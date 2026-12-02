@@ -120,7 +120,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   // receives assignedTo (who claimed it), and sees Waiting on leader as
   // Ongoing (see app/lib/ticketKinds.ts).
   // Waiting timers would reveal the hidden Waiting on leader status.
-  const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, ...leaderSafeTicket } = ticket;
+  const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, replyUrgentBy, ...leaderSafeTicket } = ticket;
+  void replyUrgentBy;
   void assignedTo;
   void waitingSince;
   void closeWarningSentAt;

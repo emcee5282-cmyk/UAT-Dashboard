@@ -1336,6 +1336,13 @@ export const tickets = pgTable(
     // schema change.
     priority: ticketPriorityEnum('priority').notNull().default('normal'),
     prioritySource: text('priority_source'),
+    // Staff-set "Urgent" (migration 0058): the team needs the LEADER to reply
+    // quickly — shown on the agent app. Not tickets.priority (that's the
+    // leader's urgency for staff). Set/cleared by PATCH .../reply-urgent;
+    // cleared for good whenever the ticket becomes settled / rejected /
+    // closed_no_response. replyUrgentBy is never sent to leaders.
+    replyUrgentAt: timestamp('reply_urgent_at', { withTimezone: true }),
+    replyUrgentBy: integer('reply_urgent_by').references(() => users.id, { onDelete: 'set null' }),
     createdBy: integer('created_by').notNull().references(() => users.id),
     // Staff member handling the ticket. Set when a ticket moves to 'ongoing'
     // (PATCH .../status, the list's Claim button, or a staff reply's
