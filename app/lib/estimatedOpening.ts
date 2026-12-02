@@ -4,6 +4,24 @@ import { fetchRange } from './googleSheets';
 import { BRAND_CODES } from './transferQueueCount';
 import { getBusinessToday, toManilaWallClock, fromManilaWallClockMs, parseCardCutoffDate, manilaMidnight } from './businessDate';
 import { isValidNumericCell } from './uploadValidation';
+import { resolveOldAccount } from './balanceLimitParser';
+
+// A row's shop + Account text for the per-shop totals. An OLD account
+// (e.g. "...-CLAW006-BK-OLD") counts toward its real shop with the tag
+// stripped — same rule as the Balance Limit upload (mergeOldRows), per
+// explicit instruction; it used to be dropped, losing its Total DP/WD.
+// null = skip the row (MANUAL, unresolvable OLD, no shop).
+function resolveRowShop(
+  rawCell: string | number | undefined | null,
+  extractShopName: (raw: string | number | undefined | null) => string
+): { shopName: string; rawAccount: string } | null {
+  const rawAccount = String(rawCell ?? '').trim();
+  const shopName = extractShopName(rawCell);
+  if (!shopName || shopName === 'MANUAL') return null;
+  if (shopName !== 'OLD') return { shopName, rawAccount };
+  const real = resolveOldAccount(rawAccount, extractShopName);
+  return real ? { shopName: real.shopCode, rawAccount: real.account } : null;
+}
 
 // "Estimated Opening" — a dedicated sheet tab (in the same spreadsheet as
 // everything else) that holds a raw upload of "assumed balance" data used
@@ -85,7 +103,7 @@ function getSpreadsheetId(): string {
 // Written in Manila wall-clock time (see app/lib/businessDate.ts) — NOT the
 // server runtime's own local time (Vercel defaults to UTC), otherwise an
 // upload made at, say, 2 AM Manila gets logged as "6 PM the previous day."
-function formatUploadTimestamp(date: Date): string {
+export function formatUploadTimestamp(date: Date): string {
   const manila = toManilaWallClock(date);
   const mm = String(manila.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(manila.getUTCDate()).padStart(2, '0');
@@ -151,7 +169,7 @@ type LiveShopFigures = {
 // `balancesWithFallback` below (the sum), never `balances` itself (still
 // used as-is by app/agentbal/page.tsx and app/sendmoney/balances/page.tsx,
 // which show every shop regardless of leader).
-const ESTIMATED_OPENING_EXCLUDED_LEADERS = ['ONEMEN'];
+export const ESTIMATED_OPENING_EXCLUDED_LEADERS = ['ONEMEN'];
 
 function isExcludedFromEstimatedOpening(leader: string | undefined): boolean {
   return ESTIMATED_OPENING_EXCLUDED_LEADERS.includes((leader ?? '').trim().toUpperCase());
@@ -252,7 +270,7 @@ type ShopTotals = { shopName: string; totalDP: number; totalWD: number };
 // Send Money's upload uses its own, completely different formula
 // (extractSendMoneyShopName) — the two products' Account/Wallet Name columns
 // don't share a naming convention.
-function aggregateByShop(
+export function aggregateByShop(
   headerRow: (string | number)[],
   dataRows: (string | number)[][],
   extractShopName: (raw: string | number | undefined | null) => string = extractRealShopName
@@ -263,8 +281,9 @@ function aggregateByShop(
 
   const totals = new Map<string, { totalDP: number; totalWD: number }>();
   for (const row of dataRows) {
-    const shopName = extractShopName(row[accountCol]);
-    if (!shopName || shopName === 'OLD' || shopName === 'MANUAL') continue;
+    const resolved = resolveRowShop(row[accountCol], extractShopName);
+    if (!resolved) continue;
+    const { shopName } = resolved;
     // A garbage (non-numeric, non-blank) Total DP/WD cell skips the whole
     // row instead of silently defaulting to 0 — matches the client-side
     // upload preview's own validation (app/lib/uploadValidation.ts) so a
@@ -282,20 +301,75 @@ function aggregateByShop(
     .sort((a, b) => a.shopName.localeCompare(b.shopName));
 }
 
+export type ShopWalletLineTotals = { shopName: string; rawAccount: string; totalDP: number; totalWD: number };
+
+// Same raw rows as aggregateByShop above, but keeps each row's own raw
+// Account text as part of the grouping key instead of collapsing every
+// wallet's row into one shop-level total. A shop with only one distinct
+// raw Account in the file produces exactly one entry here too (same shape,
+// no behavior change for the common case) — this only matters for a shop
+// whose file rows span multiple wallets (e.g. separate "N-M2AG-J3-
+// AGATE001-BK" and "...-NG" rows), which aggregateByShop alone can't tell
+// apart once summed. Feeds estimatedOpeningService.ts's own per-wallet
+// estimated_balance_wallet_lines write — Opening's raw per-wallet name
+// (opening_wallet_lines) needs each wallet's own portion of this file's
+// DP/WD, not the shop-wide sum, to compute that wallet's own Estimated
+// Opening figure.
+export function aggregateByShopWithLines(
+  headerRow: (string | number)[],
+  dataRows: (string | number)[][],
+  extractShopName: (raw: string | number | undefined | null) => string = extractRealShopName
+): ShopWalletLineTotals[] {
+  const accountCol = findColumn(headerRow, 'Account');
+  const dpCol = findColumn(headerRow, 'Total DP');
+  const wdCol = findColumn(headerRow, 'Total WD');
+
+  const totals = new Map<string, { shopName: string; rawAccount: string; totalDP: number; totalWD: number }>();
+  for (const row of dataRows) {
+    const resolved = resolveRowShop(row[accountCol], extractShopName);
+    if (!resolved) continue;
+    const { shopName, rawAccount } = resolved;
+    if (!isValidNumericCell(row[dpCol]) || !isValidNumericCell(row[wdCol])) continue;
+    const key = `${shopName} ${rawAccount}`;
+    const existing = totals.get(key) ?? { shopName, rawAccount, totalDP: 0, totalWD: 0 };
+    existing.totalDP += parseNumber(row[dpCol]);
+    existing.totalWD += parseNumber(row[wdCol]);
+    totals.set(key, existing);
+  }
+
+  return Array.from(totals.values()).sort((a, b) => a.shopName.localeCompare(b.shopName) || a.rawAccount.localeCompare(b.rawAccount));
+}
+
 type WalletTypeTotals = { wallet: string; totalDP: number; totalWD: number };
 
 // Aggregates the same raw wallet-level rows as aggregateByShop, but grouped
 // by the upload's own "Bank" column (NAGAD/BKASH/ROCKET/UPAY per row)
 // instead of by shop — feeds the Wallet Breakdown's per-wallet Assumed
 // Running Balance on Balance Overview.
-function aggregateByWalletType(headerRow: (string | number)[], dataRows: (string | number)[][]): WalletTypeTotals[] {
+//
+// Send Money's own "Bank" values carry a trailing "C" (BKASHC/NAGADC/...)
+// that must be stripped before this becomes the canonical wallet key —
+// same per-product suffix convention balanceLimitService.ts's own
+// resolveWalletTypeCode() already documents and strips for agent_wallets;
+// this function never had that same fix, so a Send Money Estimated Balance
+// upload's wallet totals were being stored under "BKASHC"/"NAGADC"/
+// "ROCKETC"/"UPAYC" — keys nothing downstream (readEstimatedOpeningPg's
+// own WALLET_TO_KEY map) ever looks up, so the Wallet Breakdown Estimated
+// card's Total DP/Total WD/Estimated columns silently read as "—" for
+// every wallet. Confirmed live against a real Send Money upload.
+export function aggregateByWalletType(
+  headerRow: (string | number)[],
+  dataRows: (string | number)[][],
+  product: 'cashout' | 'sendmoney' = 'cashout'
+): WalletTypeTotals[] {
   const bankCol = findColumn(headerRow, 'Bank');
   const dpCol = findColumn(headerRow, 'Total DP');
   const wdCol = findColumn(headerRow, 'Total WD');
 
   const totals = new Map<string, { totalDP: number; totalWD: number }>();
   for (const row of dataRows) {
-    const wallet = String(row[bankCol] ?? '').trim().toUpperCase();
+    let wallet = String(row[bankCol] ?? '').trim().toUpperCase();
+    if (product === 'sendmoney') wallet = wallet.replace(/C$/, '');
     if (!wallet) continue;
     const existing = totals.get(wallet) ?? { totalDP: 0, totalWD: 0 };
     existing.totalDP += parseNumber(row[dpCol]);
@@ -644,7 +718,7 @@ export async function writeSendMoneyEstimatedOpening(
   await ensureSheetExists(sheetsApi, spreadsheetId);
 
   const shopTotals = aggregateByShop(headerRow, dataRows, extractSendMoneyShopName);
-  const walletTotals = aggregateByWalletType(headerRow, dataRows);
+  const walletTotals = aggregateByWalletType(headerRow, dataRows, 'sendmoney');
   const { openingByShop, topUpByShop, stlmByShop } = await fetchLiveSendMoneyShopFigures();
 
   const assumedBalances = shopTotals.map((s) => {

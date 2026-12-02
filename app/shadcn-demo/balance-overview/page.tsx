@@ -404,7 +404,7 @@ function computeCashoutWalletTopUpStlm(text: string, cutoff: Date | null): Map<s
 // (from "SSP AG BalanceLimit"'s own Group column) across its wallet rows,
 // ties broken by BRAND_PRIORITY, falling back to a brand code embedded in
 // the agent name itself if no group data exists at all.
-const SSP_LINE1_BRAND_PRIORITY = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1'];
+const SSP_LINE1_BRAND_PRIORITY = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1', 'F1'];
 const SSP_LINE1_SKIP_GROUPS = ['wallet with issue', 'disconnected', 'dc account'];
 
 function computeSspLine1Brand(groups: string[]): string {
@@ -830,10 +830,10 @@ function TodayStrip({ label, wallets, quota }: { label: string; wallets: TodayWa
   const quotaPct = quota && quota.total > 0 ? (quota.processed / quota.total) * 100 : null;
 
   return (
-    <div className="rounded-[10px] px-4 py-3" style={{ background: 'var(--product-accent-soft)' }}>
+    <div className="rounded-[10px] px-4 py-3" style={{ background: 'var(--ui-accent-soft)' }}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md" style={{ background: 'var(--product-accent)' }}>
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md" style={{ background: 'var(--ui-accent)' }}>
             <ArrowLeftRight size={12} className="text-white" />
           </div>
           <span className="truncate text-[13px] font-semibold text-foreground">{label} · Today</span>
@@ -846,7 +846,7 @@ function TodayStrip({ label, wallets, quota }: { label: string; wallets: TodayWa
           <div className="mt-2.5 h-[6px] w-full overflow-hidden rounded-full border border-foreground/70 bg-muted shadow-[0_0_0_1px_rgba(0,0,0,0.08)]">
             <div
               className="h-full rounded-full"
-              style={{ width: quotaPct !== null ? `${Math.min(quotaPct, 100)}%` : '100%', background: 'var(--product-accent)' }}
+              style={{ width: quotaPct !== null ? `${Math.min(quotaPct, 100)}%` : '100%', background: 'var(--ui-accent)' }}
             />
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -876,11 +876,11 @@ function BalanceCard({ data }: { data: CardData }) {
   return (
     <div data-product={data.product} className="overflow-hidden rounded-2xl border border-border bg-white shadow-sm dark:bg-[#2a2a2d]">
       <div className="p-5">
-        <h3 className="mb-4 inline-flex items-center gap-1.5 border-b-2 pb-1 text-[15px] font-semibold text-foreground" style={{ borderColor: 'var(--product-accent)' }}>
+        <h3 className="mb-4 inline-flex items-center gap-1.5 border-b-2 pb-1 text-[15px] font-semibold text-foreground" style={{ borderColor: 'var(--ui-accent)' }}>
           {data.product === 'cashout' ? (
-            <Wallet size={14} style={{ color: 'var(--product-accent)' }} />
+            <Wallet size={14} style={{ color: 'var(--ui-accent)' }} />
           ) : (
-            <Banknote size={14} style={{ color: 'var(--product-accent)' }} />
+            <Banknote size={14} style={{ color: 'var(--ui-accent)' }} />
           )}
           {data.productLabel}
         </h3>
@@ -973,7 +973,7 @@ const BRAND_CASH_COLUMNS: { key: keyof Omit<BrandCashRow, 'brand'>; label: strin
 // "not applicable", so the Autopay column overrides to an explicit label
 // for just these rows. The footer's Autopay total is unaffected (it's a
 // genuine sum across the brands that do support it).
-const AUTOPAY_UNSUPPORTED_BRANDS = ['B3', 'B4', 'B5', 'J1', 'T1'];
+const AUTOPAY_UNSUPPORTED_BRANDS = ['B3', 'B4', 'B5', 'J1', 'T1', 'F1'];
 
 function cihValueDisplay(value: number): { text: string; className: string } {
   const zero = Math.abs(value) < 0.005;

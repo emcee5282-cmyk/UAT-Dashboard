@@ -1,4 +1,18 @@
 import * as XLSX from 'xlsx';
+import { normalizeOpeningAgentName, extractOpeningWalletTypeSuffix, extractSendMoneyShopName } from './realShopName';
+
+// Settlement/Top Up's own "Agent"/"To Agent" cell. Send Money still
+// extracts the bare shop code from a raw per-wallet string, keeping the
+// raw text when extraction can't resolve. Cashout no longer extracts anything: Opening is the single source of
+// truth for shop names, so the cell must BE an Opening name (e.g.
+// "U-M1AG-L4-BITTER004-BK"), checked as-is against that roster
+// (shopNameLookup.ts) — a bare "BITTER004" for a shop Opening splits into
+// wallet lines is flagged, not silently rewritten. Whitespace is removed
+// the same way the Opening import cleans its own raw names.
+function resolveTransactionAgentName(raw: string, product?: 'cashout' | 'sendmoney'): string {
+  if (product === 'sendmoney') return extractSendMoneyShopName(raw) || raw;
+  return raw.replace(/\s+/g, '');
+}
 
 // Thin, reusable wrapper around the `xlsx` library — every bulk-import
 // flow (Settlement today; other modules later) needs the exact same
@@ -72,7 +86,7 @@ function findHeaderRowIndex(allRows: (string | number)[][]): number {
   );
 }
 
-export function mapSettlementRows(parsed: ParsedWorkbook): SettlementImportRow[] {
+export function mapSettlementRows(parsed: ParsedWorkbook, product?: 'cashout' | 'sendmoney'): SettlementImportRow[] {
   const headerRowIndex = findHeaderRowIndex(parsed.allRows);
   if (headerRowIndex === -1) {
     throw new Error('Could not find a "Brand" column — this doesn\'t look like the Settlement template.');
@@ -101,7 +115,7 @@ export function mapSettlementRows(parsed: ParsedWorkbook): SettlementImportRow[]
     .map((cols, i) => ({
       row: headerRowIndex + i + 2, // +1 for 0-index, +1 to point past the header row itself
       brand: String(cols[indices.brand] ?? '').trim(),
-      agentName: String(cols[indices.agentName] ?? '').trim(),
+      agentName: resolveTransactionAgentName(String(cols[indices.agentName] ?? '').trim(), product),
       wallet: String(cols[indices.wallet] ?? '').trim(),
       amount: String(cols[indices.amount] ?? '').trim(),
       remarks: String(cols[indices.remarks] ?? '').trim(),
@@ -126,7 +140,7 @@ export type TopUpImportRow = {
   date: string;
 };
 
-export function mapTopUpRows(parsed: ParsedWorkbook): TopUpImportRow[] {
+export function mapTopUpRows(parsed: ParsedWorkbook, product?: 'cashout' | 'sendmoney'): TopUpImportRow[] {
   const headerRowIndex = findHeaderRowIndex(parsed.allRows);
   if (headerRowIndex === -1) {
     throw new Error('Could not find a "Brand" column — this doesn\'t look like the Top Up template.');
@@ -155,12 +169,25 @@ export function mapTopUpRows(parsed: ParsedWorkbook): TopUpImportRow[] {
     .map((cols, i) => ({
       row: headerRowIndex + i + 2,
       brand: String(cols[indices.brand] ?? '').trim(),
-      agentName: String(cols[indices.agentName] ?? '').trim(),
+      agentName: resolveTransactionAgentName(String(cols[indices.agentName] ?? '').trim(), product),
       wallet: String(cols[indices.wallet] ?? '').trim(),
       amount: String(cols[indices.amount] ?? '').trim(),
       type: String(cols[indices.type] ?? '').trim(),
       date: normalizeDateCell(cols[indices.date]),
     }));
+}
+
+// Confirmed against both real templates (opening-cashout-template.xlsx,
+// opening-sendmoney-template.xlsx): the SDP header cell is plain "SDP",
+// nothing exotic. Real uploaded files still occasionally fail this match
+// (see mapOpeningRows' "Could not find an SDP column" report) — plain
+// .trim() handles ordinary spaces (and even NBSP, part of the ECMAScript
+// WhiteSpace set) but NOT zero-width space (U+200B) or a leading BOM
+// (U+FEFF), both known artifacts of copy/pasting a sheet from a browser or
+// re-saving out of Google Sheets. Stripped here so a header cell that LOOKS
+// like plain "SDP" but carries an invisible character still matches.
+function normalizeHeaderCell(cell: string | number | undefined): string {
+  return String(cell ?? '').replace(/[​﻿]/g, '').trim().toLowerCase();
 }
 
 // Opening Balance's own column contract — a static roster snapshot, not a
@@ -175,7 +202,7 @@ export function mapTopUpRows(parsed: ParsedWorkbook): TopUpImportRow[] {
 // model includes them.
 function findOpeningHeaderRowIndex(allRows: (string | number)[][]): number {
   return allRows.findIndex((row) =>
-    row.some((cell) => String(cell ?? '').trim().toLowerCase() === 'sdp')
+    row.some((cell) => normalizeHeaderCell(cell) === 'sdp')
   );
 }
 
@@ -185,16 +212,37 @@ export type OpeningImportRow = {
   leader: string;
   openingBalance: string;
   sdp: string;
+  // The wallet-type suffix (e.g. "BK") the RAW cell carried before
+  // normalizeOpeningAgentName stripped it off agentName below — captured
+  // here, at the only place that still has the raw text, so a caller that
+  // needs to know WHICH wallet this row belongs to (importOpeningFile's
+  // per-wallet Opening Balance write) doesn't have to re-derive it from an
+  // already-stripped agentName, where it's gone. null for a Pattern A row
+  // (already bare, no suffix to begin with) or an unrecognized brand.
+  walletTypeSuffix: string | null;
+  // The raw cell text, whitespace-cleaned ONLY — never brand/suffix-
+  // stripped. Per explicit instruction: the Opening page must display
+  // exactly what the file says (e.g. "N-K1AG-T1-SANGE006-BK"), never the
+  // normalized agentName above, which stays reserved for roster matching.
+  rawAgentName: string;
 };
 
-export function mapOpeningRows(parsed: ParsedWorkbook): OpeningImportRow[] {
+// Normalizes exactly once, here, at parse time — so every downstream
+// consumer (the client-side upload wizard's own preview, AND
+// importOpeningFile()'s roster-match lookup AND its new-shop insert) reads
+// the SAME already-normalized agentName, instead of two call sites each
+// needing to remember to normalize consistently. Cashout-only: Send
+// Money's own Opening rows never had this bug (unrelated naming
+// convention, its own extractSendMoneyShopName formula, out of scope —
+// this fix is scoped to the confirmed Cashout-specific problem only).
+export function mapOpeningRows(parsed: ParsedWorkbook, product?: 'cashout' | 'sendmoney'): OpeningImportRow[] {
   const headerRowIndex = findOpeningHeaderRowIndex(parsed.allRows);
   if (headerRowIndex === -1) {
     throw new Error('Could not find an "SDP" column — this doesn\'t look like the Opening Balance template.');
   }
   const headerRow = parsed.allRows[headerRowIndex];
   const dataRows = parsed.allRows.slice(headerRowIndex + 1);
-  const normalizedHeader = headerRow.map((h) => String(h ?? '').trim().toLowerCase());
+  const normalizedHeader = headerRow.map((h) => normalizeHeaderCell(h));
   const colIndex = (...names: string[]) => {
     for (const name of names) {
       const found = normalizedHeader.indexOf(name);
@@ -211,11 +259,28 @@ export function mapOpeningRows(parsed: ParsedWorkbook): OpeningImportRow[] {
 
   return dataRows
     .filter((cols) => cols.some((cell) => String(cell ?? '').trim() !== ''))
-    .map((cols, i) => ({
-      row: headerRowIndex + i + 2,
-      agentName: String(cols[indices.agentName] ?? '').trim(),
-      leader: String(cols[indices.leader] ?? '').trim(),
-      openingBalance: String(cols[indices.openingBalance] ?? '').trim(),
-      sdp: String(cols[indices.sdp] ?? '').trim(),
-    }));
+    .map((cols, i) => {
+      // Strips ALL whitespace, not just leading/trailing (.trim() alone
+      // misses an internal stray space, e.g. "N- M2PS1-BROOK072-NG" instead
+      // of "N-M2PS1-BROOK072-NG" — a real, recurring typo in the live
+      // roster, confirmed against 28 real agent_code rows). None of the
+      // accepted Agent Name formats (openingValidation.ts) ever contain a
+      // legitimate space, so this is safe for every row — it only ever
+      // "rescues" a name whose sole defect was stray whitespace; a name
+      // with any other structural problem still fails validation
+      // afterward exactly as before. This is the ONLY cleanup ever applied
+      // to rawAgentName below — agentName additionally normalizes on top
+      // of this for roster matching, but the raw form itself is never
+      // brand/suffix-stripped, per explicit instruction.
+      const rawAgentName = String(cols[indices.agentName] ?? '').replace(/\s+/g, '');
+      return {
+        row: headerRowIndex + i + 2,
+        agentName: product === 'cashout' ? normalizeOpeningAgentName(rawAgentName) : rawAgentName,
+        leader: String(cols[indices.leader] ?? '').trim(),
+        openingBalance: String(cols[indices.openingBalance] ?? '').trim(),
+        sdp: String(cols[indices.sdp] ?? '').trim(),
+        walletTypeSuffix: product === 'cashout' ? extractOpeningWalletTypeSuffix(rawAgentName) : null,
+        rawAgentName,
+      };
+    });
 }

@@ -1,25 +1,37 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, ChevronUp, ChevronDown, ChevronsUpDown, Columns3, Download, PlusCircle, RefreshCw, MoreVertical, Copy, Pencil, Eye, Trash2, Inbox, Hash, Banknote, Tag, User, Wallet as WalletIcon, FilterX, Upload, Plus, CheckSquare, X } from 'lucide-react';
+import { Search, ChevronUp, ChevronDown, ChevronsUpDown, Columns3, Download, PlusCircle, RefreshCw, MoreVertical, Copy, Pencil, Eye, Trash2, Inbox, Tag, User, Wallet as WalletIcon, FilterX, Upload, Plus, CheckSquare, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { Manrope, Space_Grotesk } from 'next/font/google';
 import SettlementHeader from '@/app/components/SettlementHeader';
 import FilterDropdown from '@/app/components/FilterDropdown';
 import ColumnsDropdown from '@/app/components/ColumnsDropdown';
-import DataTable from '@/app/components/DataTable';
-import TableFooter from '@/app/components/TableFooter';
+import CompactTableFooter from '@/app/components/CompactTableFooter';
 import EmptyState from '@/app/components/EmptyState';
+import TableLoadingSpinner from '@/app/components/TableLoadingSpinner';
 import ConnectionErrorState from '@/app/components/ConnectionErrorState';
 import RecordFormModal, { type RecordFormField } from '@/app/components/RecordFormModal';
+import { deleteJson, deleteRowsOneByOne } from '@/app/lib/bulkDelete';
+import ConfirmDeleteModal from '@/app/components/ConfirmDeleteModal';
 import BulkImportModal from '@/app/components/BulkImportModal';
 import BulkEditModal, { type BulkEditUpdates } from '@/app/components/BulkEditModal';
 import { classifyFetchError, type ClassifiedError } from '@/app/lib/errors';
-import { rawVal, displayNum, parseAmount, fmtAbbrev, fmt } from '@/app/lib/format';
-import { BRAND_CODES as CASHOUT_BRAND_CODES } from '@/app/lib/transferQueueCount';
-import { isToday, isYesterday } from '@/app/lib/businessDate';
+import { displayNum, parseAmount, fmtAbbrev, fmt, exportNum } from '@/app/lib/format';
 import { getPreference, setPreference } from '@/app/lib/preferences';
+import DateRangeFilter, { presetOf, daysInRange, type DateRangeValue } from '@/app/components/DateRangeFilter';
 import { SETTLEMENT_BRAND_OPTIONS, SENDMONEY_WALLET_OPTIONS, TOPUP_TYPE_OPTIONS } from '@/app/lib/topupOptions';
+import { useCan } from '@/app/lib/auth/useSession';
+
+// Explicit, scoped exception to this app-wide Inter rule (see CLAUDE.md) —
+// per explicit instruction, matches Daily Txn Entry's own font treatment
+// (app/daily-txn-entry/page.tsx) exactly, same as Cashout Top Up
+// (app/topup/page.tsx): Manrope for UI text/labels/body copy, Space Grotesk
+// for anything that reads as data/a number (applied via the
+// `.topup-page .tabular-nums` rule below). Every other page keeps Inter.
+const manrope = Manrope({ subsets: ['latin'], variable: '--font-manrope', display: 'swap' });
+const spaceGrotesk = Space_Grotesk({ subsets: ['latin'], variable: '--font-space-grotesk', display: 'swap' });
 
 function matchOptionCaseInsensitive(value: string, options: string[]): string {
   return options.find((option) => option.toLowerCase() === value.toLowerCase()) ?? value;
@@ -30,19 +42,23 @@ function matchOptionCaseInsensitive(value: string, options: string[]): string {
 // gets tight. Copied verbatim from Balance (app/agentbal/page.tsx) so this
 // page's toolbar matches its style/arrangement exactly, per explicit
 // instruction.
+// Compact sizing (matches Wallet Status/Transfer Queue's own density):
+// h-10/rounded-[12px]/text-[13px] scaled down to h-8/rounded-[10px]/
+// text-[11px], gap-1.5 -> gap-[5px] — was left over at the old full size
+// while those other pages had already migrated, per explicit instruction.
 const ICON_BUTTON =
-  'flex h-10 w-10 xl:w-auto shrink-0 items-center justify-center xl:justify-start gap-1.5 rounded-[12px] border border-[#E2E8F0] bg-white px-0 xl:px-3 text-[13px] font-medium text-[#475569] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[#2563EB] hover:bg-[#F1F5F9] hover:ring-2 hover:ring-[#2563EB]/20 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] dark:border-[#3a3a3d] dark:bg-[#2a2a2d] dark:text-[#9CA3AF] dark:hover:bg-white/5';
+  'flex h-8 w-8 xl:w-auto shrink-0 items-center justify-center xl:justify-start gap-[5px] rounded-[10px] border border-[#E2E8F0] bg-white px-0 xl:px-[10px] text-[11px] font-medium text-[#475569] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[var(--ui-accent)] hover:bg-[#F1F5F9] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF] dark:hover:bg-white/5';
 
 // Always-icon-only variant (never shows a text label, unlike ICON_BUTTON's
 // xl: breakpoint reveal) — Refresh/Columns per explicit instruction, tooltip
 // carries the label instead.
 const ICON_ONLY_BUTTON =
-  'flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-[#E2E8F0] bg-white text-[13px] font-medium text-[#475569] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[#2563EB] hover:bg-[#F1F5F9] hover:ring-2 hover:ring-[#2563EB]/20 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] dark:border-[#3a3a3d] dark:bg-[#2a2a2d] dark:text-[#9CA3AF] dark:hover:bg-white/5';
+  'flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border border-[#E2E8F0] bg-white text-[11px] font-medium text-[#475569] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[var(--ui-accent)] hover:bg-[#F1F5F9] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF] dark:hover:bg-white/5';
 
 // Same shell as ICON_ONLY_BUTTON, indigo text/icon instead of slate —
 // Refresh only, per explicit instruction; Columns stays neutral.
 const REFRESH_ICON_BUTTON =
-  'flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border border-[#E2E8F0] bg-white text-[13px] font-medium text-indigo-600 transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[#2563EB] hover:bg-[#F1F5F9] hover:ring-2 hover:ring-[#2563EB]/20 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] dark:border-[#3a3a3d] dark:bg-[#2a2a2d] dark:text-indigo-400 dark:hover:bg-white/5';
+  'flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border border-[#E2E8F0] bg-white text-[11px] font-medium text-indigo-600 transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[var(--ui-accent)] hover:bg-[#F1F5F9] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)] dark:border-[#262B38] dark:bg-[#12151D] dark:text-indigo-400 dark:hover:bg-white/5';
 
 // Same shell as ICON_BUTTON — border, white bg, hover/active treatment all
 // identical — with only the text/icon color swapped to indigo. Kept the
@@ -52,7 +68,7 @@ const REFRESH_ICON_BUTTON =
 // old solid-fill "+ Add" button: no more filled CTA, just a colored label
 // on the same neutral button shell as Refresh/Export/Columns.
 const NEW_BUTTON =
-  'flex h-10 w-10 xl:w-auto shrink-0 items-center justify-center xl:justify-start gap-1.5 rounded-[12px] border border-[#E2E8F0] bg-white px-0 xl:px-3 text-[13px] font-medium text-indigo-600 transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[#2563EB] hover:bg-[#F1F5F9] hover:ring-2 hover:ring-[#2563EB]/20 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] dark:border-[#3a3a3d] dark:bg-[#2a2a2d] dark:text-indigo-400 dark:hover:bg-white/5';
+  'flex h-8 w-8 xl:w-auto shrink-0 items-center justify-center xl:justify-start gap-[5px] rounded-[10px] border border-[#E2E8F0] bg-white px-0 xl:px-[10px] text-[11px] font-medium text-indigo-600 transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[var(--ui-accent)] hover:bg-[#F1F5F9] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)] dark:border-[#262B38] dark:bg-[#12151D] dark:text-indigo-400 dark:hover:bg-white/5';
 
 // Shared hover/focus-driven tooltip state — portal-rendered so it's never
 // clipped by the toolbar's overflow-x-auto. Copied verbatim from Balance
@@ -145,17 +161,17 @@ function FilterTriggerButton({
         onClick={onClick}
         aria-label={label}
         {...tooltip.handlers}
-        className="inline-flex h-10 w-10 xl:w-auto shrink-0 items-center justify-center xl:justify-start gap-1.5 rounded-[12px] border border-[#E2E8F0] bg-white px-0 xl:px-3 text-[13px] font-medium text-[#475569] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[#2563EB] hover:bg-[#F1F5F9] hover:ring-2 hover:ring-[#2563EB]/20 active:scale-[0.97] dark:border-[#3a3a3d] dark:bg-[#2a2a2d] dark:text-[#9CA3AF] dark:hover:bg-white/5"
+        className="inline-flex h-8 w-8 xl:w-auto shrink-0 items-center justify-center xl:justify-start gap-[5px] rounded-[10px] border border-[#E2E8F0] bg-white px-0 xl:px-[10px] text-[11px] font-medium text-[#475569] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[var(--ui-accent)] hover:bg-[#F1F5F9] active:scale-[0.97] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF] dark:hover:bg-white/5"
       >
-        <Icon size={15} className="text-[#475569] dark:text-[#9CA3AF]" />
+        <Icon size={12} className="text-[#475569] dark:text-[#9CA3AF]" />
         <span className="hidden xl:inline">{label}</span>
         {anyUnchecked && (
-          <span className="flex h-4 min-w-[16px] animate-[dt-badge-pop_150ms_var(--ease-out-strong)] items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-semibold text-white">
+          <span className="flex h-[13px] min-w-[13px] animate-[dt-badge-pop_150ms_var(--ease-out-strong)] items-center justify-center rounded-full bg-indigo-600 px-[3px] text-[9px] font-semibold text-white">
             {selectedCount}
           </span>
         )}
         <ChevronDown
-          size={14}
+          size={11}
           className={`hidden text-[#475569] transition-transform duration-150 ease-[var(--ease-in-out-strong)] dark:text-[#9CA3AF] xl:inline ${menuOpen ? 'rotate-180' : ''}`}
         />
       </button>
@@ -179,13 +195,13 @@ function ResetFiltersButton({ anyFilterActive, onClick }: { anyFilterActive: boo
         {...tooltip.handlers}
         aria-label="Reset all filters"
         aria-disabled={!anyFilterActive}
-        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] border transition-[color,background-color,border-color,transform] duration-150 ease-[var(--ease-out-strong)] ${
+        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border transition-[color,background-color,border-color,transform] duration-150 ease-[var(--ease-out-strong)] ${
           anyFilterActive
-            ? 'cursor-pointer border-[#E2E8F0] bg-white text-indigo-600 hover:border-[#FCA5A5] hover:bg-[#FEF2F2] hover:text-[#DC2626] active:scale-[0.97] active:border-[#FCA5A5] active:bg-[#FEF2F2] active:text-[#DC2626] dark:border-[#3a3a3d] dark:bg-[#2a2a2d] dark:text-indigo-400'
-            : 'cursor-default border-[#E2E8F0] bg-white text-[#475569] opacity-40 dark:border-[#3a3a3d] dark:bg-[#2a2a2d] dark:text-[#9CA3AF]'
+            ? 'cursor-pointer border-[#E2E8F0] bg-white text-indigo-600 hover:border-[#FCA5A5] hover:bg-[#FEF2F2] hover:text-[#DC2626] active:scale-[0.97] active:border-[#FCA5A5] active:bg-[#FEF2F2] active:text-[#DC2626] dark:border-[#262B38] dark:bg-[#12151D] dark:text-indigo-400'
+            : 'cursor-default border-[#E2E8F0] bg-white text-[#475569] opacity-40 dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF]'
         }`}
       >
-        <FilterX size={20} fill={anyFilterActive ? 'currentColor' : 'none'} />
+        <FilterX size={16} fill={anyFilterActive ? 'currentColor' : 'none'} />
       </button>
       {tooltip.rendered && <Tooltip label="Reset all filters" open={tooltip.open} pos={tooltip.pos} />}
     </div>
@@ -204,12 +220,16 @@ function BulkActionsMenu({
   onBulkEdit,
   onExportSelected,
   onClearSelection,
+  onDeleteSelected,
 }: {
   count: number;
   onBulkEdit: () => void;
   onExportSelected: () => void;
   onClearSelection: () => void;
+  onDeleteSelected: () => void;
 }) {
+  const canEdit = useCan('page.topup.bulkEdit');
+  const canDelete = useCan('page.topup.delete');
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -232,8 +252,11 @@ function BulkActionsMenu({
 
   return (
     <div className="flex items-center gap-2 dt-bar-fade-in">
-      <span className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
-        <CheckSquare size={15} className="text-indigo-600 dark:text-indigo-400" />
+      {/* Compact outlined chip — matches the rest of the toolbar's h-8/
+          text-[11px]/bordered convention instead of an unbounded 13px
+          label, per explicit instruction. */}
+      <span className="flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-[#E2E8F0] bg-white px-[10px] text-[11px] font-medium text-[#475569] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF]">
+        <CheckSquare size={12} className="text-[var(--ui-accent)]" />
         {count} Selected
       </span>
       <div className="relative">
@@ -247,26 +270,28 @@ function BulkActionsMenu({
           }}
           aria-haspopup="true"
           aria-expanded={open}
-          className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-indigo-600 px-3 text-[13px] font-medium text-white transition-colors hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] bg-[var(--ui-accent)] px-[10px] text-[11px] font-medium text-white transition-[filter,transform] duration-150 ease-[var(--ease-out-strong)] hover:brightness-95 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)]"
         >
           Bulk Actions
-          <ChevronDown size={14} className={`transition-transform duration-150 ease-[var(--ease-in-out-strong)] ${open ? 'rotate-180' : ''}`} />
+          <ChevronDown size={12} className={`transition-transform duration-150 ease-[var(--ease-in-out-strong)] ${open ? 'rotate-180' : ''}`} />
         </button>
         {open && typeof document !== 'undefined' && createPortal(
           <div
             ref={menuRef}
             style={{ position: 'fixed', top: pos.top, left: pos.left }}
-            className="z-[9999] w-48 rounded-xl border border-[#e5e5e7] bg-white p-1 shadow-xl dark:border-[#3a3a3d] dark:bg-[#2a2a2d]"
+            className="z-[9999] w-48 rounded-xl border border-[#e5e5e7] bg-white p-1 shadow-xl dark:border-[#262B38] dark:bg-[#12151D]"
             onClick={(event) => event.stopPropagation()}
           >
-            <button
-              type="button"
-              onClick={() => { setOpen(false); onBulkEdit(); }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-normal text-[#475569] transition-colors hover:bg-[#F1F5F9] dark:text-[#9CA3AF] dark:hover:bg-white/5"
-            >
-              <Pencil size={13} />
-              Bulk Edit
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => { setOpen(false); onBulkEdit(); }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-normal text-[#475569] transition-colors hover:bg-[#F1F5F9] dark:text-[#9CA3AF] dark:hover:bg-white/5"
+              >
+                <Pencil size={13} />
+                Bulk Edit
+              </button>
+            )}
             <button
               type="button"
               onClick={() => { setOpen(false); onExportSelected(); }}
@@ -275,16 +300,17 @@ function BulkActionsMenu({
               <Download size={13} />
               Export Selected
             </button>
-            <button
-              type="button"
-              disabled
-              title="Coming soon"
-              className="flex w-full cursor-not-allowed items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-normal text-[#b3b8c2] dark:text-[#5a5f66]"
-            >
-              <Trash2 size={13} />
-              Delete Selected
-            </button>
-            <div className="my-1 border-t border-[#F1F5F9] dark:border-[#2f2f32]" />
+            {canDelete && (
+              <button
+                type="button"
+                onClick={() => { setOpen(false); onDeleteSelected(); }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-normal text-rose-600 transition-colors hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
+              >
+                <Trash2 size={13} />
+                Delete Selected
+              </button>
+            )}
+            <div className="my-1 border-t border-[#F1F5F9] dark:border-[#1A1E29]" />
             <button
               type="button"
               onClick={() => { setOpen(false); onClearSelection(); }}
@@ -302,21 +328,22 @@ function BulkActionsMenu({
 }
 
 const EMPTY_STATE_ACTION_BUTTON =
-  'inline-flex h-9 items-center rounded-[8px] border border-[#E5E7EB] px-3 text-[13px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] dark:border-[#3a3a3d] dark:text-[#9CA3AF] dark:hover:bg-white/5';
+  'inline-flex h-9 items-center rounded-[8px] border border-[#E5E7EB] px-3 text-[13px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] dark:border-[#262B38] dark:text-[#9CA3AF] dark:hover:bg-white/5';
 
 const EMPTY_STATE_PRIMARY_BUTTON =
-  'inline-flex h-9 items-center rounded-[8px] bg-[color:var(--product-accent)] px-4 text-[13px] font-medium text-white transition-colors hover:opacity-90';
+  'inline-flex h-9 items-center rounded-[8px] bg-[color:var(--ui-accent)] px-4 text-[13px] font-medium text-white transition-colors hover:opacity-90';
 
 const PAGE_SIZE_OPTIONS = [50, 100, 250, 500];
 
-type TopUpKpiStats = {
-  todayCount: number;
-  todayAmount: number;
-  yesterdayCount: number;
-  yesterdayAmount: number;
-};
 
-const EMPTY_KPI_STATS: TopUpKpiStats = { todayCount: 0, todayAmount: 0, yesterdayCount: 0, yesterdayAmount: 0 };
+// "vs yesterday" only when the applied range IS today; otherwise "vs
+// previous N days" (custom/week) or "vs same days last month" (month).
+function deltaVsLabel(range: DateRangeValue, today: string): string {
+  const preset = presetOf(range, today);
+  if (preset === 'today') return 'vs yesterday';
+  if (preset === 'month') return 'vs same days last month';
+  return `vs previous ${daysInRange(range.from, range.to).length} days`;
+}
 
 function highlightMatch(text: string, query: string): React.ReactNode {
   const q = query.trim();
@@ -333,44 +360,14 @@ function highlightMatch(text: string, query: string): React.ReactNode {
   );
 }
 
-// Brand comes from the wallet name itself. Names now carry an extra
-// trailing brand tag beyond the older format (e.g. "N-B2PS3-NAVY054-NG-B3"
-// — the rightmost "B3", not "B2PS3"'s "B2", is the real brand), matching
-// the same fix applied to /sendmoney/settlement — so the rightmost segment
-// is checked first; older names without that trailing tag (or ones whose
-// trailing segment is something else entirely, e.g. "-SS") fall back to the
-// segment right after the first hyphen.
-const BRAND_CODES = [...CASHOUT_BRAND_CODES, 'SH'];
-const BRAND_DISPLAY_LABELS: Record<string, string> = { SH: 'Sharing' };
-
-function resolveBrandFromWalletName(walletName: string): string {
-  const segments = walletName.split('-');
-  const last = (segments[segments.length - 1] ?? '').toUpperCase();
-  const trailing = BRAND_CODES.find((c) => c === last);
-  if (trailing) return trailing;
-  const afterFirst = (segments[1] ?? '').toUpperCase();
-  const code = BRAND_CODES.find((c) => afterFirst.startsWith(c));
-  return code ?? '−';
-}
-
-// Agent Name should read as just the shop name — strip a recognized
-// trailing "-<brand code>" tag only (e.g. "N-B2PS3-NAVY054-NG-B3" ->
-// "N-B2PS3-NAVY054-NG"). The NG/RK/UP/BK network suffix is NOT stripped:
-// it's part of the shop's real identity (the "Opening AG" roster's own
-// agentName keys — used for the Leader lookup below — always keep it, e.g.
-// "N-B2PS1-KYAR001-RK"), not a redundant tag like the brand code is. The
-// brand code itself is never lost either way — Brand still resolves from
-// the untouched raw walletName via resolveBrandFromWalletName above.
-const AGENT_NAME_TRAILING_CODES = [...BRAND_CODES];
-
-function stripAgentNameSuffix(walletName: string): string {
-  const parts = walletName.split('-');
-  const last = parts[parts.length - 1]?.toUpperCase();
-  if (parts.length >= 2 && AGENT_NAME_TRAILING_CODES.includes(last)) {
-    return parts.slice(0, -1).join('-');
-  }
-  return walletName;
-}
+// Phase 7 — brand/agent-name resolution (parsing the wallet-name segments)
+// moved server-side: transactionPageService.ts now returns each row's brand
+// pre-resolved via agents.brand_id and agentName already in its bare
+// (suffix-stripped) form, straight off agents.agent_code. displayBrand is
+// kept as the extension point for a future label override. 'SH' shows
+// as-is (no override) per explicit instruction, matching the Wallet
+// Status page's own Brand column.
+const BRAND_DISPLAY_LABELS: Record<string, string> = {};
 
 function displayBrand(code: string): string {
   return BRAND_DISPLAY_LABELS[code] ?? code;
@@ -461,7 +458,7 @@ const DEFAULT_COLUMNS: ColumnDef[] = [
   { key: COLUMN_IDS.LEADER, label: 'Leader', visible: true, sortable: true, hideable: true, align: 'left' },
   { key: COLUMN_IDS.AGENT_NAME, label: 'Agent Name', visible: true, sortable: true, hideable: true, align: 'left' },
   { key: COLUMN_IDS.WALLET, label: 'Wallet', visible: true, sortable: true, hideable: true, align: 'center' },
-  { key: COLUMN_IDS.AMOUNT, label: 'Amount', visible: true, sortable: true, hideable: true, align: 'center' },
+  { key: COLUMN_IDS.AMOUNT, label: 'Amount', visible: true, sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.TYPE, label: 'Type', visible: true, sortable: true, hideable: true, align: 'center' },
   { key: COLUMN_IDS.DATE, label: 'Date', visible: true, sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.ACTIONS, label: 'Action', visible: true, sortable: false, hideable: false, align: 'center' },
@@ -542,8 +539,12 @@ function computeColumnWidthsPx(availableWidth: number): Record<ColumnKey, number
 // at the same point Settlement's own does.
 const TABLE_MIN_WIDTH_PX = 861 + 44;
 
-function headerCellClasses(align: 'left' | 'right' | 'center', paddingCls: string = 'px-4') {
-  return `group ${paddingCls} text-[14px] leading-[20px] font-semibold text-[#475569] dark:text-[#9CA3AF] whitespace-nowrap text-${align}`;
+// Size/weight/case matched to Daily Txn Entry's own table header cells
+// (app/daily-txn-entry/page.tsx's LedgerCard: text-[11.5px] font-bold
+// uppercase tracking-[0.03em]) per explicit instruction — color kept as
+// this page's own established slate token (font style/size only, not color).
+function headerCellClasses(align: 'left' | 'right' | 'center', paddingCls: string = 'px-[8px]') {
+  return `group ${paddingCls} text-[11.5px] leading-[20px] font-bold uppercase tracking-[0.03em] text-[#475569] dark:text-[#9CA3AF] whitespace-nowrap text-${align}`;
 }
 
 // Copied verbatim from Cashout Top Up's own toProperCase — the sheet's raw
@@ -556,41 +557,10 @@ function toProperCase(str: string): string {
     .join('');
 }
 
-// Per-code tint map — same scheme as Cashout Balance's own BrandBadge
-// (app/agentbal/page.tsx), applied here too. Unknown codes (e.g. 'SH') fall
-// back to the same neutral slate this badge used exclusively before.
-const BRAND_BADGE_TINTS: Record<string, string> = {
-  M1: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/10 dark:text-blue-400 dark:border-blue-900/50',
-  M2: 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-500/10 dark:text-cyan-400 dark:border-cyan-900/50',
-  B1: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-500/10 dark:text-purple-400 dark:border-purple-900/50',
-  B2: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-500/10 dark:text-violet-400 dark:border-violet-900/50',
-  B3: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200 dark:bg-fuchsia-500/10 dark:text-fuchsia-400 dark:border-fuchsia-900/50',
-  B4: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/10 dark:text-indigo-400 dark:border-indigo-900/50',
-  B5: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/10 dark:text-sky-400 dark:border-sky-900/50',
-  K1: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-500/10 dark:text-orange-400 dark:border-orange-900/50',
-  J1: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-900/50',
-  T1: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-500/10 dark:text-teal-400 dark:border-teal-900/50',
-};
-
-function brandBadgeClasses(brand: string): string {
-  return BRAND_BADGE_TINTS[brand] ?? 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-500/10 dark:text-slate-400 dark:border-slate-700';
-}
-
-// `brand` carries the raw code for the color lookup — `children` is the
-// (possibly search-highlighted, display-relabeled) content, which can
-// differ from the raw string.
-function BrandBadge({ children, brand }: { children: React.ReactNode; brand: string }) {
-  return (
-    <span className={`inline-flex h-[28px] items-center rounded-[999px] border px-[10px] text-[12px] font-semibold transition-[filter] duration-150 hover:brightness-95 dark:hover:brightness-110 ${brandBadgeClasses(brand)}`}>
-      {children}
-    </span>
-  );
-}
-
 // Per-wallet tint map — each wallet's own real brand color (Nagad orange,
-// Rocket purple, Bkash pink, Upay red), same light-bg/border/text pattern as
-// BrandBadge's tint map. Unknown values fall back to the same neutral slate
-// this badge used exclusively before.
+// Rocket purple, Bkash pink, Upay red), same light-bg/border/text pattern
+// used across this file's other badges. Unknown values fall back to the
+// same neutral slate this badge used exclusively before.
 const WALLET_BADGE_TINTS: Record<string, string> = {
   // Was orange, same hue as K1's own Brand badge — changed to yellow, a
   // color not used anywhere in the Brand tint palette, so a Nagad wallet
@@ -616,9 +586,12 @@ function WalletBadge({ children, wallet }: { children: React.ReactNode; wallet: 
 }
 
 // Row actions menu (⋮) — copied from Settlement (app/stlm/page.tsx /
-// app/sendmoney/settlement/page.tsx). Edit opens the (UI-only, prototype)
-// RecordFormModal; View Details/Delete stay disabled placeholders.
-function RowActionsCell({ row, onEdit }: { row: TopUpRow; onEdit: (row: TopUpRow) => void }) {
+// app/sendmoney/settlement/page.tsx). Edit and Delete are both real
+// PostgreSQL mutations as of Phase 7; View Details stays a disabled
+// placeholder (no detail view exists yet).
+function RowActionsCell({ row, onEdit, onDelete }: { row: TopUpRow; onEdit: (row: TopUpRow) => void; onDelete: (row: TopUpRow) => void }) {
+  const canEdit = useCan('page.topup.edit');
+  const canDelete = useCan('page.topup.delete');
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -665,6 +638,7 @@ function RowActionsCell({ row, onEdit }: { row: TopUpRow; onEdit: (row: TopUpRow
     setOpen(false);
   };
 
+  if (!canEdit && !canDelete) return null;
   return (
     <span className="relative inline-flex" onClick={(event) => event.stopPropagation()}>
       <button
@@ -677,7 +651,7 @@ function RowActionsCell({ row, onEdit }: { row: TopUpRow; onEdit: (row: TopUpRow
           if (rect) setPos({ top: rect.bottom + 4, left: rect.right - 144 });
           setOpen((current) => !current);
         }}
-        className="flex h-8 w-8 items-center justify-center rounded-[8px] text-[#94A3B8] transition-[color,background-color,transform] duration-150 ease-[var(--ease-out-strong)] hover:bg-[#F1F5F9] hover:text-[#475569] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] dark:hover:bg-white/5"
+        className="flex h-8 w-8 items-center justify-center rounded-[8px] text-[#94A3B8] transition-[color,background-color,transform] duration-150 ease-[var(--ease-out-strong)] hover:bg-[#F1F5F9] hover:text-[#475569] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)] dark:hover:bg-white/5"
       >
         <MoreVertical size={16} />
       </button>
@@ -685,19 +659,21 @@ function RowActionsCell({ row, onEdit }: { row: TopUpRow; onEdit: (row: TopUpRow
         <div
           ref={menuRef}
           style={{ position: 'fixed', top: pos.top, left: pos.left, transformOrigin: 'top right' }}
-          className={`z-[9999] w-36 rounded-xl border border-[#e5e5e7] bg-white p-1 shadow-xl transition-[transform,opacity] duration-150 ease-[var(--ease-out-strong)] dark:border-[#3a3a3d] dark:bg-[#2a2a2d] ${
+          className={`z-[9999] w-36 rounded-xl border border-[#e5e5e7] bg-white p-1 shadow-xl transition-[transform,opacity] duration-150 ease-[var(--ease-out-strong)] dark:border-[#262B38] dark:bg-[#12151D] ${
             open ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
           }`}
           onClick={(event) => event.stopPropagation()}
         >
-          <button
-            type="button"
-            onClick={() => { setOpen(false); onEdit(row); }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-normal text-[#475569] transition-colors hover:bg-[#F1F5F9] dark:text-[#9CA3AF] dark:hover:bg-white/5"
-          >
-            <Pencil size={13} />
-            Edit
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => { setOpen(false); onEdit(row); }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-normal text-[#475569] transition-colors hover:bg-[#F1F5F9] dark:text-[#9CA3AF] dark:hover:bg-white/5"
+            >
+              <Pencil size={13} />
+              Edit
+            </button>
+          )}
           <button
             type="button"
             onClick={copyRow}
@@ -706,7 +682,7 @@ function RowActionsCell({ row, onEdit }: { row: TopUpRow; onEdit: (row: TopUpRow
             <Copy size={13} />
             Copy row
           </button>
-          <div className="my-1 border-t border-[#F1F5F9] dark:border-[#2f2f32]" />
+          <div className="my-1 border-t border-[#F1F5F9] dark:border-[#1A1E29]" />
           <button
             type="button"
             disabled
@@ -716,15 +692,16 @@ function RowActionsCell({ row, onEdit }: { row: TopUpRow; onEdit: (row: TopUpRow
             <Eye size={13} />
             View Details
           </button>
-          <button
-            type="button"
-            disabled
-            title="Coming soon"
-            className="flex w-full cursor-not-allowed items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-normal text-[#b3b8c2] dark:text-[#5a5f66]"
-          >
-            <Trash2 size={13} />
-            Delete
-          </button>
+          {canDelete && (
+            <button
+              type="button"
+              onClick={() => { setOpen(false); onDelete(row); }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] font-normal text-rose-600 transition-colors hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
+            >
+              <Trash2 size={13} />
+              Delete
+            </button>
+          )}
         </div>,
         document.body
       )}
@@ -734,94 +711,36 @@ function RowActionsCell({ row, onEdit }: { row: TopUpRow; onEdit: (row: TopUpRow
 
 function SortIcon({ active, direction }: { active: boolean; direction: 'asc' | 'desc' }) {
   return (
-    <span className="flex w-3.5 shrink-0 items-center justify-center transition-colors duration-150 ease-out">
+    <span className="flex w-[11px] shrink-0 items-center justify-center transition-colors duration-150 ease-out">
       {!active ? (
-        <ChevronsUpDown size={14} className="text-[#94A3B8]" />
+        <ChevronsUpDown size={11} className="text-[#94A3B8]" />
       ) : direction === 'asc' ? (
-        <ChevronUp size={14} className="text-[#2563EB]" />
+        <ChevronUp size={11} className="text-[var(--ui-accent)]" />
       ) : (
-        <ChevronDown size={14} className="text-[#2563EB]" />
+        <ChevronDown size={11} className="text-[var(--ui-accent)]" />
       )}
     </span>
   );
 }
 
-const AGENT_NAME_SKELETON_WIDTHS = [55, 70, 85];
-const TYPE_SKELETON_WIDTHS = [50, 65, 80];
-const AMOUNT_SKELETON_WIDTHS = [26, 30, 24, 28];
-const WALLET_SKELETON_WIDTHS = [48, 60, 52, 56];
-
-function renderSkeletonCell(col: ColumnDef, rowIndex: number) {
-  switch (col.key) {
-    case 'brand':
-      return (
-        <td key={col.key} className="px-4 py-3">
-          <div className="dt-skeleton h-[28px] w-9 rounded-full" />
-        </td>
-      );
-    case 'leader':
-      return (
-        <td key={col.key} className="px-4 py-[14px]">
-          <div className="dt-skeleton h-3 w-2/3 rounded-md" />
-        </td>
-      );
-    case 'agentName':
-      return (
-        <td key={col.key} className="px-4 py-[14px]">
-          <div
-            className="dt-skeleton h-3 rounded-md"
-            style={{ width: `${AGENT_NAME_SKELETON_WIDTHS[rowIndex % AGENT_NAME_SKELETON_WIDTHS.length]}%` }}
-          />
-        </td>
-      );
-    case 'wallet':
-      return (
-        <td key={col.key} className="px-4 py-[14px]">
-          <div
-            className="dt-skeleton h-6 rounded-full mx-auto"
-            style={{ width: WALLET_SKELETON_WIDTHS[rowIndex % WALLET_SKELETON_WIDTHS.length] }}
-          />
-        </td>
-      );
-    case 'amount':
-      return (
-        <td key={col.key} className="px-4 py-[14px]">
-          <div className="dt-skeleton h-3 rounded-md mx-auto" style={{ width: `${AMOUNT_SKELETON_WIDTHS[rowIndex % AMOUNT_SKELETON_WIDTHS.length]}%` }} />
-        </td>
-      );
-    case 'type':
-      return (
-        <td key={col.key} className="px-4 py-[14px]">
-          <div
-            className="dt-skeleton h-3 rounded-md"
-            style={{ width: `${TYPE_SKELETON_WIDTHS[rowIndex % TYPE_SKELETON_WIDTHS.length]}%` }}
-          />
-        </td>
-      );
-    case 'date':
-      return (
-        <td key={col.key} className="px-4 py-[14px]">
-          <div className="dt-skeleton h-3 rounded-md ml-auto" style={{ width: '45%' }} />
-        </td>
-      );
-    case 'actions':
-      return (
-        <td key={col.key} className="px-4 py-2.5">
-          <div className="dt-skeleton h-8 w-8 rounded-[8px] mx-auto" />
-        </td>
-      );
-    default:
-      return null;
-  }
-}
-
-function renderCell(row: TopUpRow, key: ColumnKey, onEdit: (row: TopUpRow) => void, searchTerm: string) {
+function renderCell(row: TopUpRow, key: ColumnKey, onEdit: (row: TopUpRow) => void, onDelete: (row: TopUpRow) => void, searchTerm: string) {
   const truncates = key === COLUMN_IDS.AGENT_NAME;
-  const cellCls = `whitespace-nowrap ${truncates ? 'overflow-hidden text-ellipsis' : ''} px-4 text-${COLUMN_ALIGN[key]} text-[13px] leading-[20px] font-normal text-[#111827] dark:text-[#E5E7EB]`;
-  const base = `${cellCls} py-[14px]`;
+  // Size AND row density matched to Daily Txn Entry's own table body cells
+  // (text-[12.5px], py-1.5 = 6px) per explicit instruction — color kept as
+  // this page's own established token (font style/size only, not color).
+  // leading-[16px] (down from 20px) keeps text+padding comfortably inside
+  // this page's shrunk fixed-height rows (36px, was 44px) without clipping.
+  // 'right'-aligned columns get extra right padding (28px vs the usual 8px)
+  // mirroring the header's own reserved space (headerCellClasses call in
+  // the header row above) — the header word's own edge lands at this same
+  // inset boundary now, so this padding keeps the data's edge matching it,
+  // rather than data extending further right to the column's raw edge.
+  const rightPad = COLUMN_ALIGN[key] === 'right' ? 'pl-[8px] pr-[28px]' : 'px-[8px]';
+  const cellCls = `whitespace-nowrap ${truncates ? 'overflow-hidden text-ellipsis' : ''} ${rightPad} text-${COLUMN_ALIGN[key]} text-[12.5px] leading-[16px] font-normal text-[#111827] dark:text-[#E5E7EB]`;
+  const base = `${cellCls} py-[6px]`;
   switch (key) {
     case 'brand':
-      return <td key={key} className={`${cellCls} py-3`}><BrandBadge brand={row.brand}>{highlightMatch(displayBrand(row.brand), searchTerm)}</BrandBadge></td>;
+      return <td key={key} title={displayBrand(row.brand)} className={base}>{highlightMatch(displayBrand(row.brand), searchTerm)}</td>;
     case 'leader': {
       const leaderText = row.leader && row.leader !== '-' ? toProperCase(row.leader) : '−';
       return <td key={key} title={leaderText} className={base}>{highlightMatch(leaderText, searchTerm)}</td>;
@@ -831,7 +750,10 @@ function renderCell(row: TopUpRow, key: ColumnKey, onEdit: (row: TopUpRow) => vo
     case 'wallet':
       return <td key={key} className={base}><WalletBadge wallet={row.wallet}>{highlightMatch(row.wallet, searchTerm)}</WalletBadge></td>;
     case 'amount':
-      return <td key={key} className={`${base} !text-[12px] font-semibold tabular-nums`}>{highlightMatch(displayNum(row.amount), searchTerm)}</td>;
+      // Normal weight, not bold — this is a single row's own amount, not a
+      // total/sum. Bold is reserved for genuine totals (e.g. the stat bar's
+      // Total Amount above), per explicit instruction.
+      return <td key={key} className={`${base} tabular-nums`}>{highlightMatch(displayNum(row.amount), searchTerm)}</td>;
     case 'type': {
       const typeText = row.type && row.type !== '-' ? toProperCase(row.type) : '−';
       return <td key={key} title={typeText} className={base}>{highlightMatch(typeText, searchTerm)}</td>;
@@ -839,13 +761,21 @@ function renderCell(row: TopUpRow, key: ColumnKey, onEdit: (row: TopUpRow) => vo
     case 'date':
       return <td key={key} className={base}>{highlightMatch(formatDateDisplay(row.date), searchTerm)}</td>;
     case 'actions':
-      return <td key={key} className={`${cellCls} py-2.5`}><span className="flex items-center justify-center"><RowActionsCell row={row} onEdit={onEdit} /></span></td>;
+      // py-[2px] (not the shared py-[6px]) — a real <tr>'s `height` is only
+      // a CSS minimum, not a cap, so the 32px kebab button needs tight
+      // padding here to actually fit inside the target 36px row instead of
+      // silently forcing every row taller (confirmed via live measurement).
+      return <td key={key} className={`${cellCls} py-[2px]`}><span className="flex items-center justify-center"><RowActionsCell row={row} onEdit={onEdit} onDelete={onDelete} /></span></td>;
     default:
       return null;
   }
 }
 
 export default function SendMoneyTopUpPage() {
+  // UI-only: hides New/Upload/Edit/Delete for read-only roles; the API
+  // routes enforce the same permissions server-side.
+  const canEdit = useCan('page.topup.edit');
+  const canUpload = useCan('page.topup.upload');
   const [topUpRows, setTopUpRows] = useState<TopUpRow[]>([]);
   // Real Balance Shop Agent roster — collected from the same /api/opening
   // response fetchData already reads for leaderMap (col 11, "Opening AG"
@@ -854,12 +784,26 @@ export default function SendMoneyTopUpPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ClassifiedError | null>(null);
   const [spinning, setSpinning] = useState(false);
-  // SettlementSummary's KPI row — real counts/totals computed in fetchData
-  // from the SAME "PS BD STLM + TOPUP" sheet the table itself reads (it
-  // carries several weeks of rows, not just today's; isToday()/isYesterday()
-  // narrow it down). Not derived from topUpRows itself, since that's already
-  // narrowed to today only — see fetchData for the actual computation.
-  const [kpiStats, setKpiStats] = useState<TopUpKpiStats>(EMPTY_KPI_STATS);
+  // Prior-period's own rows (same shape as topUpRows), same Brand/Leader/
+  // Wallet/search filters applied client-side below — lets the "vs
+  // yesterday" delta compare apples-to-apples instead of a filtered total
+  // against an unfiltered one.
+  const [previousPeriodRows, setPreviousPeriodRows] = useState<TopUpRow[]>([]);
+  // null until the first fetch resolves — server always returns its own
+  // resolved {from, to, today} (Effective Today-anchored, see
+  // getEffectiveBusinessToday), which becomes the source of truth here
+  // rather than this page computing "today" itself.
+  const [dateRange, setDateRange] = useState<DateRangeValue | null>(null);
+  const [today, setToday] = useState<string>('');
+  const [availableDates, setAvailableDates] = useState<string[]>([]);
+  // fetchData stays a stable (deps: []) callback like every other handler
+  // on this page, but still needs the LATEST applied range on every call
+  // (Refresh re-fetches the CURRENT range, not always "today") — a ref
+  // avoids the stale-closure problem without making fetchData's identity
+  // churn on every range change (which would otherwise re-trigger the
+  // mount effect below).
+  const dateRangeRef = useRef<DateRangeValue | null>(null);
+  useEffect(() => { dateRangeRef.current = dateRange; }, [dateRange]);
   const [searchTerm, setSearchTerm] = useState('');
   const [sortColumn, setSortColumn] = useState<SortColumn>('');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
@@ -891,9 +835,13 @@ export default function SendMoneyTopUpPage() {
   const newTooltip = useTooltip(newButtonRef);
 
   const [editingRow, setEditingRow] = useState<TopUpRow | null>(null);
+  // Phase 7 — Row Actions -> Delete, second-confirmation dialog.
+  const [deletingRow, setDeletingRow] = useState<TopUpRow | null>(null);
   const [newRecordOpen, setNewRecordOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  // Rows counted when Delete Selected was clicked; 0 = confirm dialog closed.
+  const [bulkDeleteCount, setBulkDeleteCount] = useState(0);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [selectionBarRendered, setSelectionBarRendered] = useState(false);
   const [page, setPage] = useState(1);
@@ -933,88 +881,68 @@ export default function SendMoneyTopUpPage() {
     };
   }, []);
 
-  const fetchData = useCallback(async () => {
+  // Phase 7 — PostgreSQL is now the unconditional runtime source. Brand and
+  // Leader arrive already resolved (agents.brand_id/leader_id) — no more
+  // wallet-name-segment brand parsing needed client-side. agentName is
+  // already the bare (suffix-stripped) agents.agent_code form. Type
+  // ("INTERNAL TRANSFER") is a fixed literal per product, derived
+  // server-side — see transactionPageService.ts's TOPUP_TYPE_LABEL.
+  const fetchData = useCallback(async (rangeOverride?: DateRangeValue) => {
     try {
       setSpinning(true);
       setLoading(true);
       setError(null);
 
-      const [res, agentRes] = await Promise.all([
-        fetch(`/api/sendmoney/stlmtopup?t=${Date.now()}`),
-        fetch(`/api/opening?t=${Date.now()}`),
+      // onRefresh/onRetry/onImported pass fetchData by reference, so a click
+      // event can arrive here — only a real {from,to} counts as an override.
+      const range = (typeof rangeOverride?.from === 'string' && typeof rangeOverride?.to === 'string' ? rangeOverride : null) ?? dateRangeRef.current;
+      const rangeParams = range ? `&from=${range.from}&to=${range.to}` : '';
+      const [res, openingRes, availableRes] = await Promise.all([
+        fetch(`/api/v2/sendmoney/topup?t=${Date.now()}${rangeParams}`),
+        fetch(`/api/v2/sendmoney/opening?includeInactive=true&t=${Date.now()}`),
+        fetch(`/api/v2/sendmoney/topup/available-dates?t=${Date.now()}`),
       ]);
-      if (!res.ok) throw new Error((await res.text().catch(() => '')) || `Request failed with status ${res.status}`);
-      const text = await res.text();
-      const agentText = agentRes.ok ? await agentRes.text() : '';
-
-      // Send Money's own roster/leader lookup lives in cols L-O (indices
-      // 11-14) of "Opening AG" — same shift used on /sendmoney/balances.
-      // Keys are normalized (uppercase + all whitespace stripped), not just
-      // uppercased — same fix already applied to app/agentbal/page.tsx's Top
-      // Up/Settlement sums: the sheets' own agent-name columns aren't always
-      // cased/spaced the same as each other, which silently dropped that
-      // agent's Leader lookup since the plain-uppercase key never matched.
-      const normalizeAgentKey = (name: string): string => name.toUpperCase().replace(/\s+/g, '');
-      const leaderMap: Record<string, string> = {};
-      const openingNames = new Set<string>();
-      if (agentText) {
-        agentText.trim().split('\n').slice(1).forEach(line => {
-          const cols = line.split(',');
-          const name = rawVal(cols[11]);
-          const leader = rawVal(cols[14]);
-          // Uppercased before adding — the real table always displays Agent
-          // Name via .toUpperCase(), so the roster feeding Add/Edit's
-          // combobox and Bulk Import's validation should match that same
-          // canonical casing regardless of how the sheet itself has it stored.
-          if (name && name !== '-' && name !== 'OLD') openingNames.add(name.toUpperCase());
-          if (name && leader) leaderMap[normalizeAgentKey(name)] = leader;
-        });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.error || `Request failed with status ${res.status}`);
       }
-      setOpeningAgentNames(Array.from(openingNames).sort((a, b) => a.localeCompare(b)));
-
-      // "PS BD STLM + TOPUP" is Send Money's own dedicated sheet — Top Up
-      // lives in cols B-F (indices 1-5): To Agent/Amount/Date/Wallet/TYPE,
-      // amounts stored positive. Cols H-L are a separate Settlement block
-      // (see /sendmoney/settlement) and cols Q-AA are a last-month archive —
-      // neither belongs here.
-      const lines = text.trim().split('\n').slice(1);
-      const topUp: TopUpRow[] = [];
-
-      lines
-        .filter(line => line.trim() !== '')
-        .forEach((line, index) => {
-          const cols = line.split(',');
-          const walletName = rawVal(cols[1]);
-          if (walletName && walletName !== '-') {
-            const bareAgentName = stripAgentNameSuffix(walletName);
-            topUp.push({
-              agentName: bareAgentName,
-              wallet: rawVal(cols[4]),
-              amount: rawVal(cols[2]),
-              date: rawVal(cols[3]),
-              type: rawVal(cols[5]),
-              leader: leaderMap[normalizeAgentKey(bareAgentName)] || '−',
-              brand: resolveBrandFromWalletName(walletName),
-              _id: index,
-            });
-          }
-        });
-
-      // Split out so both the table's "today only" rows and the KPI row's
-      // "today vs yesterday" comparison can be computed from one pass over
-      // the full (unfiltered-by-date) sheet — same pattern as
-      // app/sendmoney/settlement/page.tsx.
-      const todayTopUp = topUp.filter(row => isToday(row.date));
-      const yesterdayTopUp = topUp.filter(row => isYesterday(row.date));
-
-      setTopUpRows(todayTopUp);
-      setSelectedIds(new Set());
-      setKpiStats({
-        todayCount: todayTopUp.length,
-        todayAmount: todayTopUp.reduce((sum, row) => sum + parseAmount(row.amount), 0),
-        yesterdayCount: yesterdayTopUp.length,
-        yesterdayAmount: yesterdayTopUp.reduce((sum, row) => sum + parseAmount(row.amount), 0),
+      type RawTopUpRow = { id: number; agentName: string; wallet: string; amount: string; date: string; type: string; leader: string; brand: string };
+      const data: {
+        rows: RawTopUpRow[];
+        total: number; count: number; previousPeriodTotal: number; previousPeriodCount: number;
+        previousPeriodRows: RawTopUpRow[];
+        today: string; from: string; to: string;
+      } = await res.json();
+      const toTopUpRow = (r: RawTopUpRow): TopUpRow => ({
+        agentName: r.agentName,
+        wallet: r.wallet,
+        amount: r.amount,
+        date: r.date,
+        type: r.type,
+        leader: r.leader,
+        brand: r.brand,
+        _id: r.id,
       });
+      const topUp: TopUpRow[] = data.rows.map(toTopUpRow);
+
+      // Roster for Add/Edit's Agent Name combobox and Bulk Import's
+      // validation — /api/v2/sendmoney/opening is Today's Opening's own
+      // already-migrated Postgres read (consumed here read-only).
+      if (openingRes.ok) {
+        const openingRows: { agentCode: string }[] = await openingRes.json();
+        const names = Array.from(new Set(openingRows.map((r) => r.agentCode.toUpperCase()))).sort((a, b) => a.localeCompare(b));
+        setOpeningAgentNames(names);
+      }
+      if (availableRes.ok) {
+        const { dates } = await availableRes.json();
+        setAvailableDates(dates);
+      }
+
+      setTopUpRows(topUp);
+      setPreviousPeriodRows(data.previousPeriodRows.map(toTopUpRow));
+      setSelectedIds(new Set());
+      setToday(data.today);
+      setDateRange({ from: data.from, to: data.to });
     } catch (err) {
       setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -1026,6 +954,17 @@ export default function SendMoneyTopUpPage() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  // Phase 10 — real brands table, replacing the old hardcoded
+  // SETTLEMENT_BRAND_OPTIONS+'SH' array for the Bulk Import modal's own
+  // Brand validation.
+  const [uploadBrandOptions, setUploadBrandOptions] = useState<string[]>([]);
+  useEffect(() => {
+    fetch('/api/v2/brands?product=sendmoney')
+      .then((res) => (res.ok ? res.json() : []))
+      .then((brands: { code: string }[]) => setUploadBrandOptions(brands.map((b) => b.code)))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     setPage(1);
@@ -1109,6 +1048,22 @@ export default function SendMoneyTopUpPage() {
     }
     return list;
   }, [searchedRows, brandFilter, brandOptions, leaderFilter, leaderOptions, walletFilter, walletOptions]);
+
+  // Same Brand/Leader/Wallet/search predicate as filteredRows above, applied
+  // to the PRIOR period's own rows — feeds the "vs yesterday" delta so that
+  // comparison stays apples-to-apples with whatever's currently filtered in
+  // (per explicit instruction), instead of comparing a filtered total
+  // against yesterday's unfiltered one.
+  const previousPeriodFilteredRows = useMemo(() => {
+    return previousPeriodRows.filter((row) => {
+      const haystack = `${row.agentName} ${row.wallet} ${row.amount} ${row.date} ${row.type} ${row.leader}`.toLowerCase();
+      if (!haystack.includes(searchTerm.toLowerCase())) return false;
+      if (brandFilter[row.brand] === false) return false;
+      if (leaderFilter[row.leader] === false) return false;
+      if (walletFilter[row.wallet] === false) return false;
+      return true;
+    });
+  }, [previousPeriodRows, searchTerm, brandFilter, leaderFilter, walletFilter]);
 
   // Faceted option counts — each omits its own facet's clause so unchecking
   // an option in a dropdown doesn't shrink its own list toward zero.
@@ -1231,18 +1186,86 @@ export default function SendMoneyTopUpPage() {
     return `${parsed.getMonth() + 1}/${parsed.getDate()}/${parsed.getFullYear()}`;
   };
 
-  const handleBulkEditApply = useCallback((updates: BulkEditUpdates) => {
-    setTopUpRows((current) => current.map((row) => {
-      if (!selectedIds.has(row._id)) return row;
-      return {
-        ...row,
-        ...(updates.wallet !== undefined ? { wallet: updates.wallet } : {}),
-        ...(updates.date !== undefined ? { date: parseDisplayDateToStorage(updates.date) } : {}),
-      };
-    }));
+  // Phase 7 — shared by Single Edit and Bulk Edit, same one-endpoint,
+  // one-transaction, all-or-nothing pattern as Today's Opening's
+  // updateOpeningAgents.
+  const patchTopUpRows = useCallback(async (ids: number[], updates: Record<string, string>) => {
+    const res = await fetch('/api/v2/sendmoney/topup', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids, updates }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body?.error || 'Update failed.');
+    await fetchData();
+  }, [fetchData]);
+
+  // Brand stays display-only (follows the agent, never stored per-
+  // transaction). Type used to be display-only too (a fixed literal per
+  // product) but is now a real stored field — see
+  // transactionActionsService.ts's header comment — so it's sent as
+  // `remarks`, the same wire field Settlement's own Edit/Create already use.
+  const handleEditSave = useCallback(async (values: Record<string, string>) => {
+    if (!editingRow) return;
+    await patchTopUpRows([editingRow._id], {
+      agentName: values.agentName,
+      wallet: values.wallet,
+      amount: values.amount,
+      date: parseDisplayDateToStorage(values.date),
+      remarks: values.type,
+    });
+    setEditingRow(null);
+  }, [editingRow, patchTopUpRows]);
+
+  const handleCreateSave = useCallback(async (values: Record<string, string>) => {
+    const res = await fetch('/api/v2/sendmoney/topup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agentName: values.agentName,
+        wallet: values.wallet,
+        amount: values.amount,
+        date: parseDisplayDateToStorage(values.date),
+        remarks: values.type,
+      }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body?.error || 'Create failed.');
+    await fetchData();
+    setNewRecordOpen(false);
+  }, [fetchData]);
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deletingRow) return;
+    const res = await fetch('/api/v2/sendmoney/topup', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: deletingRow._id }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body?.error || 'Delete failed.');
+    await fetchData();
+    setDeletingRow(null);
+  }, [deletingRow, fetchData]);
+
+  // Delete Selected — one existing single-row DELETE per selected id.
+  const handleConfirmBulkDelete = useCallback(async () => {
+    try {
+      await deleteRowsOneByOne(Array.from(selectedIds), (id) => deleteJson('/api/v2/sendmoney/topup', { id }));
+    } finally {
+      setSelectedIds(new Set());
+      await fetchData();
+    }
+  }, [selectedIds, fetchData]);
+
+  const handleBulkEditApply = useCallback(async (updates: BulkEditUpdates) => {
+    const payload: Record<string, string> = {};
+    if (updates.wallet !== undefined) payload.wallet = updates.wallet;
+    if (updates.date !== undefined) payload.date = parseDisplayDateToStorage(updates.date);
+    await patchTopUpRows(Array.from(selectedIds), payload);
     setBulkEditOpen(false);
     setSelectedIds(new Set());
-  }, [selectedIds]);
+  }, [selectedIds, patchTopUpRows]);
 
   useEffect(() => {
     if (page !== currentPage) {
@@ -1254,7 +1277,10 @@ export default function SendMoneyTopUpPage() {
   // closed, single-option combobox (no allowCustom), matching how the row
   // is always actually populated.
   const topupRecordFields: RecordFormField[] = useMemo(() => [
-    { key: 'brand', label: 'Brand', kind: 'combobox', options: SETTLEMENT_BRAND_OPTIONS, required: true },
+    // 'SH' appended locally — see app/stlm/page.tsx's identical fix for the
+    // full rationale (Brand is never submitted, so this only prevents a
+    // valid real value from wrongly blocking Save).
+    { key: 'brand', label: 'Brand', kind: 'combobox', options: [...SETTLEMENT_BRAND_OPTIONS, 'SH'], required: true },
     { key: 'agentName', label: 'Agent Name', kind: 'combobox', options: openingAgentNames, required: true },
     { key: 'wallet', label: 'Wallet', kind: 'combobox', options: SENDMONEY_WALLET_OPTIONS, required: true },
     { key: 'amount', label: 'Amount', kind: 'amount', required: true },
@@ -1277,7 +1303,7 @@ export default function SendMoneyTopUpPage() {
         case 'wallet':
           return row.wallet;
         case 'amount':
-          return displayNum(row.amount);
+          return exportNum(row.amount);
         case 'type':
           return row.type;
         case 'date':
@@ -1316,32 +1342,34 @@ export default function SendMoneyTopUpPage() {
     setRowsPerPage(size);
   }, []);
 
-  // Balance-style KPI cards (bespoke, not SettlementSummary), matching
-  // Cashout Top Up (app/topup/page.tsx) exactly. Count metrics have no
-  // subtitle (would just duplicate the big value); amount metrics get an
-  // abbreviated big value + full-figure subtitle.
-  const kpis = useMemo(() => [
-    {
-      label: "Today's Total Count", icon: Hash,
-      accent: 'text-indigo-600 dark:text-indigo-400', iconBg: 'bg-indigo-50 dark:bg-indigo-500/10',
-      bigValue: kpiStats.todayCount.toLocaleString('en-US'), subtitle: undefined as string | undefined,
-    },
-    {
-      label: "Today's Total Amount", icon: Banknote,
-      accent: 'text-emerald-600 dark:text-emerald-400', iconBg: 'bg-emerald-50 dark:bg-emerald-500/10',
-      bigValue: fmtAbbrev(kpiStats.todayAmount), subtitle: fmt(kpiStats.todayAmount) as string | undefined,
-    },
-    {
-      label: "Yesterday's Total Count", icon: Hash,
-      accent: 'text-slate-500 dark:text-slate-400', iconBg: 'bg-slate-100 dark:bg-slate-500/10',
-      bigValue: kpiStats.yesterdayCount.toLocaleString('en-US'), subtitle: undefined as string | undefined,
-    },
-    {
-      label: "Yesterday's Total Amount", icon: Banknote,
-      accent: 'text-orange-500 dark:text-orange-400', iconBg: 'bg-orange-50 dark:bg-orange-500/10',
-      bigValue: fmtAbbrev(kpiStats.yesterdayAmount), subtitle: fmt(kpiStats.yesterdayAmount) as string | undefined,
-    },
-  ], [kpiStats]);
+  // Compact stat bar, matching Daily Txn Entry's card chrome for tone only
+  // (font/color tokens) — not its tile layout. One hero stat (Total Amount
+  // + full-figure subtitle + a trend chip comparing to yesterday) plus
+  // Today's Count and Yesterday's Count as two smaller stats. Yesterday's
+  // Total Amount is no longer shown at all — its value only surfaces
+  // inside the hero stat's delta chip. Matches Cashout Top Up
+  // (app/topup/page.tsx) exactly.
+  // Total Amount/Today's Count reflect the rows CURRENTLY VISIBLE in the
+  // table (filteredRows — after search, Brand/Leader/Wallet, and the
+  // applied date range), not the server's unfiltered range total — per
+  // explicit instruction, these two must always match what's actually on
+  // screen, recalculating on every filter/search change automatically since
+  // they're derived from filteredRows itself. previousPeriodFilteredRows
+  // gets the identical predicate applied to yesterday's (or the prior
+  // equal-length period's) own rows for the delta chip below.
+  const filteredTotal = useMemo(() => filteredRows.reduce((sum, r) => sum + parseAmount(r.amount), 0), [filteredRows]);
+  const filteredPreviousTotal = useMemo(() => previousPeriodFilteredRows.reduce((sum, r) => sum + parseAmount(r.amount), 0), [previousPeriodFilteredRows]);
+  const amountChange = filteredTotal - filteredPreviousTotal;
+  const amountTrend: 'up' | 'down' | 'flat' = amountChange > 0 ? 'up' : amountChange < 0 ? 'down' : 'flat';
+  const isTodayRange = !!dateRange && !!today && presetOf(dateRange, today) === 'today';
+  const heroKpi = useMemo(() => ({
+    label: 'Total Amount',
+    bigValue: fmtAbbrev(filteredTotal),
+    subtitle: fmt(filteredTotal),
+  }), [filteredTotal]);
+  const countKpis = useMemo(() => [
+    { label: isTodayRange ? "Today's Count" : 'Count', bigValue: filteredRows.length.toLocaleString('en-US') },
+  ], [filteredRows, isTodayRange]);
 
   const hasAnyRecords = topUpRows.length > 0;
   const emptyStateNode = !hasAnyRecords ? (
@@ -1350,7 +1378,7 @@ export default function SendMoneyTopUpPage() {
       title="No Top Up Records"
       description="Top Up records will appear here once they are created or imported."
       action={
-        <button type="button" onClick={() => setNewRecordOpen(true)} className={EMPTY_STATE_PRIMARY_BUTTON}>
+        !canEdit ? undefined : <button type="button" onClick={() => setNewRecordOpen(true)} className={EMPTY_STATE_PRIMARY_BUTTON}>
           Add Record
         </button>
       }
@@ -1368,71 +1396,135 @@ export default function SendMoneyTopUpPage() {
   );
 
   return (
-    <div className="h-screen w-full flex flex-col overflow-hidden bg-background font-[Inter,sans-serif] text-foreground transition-colors duration-300 dark:bg-[#1c1c1e]">
+    <div className={`topup-page h-screen w-full flex flex-col overflow-hidden bg-background text-foreground transition-colors duration-300 dark:bg-[#0A0C11] ${manrope.variable} ${spaceGrotesk.variable}`}>
+      {/* Page-scoped font override (Manrope/Space Grotesk, matching Daily
+          Txn Entry's own `.dd-page` treatment) — cascades down through
+          SettlementHeader too even though that component is now shared/
+          universal, since it sets no font-family of its own. Every other
+          page using SettlementHeader stays on Inter, unaffected. */}
+      <style>{`
+        .topup-page {
+          font-family: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+        }
+        .topup-page .tabular-nums {
+          font-family: var(--font-space-grotesk), ui-monospace, monospace;
+        }
+      `}</style>
       <SettlementHeader
         icon={PlusCircle}
-        title="Top Up"
+        title="Top up"
         isRefreshing={spinning}
         onRefresh={fetchData}
       />
-      <div className="w-full border-t border-border bg-[#f4f6fb] px-4 py-3 dark:bg-[#1c1c1e] md:px-6">
-        <div className="flex gap-2">
-          {loading ? (
-            Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="h-[80.5px] flex-1 min-w-[200px] rounded-xl border border-border bg-white p-2.5 dark:bg-[#2a2a2d]">
-                <div className="flex h-full items-center gap-3">
-                  <div className="h-8 w-8 shrink-0 animate-pulse rounded-full bg-slate-200 dark:bg-slate-700" />
-                  <div className="min-w-0 flex-1">
-                    <div className="h-3 w-20 animate-pulse rounded-md bg-slate-200 dark:bg-slate-700" />
-                    <div className="mt-1.5 h-6 w-24 animate-pulse rounded-md bg-slate-200 dark:bg-slate-700" />
-                  </div>
-                </div>
-              </div>
-            ))
-          ) : (
-            kpis.map((kpi) => (
-              <div
-                key={kpi.label}
-                className="h-[80.5px] flex-1 min-w-[200px] rounded-xl border border-border bg-white p-2.5 transition-[transform,box-shadow,border-color] duration-150 ease-out hover:-translate-y-px hover:border-foreground/20 hover:shadow-sm dark:bg-[#2a2a2d]"
-              >
-                <div className="flex h-full items-center gap-3">
-                  <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${kpi.iconBg}`}>
-                    <kpi.icon size={16} className={kpi.accent} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[11px] font-medium leading-snug text-muted-foreground truncate">{kpi.label}</p>
-                    <FadeValue value={kpi.bigValue} className={`font-bold leading-tight text-foreground ${kpi.subtitle ? 'text-[21px]' : 'text-[28px]'}`} />
-                    {kpi.subtitle && (
-                      <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground truncate">{kpi.subtitle}</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-
-      <main className="flex-1 flex flex-col overflow-hidden px-6 pb-6 pt-1">
+      {/* px-4 md:px-[28px] + the inner mx-auto max-w-[1400px] wrapper (no
+          padding of its own) copies Daily Txn Entry's own <main> classes
+          and nesting order exactly (app/daily-txn-entry/page.tsx) — same
+          padding-then-maxwidth order as SettlementHeader now uses, so this
+          card's left/right edges land at the exact same x as the header's
+          title/tabs above it, confirmed via getBoundingClientRect() diffing
+          against that page. Matches Cashout Top Up (app/topup/page.tsx)
+          exactly. */}
+      <main className="flex-1 flex flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8">
+        {/* No pt here — SettlementHeader's switcher row now owns that
+            spacing itself (py-4, symmetric top/bottom around the pills),
+            per explicit instruction. Adding pt-4 here too would recreate
+            the exact asymmetry (10px above the pills, 26px below) that was
+            just fixed. */}
+        <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col min-h-0">
 
         {error && <ConnectionErrorState error={error} onRetry={fetchData} />}
 
         {!error && (
-          <DataTable>
+          // Single merged card (Daily Txn Entry's CashGo Daily Target card —
+          // app/daily-txn-entry/page.tsx's CashGoDailyTargetCard): KPI tiles
+          // and the filter bar + table now live inside ONE bordered
+          // container with no seam between them, instead of two separate
+          // cards with a gap — same px-[22px] py-4 outer padding, same mb-3
+          // spacing before the table, same nested rounded-[10px]
+          // border-[#EFF1F4] box around the table itself as that reference.
+          // Matches Cashout Top Up (app/topup/page.tsx) exactly.
+          <div className="flex-1 flex flex-col min-h-0 rounded-lg border border-border bg-white px-[22px] py-4 overflow-hidden dark:bg-[#12151D]">
+            {/* Compact horizontal stat bar — replaces the earlier bordered
+                tiles (too much empty space for how little each one held).
+                One thin row, everything inline: Total Amount + its delta
+                chip, then Today's Count and Yesterday's Count, separated by
+                hairline dividers instead of separate boxes. Matches Cashout
+                Top Up (app/topup/page.tsx) exactly. */}
+            <div className="mb-3 shrink-0 flex flex-wrap items-center gap-x-6 gap-y-1.5 rounded-lg border border-border bg-white px-4 py-2.5 dark:bg-[#12151D]">
+              {loading ? (
+                <>
+                  <div className="flex items-center gap-2">
+                    <div className="h-2.5 w-20 dt-skeleton rounded-md" />
+                    <div className="h-4 w-16 dt-skeleton rounded-md" />
+                    <div className="h-4 w-24 dt-skeleton rounded-md" />
+                  </div>
+                  <div className="flex items-center gap-2 border-l border-border pl-6">
+                    <div className="h-2.5 w-16 dt-skeleton rounded-md" />
+                    <div className="h-4 w-8 dt-skeleton rounded-md" />
+                  </div>
+                  <div className="flex items-center gap-2 border-l border-border pl-6">
+                    <div className="h-2.5 w-20 dt-skeleton rounded-md" />
+                    <div className="h-4 w-8 dt-skeleton rounded-md" />
+                  </div>
+                  <div className="flex-1" />
+                  <div className="h-6 w-24 dt-skeleton rounded-md" />
+                </>
+              ) : (
+                <>
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{heroKpi.label}</span>
+                    <FadeValue value={heroKpi.bigValue} className="shrink-0 text-[17px] font-semibold tabular-nums text-foreground" />
+                    <span className="truncate text-[11px] tabular-nums text-muted-foreground">({heroKpi.subtitle})</span>
+                    {amountTrend === 'flat' ? (
+                      <span className="inline-flex w-fit shrink-0 items-center gap-1 rounded-md bg-muted px-1.5 py-[3px] text-[10.5px] tabular-nums text-muted-foreground">
+                        No change
+                      </span>
+                    ) : (
+                      <span className={`inline-flex w-fit shrink-0 items-center gap-1 rounded-md px-1.5 py-[3px] text-[10.5px] tabular-nums ${
+                        amountTrend === 'up'
+                          ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400'
+                          : 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400'
+                      }`}>
+                        {amountTrend === 'up' ? '▲' : '▼'} {fmt(Math.abs(amountChange))} {dateRange && today ? deltaVsLabel(dateRange, today) : 'vs yesterday'}
+                      </span>
+                    )}
+                  </div>
+                  {countKpis.map((kpi) => (
+                    <div key={kpi.label} className="flex shrink-0 items-baseline gap-2 border-l border-border pl-6">
+                      <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{kpi.label}</span>
+                      <FadeValue value={kpi.bigValue} className="text-[14px] font-semibold tabular-nums text-foreground" />
+                    </div>
+                  ))}
+                  <div className="flex-1" />
+                  {dateRange && today && (
+                    <DateRangeFilter
+                      mode="picker"
+                      value={dateRange}
+                      availableDates={availableDates}
+                      today={today}
+                      onApply={(next) => fetchData(next)}
+                    />
+                  )}
+                </>
+              )}
+            </div>
             {/* Same style/arrangement as Cashout Balance (app/agentbal/page.tsx):
                 Filters (mr-3) -> Search (flex-1, rounded-full) -> Actions
                 (ml-3), replacing the old Toolbar/Toolbar.Left/Toolbar.Right
-                layout. */}
-            <div className="flex shrink-0 flex-nowrap items-center overflow-x-auto border-b border-border px-4 py-3">
+                layout. Sits directly in the outer card (same as the KPI
+                tiles above it) — only the table itself below gets its own
+                nested border, matching CashGo Daily Target's exact pattern
+                where the border-[#EFF1F4] box wraps just the <table>. */}
+            <div className="shrink-0 flex flex-nowrap items-center overflow-x-auto border-b border-border px-[13px] py-[10px]">
               {loading ? (
-                <div className="mr-3 flex shrink-0 items-center gap-3">
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px] xl:w-[92px]" />
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px] xl:w-[98px]" />
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px] xl:w-[100px]" />
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px]" />
+                <div className="mr-[10px] flex shrink-0 items-center gap-[10px]">
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px] xl:w-[74px]" />
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px] xl:w-[80px]" />
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px] xl:w-[83px]" />
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px]" />
                 </div>
               ) : (
-                <div className="mr-3 flex shrink-0 items-center gap-3">
+                <div className="mr-[10px] flex shrink-0 items-center gap-[10px]">
                   <div className="relative">
                     <FilterTriggerButton
                       label="Brand"
@@ -1494,17 +1586,17 @@ export default function SendMoneyTopUpPage() {
                 </div>
               )}
 
-              <div className="flex h-10 flex-1 min-w-[200px] items-center gap-2 rounded-full border border-border bg-white px-[16px] transition-colors focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20 dark:bg-[#2a2a2d]">
+              <div className="flex h-8 flex-1 min-w-[200px] items-center gap-[6px] rounded-full border border-border bg-white px-[13px] transition-colors focus-within:border-[var(--ui-accent)] focus-within:ring-2 focus-within:ring-[var(--ui-accent)]/20 dark:bg-[#12151D]">
                 {loading ? (
-                  <div className="h-3 w-32 dt-skeleton rounded-md" />
+                  <div className="dt-skeleton h-[10px] w-32 rounded-md" />
                 ) : (
                   <>
-                    <Search size={16} className="shrink-0 text-muted-foreground" />
+                    <Search size={13} className="shrink-0 text-muted-foreground" />
                     <input
                       aria-label="Search shops or brands"
                       value={searchTerm}
                       onChange={(event) => setSearchTerm(event.target.value)}
-                      className="flex-1 bg-transparent text-[13px] font-normal text-foreground placeholder:text-muted-foreground outline-none border-none"
+                      className="flex-1 bg-transparent text-[11px] font-normal text-foreground placeholder:text-muted-foreground outline-none border-none"
                       placeholder="Search shops or brands..."
                     />
                   </>
@@ -1517,50 +1609,55 @@ export default function SendMoneyTopUpPage() {
                   per the standard bulk-selection toolbar spec (no layout
                   shift, no hidden primary actions). */}
               {!loading && selectionBarRendered && (
-                <div className="ml-3 flex shrink-0 items-center">
+                <div className="ml-[10px] flex shrink-0 items-center">
                   <BulkActionsMenu
                     count={selectedIds.size}
                     onBulkEdit={() => setBulkEditOpen(true)}
                     onExportSelected={handleExportSelected}
                     onClearSelection={() => setSelectedIds(new Set())}
+                    onDeleteSelected={() => setBulkDeleteCount(selectedIds.size)}
                   />
                 </div>
               )}
 
               {loading ? (
-                <div className="ml-3 flex shrink-0 items-center gap-3">
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px] xl:w-[92px]" />
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px] xl:w-[92px]" />
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px] xl:w-[88px]" />
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px]" />
-                  <div className="h-10 w-10 shrink-0 dt-skeleton rounded-[12px]" />
+                <div className="ml-[10px] flex shrink-0 items-center gap-[10px]">
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px] xl:w-[70px]" />
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px] xl:w-[82px]" />
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px] xl:w-[74px]" />
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px]" />
+                  <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px]" />
                 </div>
               ) : (
-                <div className="ml-3 flex shrink-0 items-center gap-3">
-                  <div className="relative">
-                    <button type="button" ref={newButtonRef} onClick={() => setNewRecordOpen(true)} aria-label="New" {...newTooltip.handlers} className={NEW_BUTTON}>
-                      <Plus size={16} />
-                      <span className="hidden xl:inline">New</span>
-                    </button>
-                    {newTooltip.rendered && <Tooltip label="New" open={newTooltip.open} pos={newTooltip.pos} onlyWhenCompact />}
-                  </div>
-                  <div className="relative">
-                    <button type="button" ref={uploadButtonRef} onClick={() => setBulkImportOpen(true)} aria-label="Upload" {...uploadTooltip.handlers} className={ICON_BUTTON}>
-                      <Upload size={16} />
-                      <span className="hidden xl:inline">Upload</span>
-                    </button>
-                    {uploadTooltip.rendered && <Tooltip label="Upload" open={uploadTooltip.open} pos={uploadTooltip.pos} onlyWhenCompact />}
-                  </div>
+                <div className="ml-[10px] flex shrink-0 items-center gap-[10px]">
+                  {canEdit && (
+                    <div className="relative">
+                      <button type="button" ref={newButtonRef} onClick={() => setNewRecordOpen(true)} aria-label="New" {...newTooltip.handlers} className={NEW_BUTTON}>
+                        <Plus size={13} />
+                        <span className="hidden xl:inline">New</span>
+                      </button>
+                      {newTooltip.rendered && <Tooltip label="New" open={newTooltip.open} pos={newTooltip.pos} onlyWhenCompact />}
+                    </div>
+                  )}
+                  {canUpload && (
+                    <div className="relative">
+                      <button type="button" ref={uploadButtonRef} onClick={() => setBulkImportOpen(true)} aria-label="Upload" {...uploadTooltip.handlers} className={ICON_BUTTON}>
+                        <Upload size={13} />
+                        <span className="hidden xl:inline">Upload</span>
+                      </button>
+                      {uploadTooltip.rendered && <Tooltip label="Upload" open={uploadTooltip.open} pos={uploadTooltip.pos} onlyWhenCompact />}
+                    </div>
+                  )}
                   <div className="relative">
                     <button type="button" ref={exportButtonRef} onClick={() => handleExport()} aria-label="Export to Excel" {...exportTooltip.handlers} className={ICON_BUTTON}>
-                      <Download size={16} />
+                      <Download size={13} />
                       <span className="hidden xl:inline">Export</span>
                     </button>
                     {exportTooltip.rendered && <Tooltip label="Export" open={exportTooltip.open} pos={exportTooltip.pos} onlyWhenCompact />}
                   </div>
                   <div className="relative">
-                    <button type="button" ref={refreshButtonRef} onClick={fetchData} aria-label="Refresh Data" {...refreshTooltip.handlers} className={REFRESH_ICON_BUTTON}>
-                      <RefreshCw size={16} className={spinning ? 'animate-spin' : ''} />
+                    <button type="button" ref={refreshButtonRef} onClick={() => fetchData()} aria-label="Refresh Data" {...refreshTooltip.handlers} className={REFRESH_ICON_BUTTON}>
+                      <RefreshCw size={13} className={spinning ? 'animate-spin' : ''} />
                     </button>
                     {refreshTooltip.rendered && <Tooltip label="Refresh Data" open={refreshTooltip.open} pos={refreshTooltip.pos} />}
                   </div>
@@ -1576,7 +1673,7 @@ export default function SendMoneyTopUpPage() {
                       {...columnsTooltip.handlers}
                       className={ICON_ONLY_BUTTON}
                     >
-                      <Columns3 size={16} />
+                      <Columns3 size={13} />
                     </button>
                     {columnsTooltip.rendered && <Tooltip label="Customize Columns" open={columnsTooltip.open} pos={columnsTooltip.pos} />}
                     <ColumnsDropdown
@@ -1593,7 +1690,16 @@ export default function SendMoneyTopUpPage() {
               )}
             </div>
             <div className="hidden h-1.5 shrink-0 sm:block" />
+            {/* Nested lighter-bordered box wrapping just the table — copied
+                verbatim from CashGo Daily Target's own inner table div
+                (rounded-[10px] border-[#EFF1F4]), which wraps only its
+                <table>, nothing else. */}
+            <div className="flex-1 flex flex-col min-h-0 rounded-[10px] border border-[#EFF1F4] overflow-hidden dark:border-[#1A1E29]">
             <div className="relative hidden flex-1 min-h-0 sm:block">
+            {/* Overlay, not in-flow — centers on this outer (bounded,
+                non-scrolling) container instead of the table's own
+                horizontally-scrollable content width. */}
+            {loading && <TableLoadingSpinner overlay />}
             <div ref={tableScrollRef} className="dt-scroll h-full overflow-y-auto overflow-x-auto">
               <table className="w-full table-fixed text-sm" style={{ minWidth: TABLE_MIN_WIDTH_PX }}>
                 <colgroup>
@@ -1607,21 +1713,21 @@ export default function SendMoneyTopUpPage() {
                     <col key={col.key} style={{ width: `${colWidthsPx[col.key]}px` }} />
                   ))}
                 </colgroup>
-                <thead className={`sticky top-0 z-[50] bg-[#FAFAFB] dark:bg-[#252528] border-b border-[#E2E8F0] dark:border-[#3a3a3d] transition-shadow duration-150 ease-out ${
+                <thead className={`sticky top-0 z-[50] bg-[#FAFAFB] dark:bg-[#0E1119] border-b border-[#E2E8F0] dark:border-[#262B38] transition-shadow duration-150 ease-out ${
                   isScrolled ? 'shadow-[0_2px_4px_rgba(15,23,42,0.1)] dark:shadow-[0_2px_4px_rgba(0,0,0,0.35)]' : ''
                 }`}>
-                  <tr className="h-[48px]">
-                    <th style={{ width: '44px' }} className="px-0">
+                  <tr className="h-[32px]">
+                    <th style={{ width: '44px' }} className="px-0 text-[12px] font-semibold text-[#475569] dark:text-[#9CA3AF]">
                       <div className="flex items-center justify-center">
                         {loading ? (
-                          <div className="h-3.5 w-3.5 dt-skeleton rounded" />
+                          <div className="h-[11px] w-[11px] dt-skeleton rounded" />
                         ) : (
                           <input
                             type="checkbox"
                             aria-label="Select all rows on this page"
                             checked={allOnPageSelected}
                             onChange={toggleSelectAllOnPage}
-                            className="h-3.5 w-3.5 cursor-pointer"
+                            className="h-[11px] w-[11px] cursor-pointer"
                           />
                         )}
                       </div>
@@ -1630,18 +1736,27 @@ export default function SendMoneyTopUpPage() {
                       <th
                         key={col.key}
                         style={{ width: `${colWidthsPx[col.key]}px` }}
-                        className={headerCellClasses(col.align, 'px-4')}>
+                        className={headerCellClasses(col.align, col.align === 'right' ? 'pl-[8px] pr-[28px]' : 'px-[8px]')}>
                         {/* Header shimmers along with the body during
                             loading, per explicit instruction — reverses the
                             earlier "headers are never placeholders" spec. */}
                         {loading ? (
                           <div
-                            className={`h-3 w-3/5 max-w-[72px] dt-skeleton rounded-md ${
+                            className={`h-[10px] w-3/5 max-w-[58px] dt-skeleton rounded-md ${
                               col.align === 'right' ? 'ml-auto' : col.align === 'center' ? 'mx-auto' : ''
                             }`}
                           />
                         ) : !col.sortable ? (
-                          <span>{col.label}</span>
+                          // normal-case override: browsers reset
+                          // text-transform to none on <button> by default,
+                          // so every OTHER (sortable) header already loses
+                          // the inherited `uppercase` from headerCellClasses
+                          // and falls back to its label's own literal case
+                          // ("Brand", not "BRAND"). This plain <span> has no
+                          // such reset, so it would otherwise be the only
+                          // header actually rendering uppercase ("ACTION")
+                          // — this keeps it visually matching the rest.
+                          <span className="normal-case">{col.label}</span>
                         ) : (
                           <button
                             type="button"
@@ -1657,7 +1772,18 @@ export default function SendMoneyTopUpPage() {
                               col.align === 'right' ? 'justify-end' : col.align === 'center' ? 'justify-center' : 'justify-start'
                             }`}
                           >
-                            {col.align === 'center' ? (
+                            {col.align === 'center' || col.align === 'right' ? (
+                              // Icon is taken out of flex layout (absolute,
+                              // not a flex child) and floats immediately
+                              // after the word — same visual spot it's
+                              // always been in, never reordered. The header
+                              // cell reserves extra right padding (see
+                              // headerCellClasses call above) so the icon
+                              // has real room to sit in without touching the
+                              // next column; the word alone determines the
+                              // button's own right edge, which now lines up
+                              // with the data below it (same reserved
+                              // padding is mirrored on the data cell).
                               <span className="relative inline-flex items-center">
                                 {col.label}
                                 <span className="absolute left-full ml-1.5 flex items-center">
@@ -1677,43 +1803,35 @@ export default function SendMoneyTopUpPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {loading ? Array.from({ length: 11 }).map((_, i) => (
-                    <tr key={i} className="h-[52px] border-b border-[#ECEFF3] last:border-0 dark:border-[#2f2f32]">
-                      <td />
-                      {visibleColumns.map((col) => renderSkeletonCell(col, i))}
-                    </tr>
-                  )) : pagedRows.length > 0 ? pagedRows.map((row, i) => {
+                  {loading ? (
+                    // Empty — the loading indicator is the overlay spinner
+                    // on the outer container above, not row content here.
+                    null
+                  ) : pagedRows.length > 0 ? pagedRows.map((row, i) => {
                     const isChecked = selectedIds.has(row._id);
                     return (
                       <tr
                         key={i}
-                        tabIndex={0}
-                        onClick={() => toggleRowSelection(row._id)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            toggleRowSelection(row._id);
-                          }
-                        }}
                         aria-selected={isChecked}
-                        className={`h-[52px] cursor-pointer border-b border-[#ECEFF3] last:border-0 dark:border-[#2f2f32] transition-colors duration-150 ease-out focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#2563EB] ${
+                        className={`dt-row-stagger-in h-[36px] border-b border-[#ECEFF3] last:border-0 dark:border-[#1A1E29] transition-colors duration-150 ease-out ${
                           isChecked
                             ? 'bg-[rgba(79,70,229,0.08)] dark:bg-[rgba(129,140,248,0.12)]'
                             : 'hover:bg-black/[0.02] dark:hover:bg-white/[0.025]'
                         }`}
+                        style={{ '--stagger-delay': `${Math.min(i, 12) * 30}ms` } as CSSProperties}
                       >
-                        <td onClick={(event) => event.stopPropagation()}>
+                        <td>
                           <div className="flex items-center justify-center">
                             <input
                               type="checkbox"
                               aria-label={`Select row for ${row.agentName}`}
                               checked={isChecked}
                               onChange={() => toggleRowSelection(row._id)}
-                              className="h-3.5 w-3.5 cursor-pointer"
+                              className="h-[11px] w-[11px] cursor-pointer"
                             />
                           </div>
                         </td>
-                        {visibleColumns.map((col) => renderCell(row, col.key, setEditingRow, searchTerm))}
+                        {visibleColumns.map((col) => renderCell(row, col.key, setEditingRow, setDeletingRow, searchTerm))}
                       </tr>
                     );
                   }) : !loading && (
@@ -1737,16 +1855,14 @@ export default function SendMoneyTopUpPage() {
             <div className="flex-1 min-h-0 overflow-y-auto sm:hidden">
               <div className="flex flex-col gap-2 p-3">
                 {loading ? (
-                  Array.from({ length: 8 }).map((_, i) => (
-                    <div key={i} className="rounded-xl border border-border bg-white p-3.5 dark:bg-[#2a2a2d]">
-                      <div className="h-4 w-2/3 animate-pulse rounded-md bg-slate-200 dark:bg-slate-700" />
-                      <div className="mt-2 h-3 w-1/3 animate-pulse rounded-md bg-slate-200 dark:bg-slate-700" />
-                      <div className="mt-3 h-6 w-1/2 animate-pulse rounded-md bg-slate-200 dark:bg-slate-700" />
-                    </div>
-                  ))
+                  <TableLoadingSpinner minHeight={8 * 78} />
                 ) : pagedRows.length > 0 ? (
                   pagedRows.map((row, i) => (
-                    <div key={i} className="rounded-xl border border-border bg-white p-3.5 dark:bg-[#2a2a2d]">
+                    <div
+                      key={i}
+                      className="dt-row-stagger-in rounded-xl border border-border bg-white p-3.5 dark:bg-[#12151D]"
+                      style={{ '--stagger-delay': `${Math.min(i, 12) * 30}ms` } as CSSProperties}
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p className="truncate text-sm font-bold text-foreground">{row.agentName}</p>
@@ -1766,9 +1882,10 @@ export default function SendMoneyTopUpPage() {
                 )}
               </div>
             </div>
+            </div>
 
             {!loading && (
-              <TableFooter
+              <CompactTableFooter
                 recordCountText={
                   sortedRows.length === 0
                     ? 'Showing 0 of 0 Records'
@@ -1784,14 +1901,17 @@ export default function SendMoneyTopUpPage() {
                 variant="premium"
               />
             )}
-          </DataTable>
+          </div>
         )}
+        </div>
       </main>
 
       <RecordFormModal
         isOpen={editingRow !== null}
         onClose={() => setEditingRow(null)}
+        onSave={handleEditSave}
         title="Edit Top Up Record"
+        subtitle="Brand follows the agent automatically and can't be changed here."
         fields={topupRecordFields}
         initialValues={editingRow ? {
           brand: matchOptionCaseInsensitive(editingRow.brand, SETTLEMENT_BRAND_OPTIONS),
@@ -1803,29 +1923,33 @@ export default function SendMoneyTopUpPage() {
           type: editingRow.type,
           date: formatDateDisplay(editingRow.date),
         } : {}}
-        primaryButtonClassName="bg-[color:var(--product-accent)] hover:opacity-90"
+        primaryButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
         dataProduct="sendmoney"
       />
 
       <RecordFormModal
         isOpen={newRecordOpen}
         onClose={() => setNewRecordOpen(false)}
+        onSave={handleCreateSave}
         title="New Top Up Record"
         fields={topupRecordFields}
         initialValues={{}}
-        primaryButtonClassName="bg-[color:var(--product-accent)] hover:opacity-90"
+        primaryButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
         dataProduct="sendmoney"
       />
 
       <BulkImportModal
         isOpen={bulkImportOpen}
         onClose={() => setBulkImportOpen(false)}
+        onImported={fetchData}
+        importApiBasePath="/api/v2/import/topup"
+        product="sendmoney"
         moduleLabel="Top Up Records"
         templateModule="topup"
         moduleKind="topup"
-        accentButtonClassName="bg-[color:var(--product-accent)] hover:opacity-90"
+        accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
         dataProduct="sendmoney"
-        brandOptions={SETTLEMENT_BRAND_OPTIONS}
+        brandOptions={uploadBrandOptions}
         walletOptions={SENDMONEY_WALLET_OPTIONS}
         agentRoster={openingAgentNames}
         typeOptions={TOPUP_TYPE_OPTIONS}
@@ -1837,8 +1961,27 @@ export default function SendMoneyTopUpPage() {
         onApply={handleBulkEditApply}
         selectedCount={selectedIds.size}
         walletOptions={SENDMONEY_WALLET_OPTIONS}
-        primaryButtonClassName="bg-[color:var(--product-accent)] hover:opacity-90"
+        primaryButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
         dataProduct="sendmoney"
+      />
+
+      <ConfirmDeleteModal
+        isOpen={deletingRow !== null}
+        onClose={() => setDeletingRow(null)}
+        onConfirm={handleConfirmDelete}
+        title="Delete Top Up Record"
+        subject={deletingRow ? `${deletingRow.agentName.toUpperCase()}'s ${displayNum(deletingRow.amount)} top up on ${formatDateDisplay(deletingRow.date)}` : ''}
+        primaryButtonClassName="bg-rose-600 hover:bg-rose-700"
+        dataProduct="sendmoney"
+      />
+
+      <ConfirmDeleteModal
+        isOpen={bulkDeleteCount > 0}
+        onClose={() => setBulkDeleteCount(0)}
+        onConfirm={handleConfirmBulkDelete}
+        title="Delete Selected"
+        subject={`${bulkDeleteCount} selected top up record${bulkDeleteCount === 1 ? '' : 's'}`}
+        primaryButtonClassName="bg-rose-600 hover:bg-rose-700"
       />
     </div>
   );

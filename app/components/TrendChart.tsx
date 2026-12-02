@@ -17,6 +17,10 @@ type TrendChartProps = {
   seriesDefs: TrendSeriesDef[]; // stacking order = ramp order, index 0 = fullest opacity
   weekData: TrendPoint[]; // 7 points: 7 full days of history (today excluded — partial/in-progress)
   monthData: TrendPoint[]; // 30 points: 30 full days of history
+  // Plot area height in px. Optional, defaults to 280 (the original,
+  // unchanged value) — pages that want a more compact chart pass a smaller
+  // number rather than this component picking a size for everyone.
+  chartHeight?: number;
 };
 
 type PlotPoint = TrendPoint & { visibleTotal: number };
@@ -57,22 +61,31 @@ function TrendXAxisTick({ x, y, payload }: { x?: number; y?: number; payload?: {
 function TrendTooltip({ active, payload, seriesDefs }: { active?: boolean; payload?: Array<{ payload: PlotPoint }>; seriesDefs: TrendSeriesDef[] }) {
   if (!active || !payload || payload.length === 0) return null;
   const point = payload[0].payload;
+  // A wallet with no quota that day shows as 0 — dropped from the tooltip
+  // entirely rather than a "—" line (per explicit instruction). When every
+  // series is 0, the whole breakdown collapses into one "No Quota" line
+  // instead of a header + a stack of dropped rows.
+  const activeSeries = seriesDefs.filter((def) => (point.series[def.key] ?? 0) > 0);
+  if (activeSeries.length === 0) {
+    return (
+      <div className="rounded-lg border border-[#e5e5e7] bg-white px-3 py-2 text-[11px] shadow-md dark:border-[#3a3a3d] dark:bg-[#2a2a2d]">
+        <p className="font-bold text-slate-900 dark:text-white">{point.tooltipLabel} — No Quota</p>
+      </div>
+    );
+  }
   return (
     <div className="rounded-lg border border-[#e5e5e7] bg-white px-3 py-2 text-[11px] shadow-md dark:border-[#3a3a3d] dark:bg-[#2a2a2d]">
       <p className="mb-1.5 font-bold text-slate-900 dark:text-white">{point.tooltipLabel} · {fmtAmount(point.visibleTotal)}</p>
-      {seriesDefs.map((def) => {
-        const value = point.series[def.key] ?? 0;
-        return (
-          <p key={def.key} className="text-slate-600 dark:text-slate-300">
-            {def.label} {value > 0 ? fmtAmount(value) : '—'}
-          </p>
-        );
-      })}
+      {activeSeries.map((def) => (
+        <p key={def.key} className="text-slate-600 dark:text-slate-300">
+          {def.label} {fmtAmount(point.series[def.key])}
+        </p>
+      ))}
     </div>
   );
 }
 
-export default function TrendChart({ title, seriesDefs, weekData, monthData }: TrendChartProps) {
+export default function TrendChart({ title, seriesDefs, weekData, monthData, chartHeight = 280 }: TrendChartProps) {
   const [period, setPeriod] = useState<'week' | 'month'>('week');
   const [visibleSeries, setVisibleSeries] = useState<Record<string, boolean>>(
     () => Object.fromEntries(seriesDefs.map((s) => [s.key, true]))
@@ -172,7 +185,7 @@ export default function TrendChart({ title, seriesDefs, weekData, monthData }: T
             <button
               onClick={() => setPeriod('week')}
               className={`whitespace-nowrap rounded-md px-3 py-1 text-[10px] font-medium ${
-                period === 'week' ? 'bg-[color:var(--product-accent)] text-white' : 'text-muted-foreground hover:text-foreground'
+                period === 'week' ? 'bg-[color:var(--ui-accent)] text-white' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               7D
@@ -180,7 +193,7 @@ export default function TrendChart({ title, seriesDefs, weekData, monthData }: T
             <button
               onClick={() => setPeriod('month')}
               className={`whitespace-nowrap rounded-md px-3 py-1 text-[10px] font-medium ${
-                period === 'month' ? 'bg-[color:var(--product-accent)] text-white' : 'text-muted-foreground hover:text-foreground'
+                period === 'month' ? 'bg-[color:var(--ui-accent)] text-white' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               30D
@@ -206,7 +219,7 @@ export default function TrendChart({ title, seriesDefs, weekData, monthData }: T
                   className="h-2 w-2 rounded-full"
                   style={
                     isOn
-                      ? { background: 'var(--product-accent)', opacity: rampOpacity }
+                      ? { background: 'var(--ui-accent)', opacity: rampOpacity }
                       : { background: 'transparent', border: '1.5px solid var(--muted-foreground)' }
                   }
                 />
@@ -219,7 +232,7 @@ export default function TrendChart({ title, seriesDefs, weekData, monthData }: T
 
       {/* Chart — 7D: no Y-axis, every bar labeled. 30D: minimal 3-tick Y-axis,
           only the peak day labeled, dashed 30-day average line. */}
-      <div className="h-[280px] select-none px-3 py-4 pt-6">
+      <div className="select-none px-3 py-4 pt-6" style={{ height: chartHeight }}>
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={chartData} margin={{ top: 20, right: 0, left: 0, bottom: 0 }}>
             <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="4 4" />
@@ -253,7 +266,7 @@ export default function TrendChart({ title, seriesDefs, weekData, monthData }: T
               // END of the stack, reversing the visual arrangement after an
               // untick/tick cycle.
               return (
-                <Bar key={def.key} dataKey={`series.${def.key}`} stackId="trend" fill="var(--product-accent)" maxBarSize={40} radius={isTopmost ? [3, 3, 0, 0] : undefined}>
+                <Bar key={def.key} dataKey={`series.${def.key}`} stackId="trend" fill="var(--ui-accent)" maxBarSize={40} radius={isTopmost ? [3, 3, 0, 0] : undefined}>
                   {chartData.map((point, idx) => (
                     <Cell key={idx} fillOpacity={rampOpacity} />
                   ))}

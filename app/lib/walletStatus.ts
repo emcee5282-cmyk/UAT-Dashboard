@@ -72,7 +72,7 @@ export const DEFAULT_WALLET_REMARK_ENTRY: WalletRemarkEntry = {
 
 // Cashout-only. '' = no Main Reason set — a real, displayable "unset"
 // state, same convention as WalletStatusValue's own ''.
-export type MainReason = 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Others' | '';
+export type MainReason = 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Locked Wallet - Reported by Member' | 'Others' | '';
 export type ClosureType = 'Temporary Close' | 'Permanent Close' | '';
 // Descriptive only — per explicit instruction, does NOT touch the wallet's
 // real Deposit/Withdrawal capability (still 100% computed from live
@@ -185,7 +185,7 @@ function normalizeWalletStatusValue(raw: string): WalletStatusValue {
   return '';
 }
 
-const MAIN_REASON_VALUES: MainReason[] = ['Closed by Operations', 'High Running Balance', 'Reduce as per Leader', 'Wallet Issue', 'Blocked by Wallet Office', 'Others'];
+const MAIN_REASON_VALUES: MainReason[] = ['Closed by Operations', 'High Running Balance', 'Reduce as per Leader', 'Wallet Issue', 'Blocked by Wallet Office', 'Locked Wallet - Reported by Member', 'Others'];
 function normalizeMainReason(raw: string): MainReason {
   const trimmed = raw.trim();
   const match = MAIN_REASON_VALUES.find((v) => v.toLowerCase() === trimmed.toLowerCase());
@@ -585,8 +585,6 @@ export type WalletSettingsUpdate = {
   closureType: ClosureType;
   affectedServices: AffectedService[];
   minimumAmountCanTake: number | null;
-  balanceLimitOverride: number | null;
-  scheduleOverride: ScheduleOverride;
 };
 
 // Single-wallet save for the unified Edit Wallet Settings modal — reads
@@ -638,11 +636,18 @@ async function updateWalletSettings(
     const existingRows = rows.data.values ?? [];
     const rowOffset = existingRows.findIndex((row) => String(row[0] ?? '').trim().toUpperCase() === normalizedShop);
     const sheetRow = rowOffset !== -1 ? rowOffset + 2 : existingRows.length + 2;
+    // Balance Limit and Schedule columns are both left blank on every
+    // single-wallet save now — neither is staff-editable anymore (Daily
+    // Limit always reads the Balance Limit upload's own real per-wallet
+    // "DP Limit" cell, Schedule is derived from that same upload's own
+    // Group text — see both Wallet Status pages' own dailyLimit/schedule
+    // computation). Column positions are kept as-is (not removed) so
+    // nothing shifts into the wrong Sheet column.
     const newRow = [
       shopName, update.mainReason, update.closureType, update.affectedServices.join(','),
       update.minimumAmountCanTake === null ? '' : String(update.minimumAmountCanTake),
-      update.balanceLimitOverride === null ? '' : String(update.balanceLimitOverride),
-      update.scheduleOverride,
+      '',
+      '',
     ];
     data.push({ range: `${SHEET_TITLE}!${overridesStartCol}${sheetRow}:${overridesEndCol}${sheetRow}`, values: [newRow] });
   }

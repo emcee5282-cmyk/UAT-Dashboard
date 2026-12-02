@@ -95,7 +95,7 @@ export default function SearchableCombobox({
   return (
     <div className="relative">
       <div
-        className={`flex h-10 items-center gap-2 rounded-lg border bg-white px-3 transition-colors focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20 dark:bg-[#1c1c1e] ${
+        className={`flex h-10 items-center gap-2 rounded-[10px] border bg-white px-3.5 transition-colors focus-within:border-[color:var(--ui-accent)] focus-within:ring-2 focus-within:ring-[color:var(--ui-accent-soft)] dark:bg-[#1c1c1e] ${
           error ? 'border-rose-400' : 'border-border'
         } ${disabled ? 'opacity-50' : ''}`}
       >
@@ -107,6 +107,9 @@ export default function SearchableCombobox({
           aria-expanded={open}
           aria-autocomplete="list"
           aria-controls={id ? `${id}-listbox` : undefined}
+          // Our own listbox is the only suggestion list — stop the browser's
+          // saved-entries popup from opening on top of it.
+          autoComplete="off"
           disabled={disabled}
           value={query}
           placeholder={placeholder}
@@ -204,7 +207,7 @@ export default function SearchableCombobox({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => selectOption(option)}
               className={`flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-[13px] transition-colors ${
-                i === highlightIndex ? 'bg-[#EFF6FF] text-[#2563EB] dark:bg-[#1e2a3d] dark:text-[#60a5fa]' : 'text-foreground hover:bg-muted'
+                i === highlightIndex ? 'bg-[color:var(--ui-accent-soft)] text-[color:var(--ui-accent)]' : 'text-foreground hover:bg-muted'
               }`}
             >
               {option}
