@@ -20,7 +20,8 @@ import { sendTicketAcks } from '@/app/lib/ticketAckClient';
 import { postWithTimeout, prepareImage, uploadTicketImage, validateImagePick, type PreparedImage } from '@/app/lib/ticketImageUpload';
 import { I, Svg } from './icons';
 import { useI18n } from './i18n';
-import { markTicketReadLocal, refreshTicketRow, useShops, type TicketRow, type TicketStatus } from './store';
+import { markTicketReadLocal, refreshTicketRow, useListLastMessageId, useShops, type TicketRow, type TicketStatus } from './store';
+import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { popLayer, pushLayer } from './backStack';
 import { useAgent } from './AgentShell';
 import { ISSUES, REPLACE_REASONS, StatusBadge, isClosed, sentAt, ticketIconOf, timeOf } from './ticketDisplay';
@@ -195,21 +196,38 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     Promise.all([loadTicket(id, ctrl.signal), loadNewer(id, ctrl.signal)]).catch((e) => {
       if ((e as Error)?.name !== 'AbortError') setLoadErr(true);
     });
-    const t = setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      loadTicket(id).catch(() => {});
-      loadNewer(id).catch(() => {});
-    }, POLL_MS);
     const c = setInterval(() => setNow(Date.now()), 30000);
     return () => {
       ctrl.abort();
-      clearInterval(t);
       clearInterval(c);
     };
   }, [id, open, loadTicket, loadNewer]);
 
   const messages = useMemo(() => thread?.messages ?? [], [thread]);
   const newestId = messages.length ? messages[messages.length - 1].id : 0;
+
+  // Keep the open chat in step with the badges/dots:
+  // - same visibility-aware polling as the list (runs at once when the app
+  //   returns to the foreground — after a long idle the chat no longer waits
+  //   up to a full interval while the badge already shows);
+  // - and fetch immediately whenever the list knows a newer message for this
+  //   ticket than the chat holds.
+  const openRef = useRef(open);
+  useEffect(() => {
+    openRef.current = open;
+  });
+  useVisibilityPolling(() => {
+    const tid = idRef.current;
+    if (!openRef.current || tid == null) return;
+    loadTicket(tid).catch(() => {});
+    loadNewer(tid).catch(() => {});
+  }, POLL_MS);
+  const listLastId = useListLastMessageId(open ? id : null);
+  useEffect(() => {
+    if (!open || id == null || !thread || listLastId <= newestId) return;
+    loadNewer(id).catch(() => {});
+    loadTicket(id).catch(() => {});
+  }, [open, id, thread, listLastId, newestId, loadNewer, loadTicket]);
 
   /* ---------- scrolling ---------- */
   const toBottom = () => {

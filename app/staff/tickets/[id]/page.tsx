@@ -503,11 +503,19 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   // Only messages newer than the newest we hold (polling, after actions).
   const loadNewer = useCallback(() => {
     const newest = messagesRef.current.at(-1)?.id;
-    if (newest == null || newerInFlight.current) return Promise.resolve();
+    if (newerInFlight.current) return Promise.resolve();
     newerInFlight.current = true;
-    return getJson(`/api/tickets/${ticketId}/messages?after_id=${newest}`)
+    // An empty thread (fresh ticket — the leader's details live on the ticket,
+    // not as a message) has no id to page after: ask for the first page, so
+    // the leader's first reply shows here without a reload.
+    const url = newest == null ? `/api/tickets/${ticketId}/messages?limit=${PAGE_SIZE}` : `/api/tickets/${ticketId}/messages?after_id=${newest}`;
+    return getJson(url)
       .then((data) => {
         const incoming = (data?.messages ?? []) as Message[];
+        if (newest == null && data) {
+          hasMoreRef.current = Boolean(data.has_more);
+          setHasMore(Boolean(data.has_more));
+        }
         if (incoming.length === 0) return;
         const known = new Set(messagesRef.current.map((m) => m.id));
         if (incoming.some((m) => !known.has(m.id))) {

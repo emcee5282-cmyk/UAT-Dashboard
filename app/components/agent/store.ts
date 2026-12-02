@@ -255,3 +255,17 @@ export function loadShops(): Promise<void> {
 /* ---------------- cross-tab actions ---------------- */
 // Set before router.push('/tickets'); the Tickets tab consumes it on mount.
 export const pendingAction = { openTicket: null as number | null, openNew: false, flash: null as number | null };
+
+// Newest message id the ticket list knows for one ticket (any loaded list).
+// The open chat uses it to fetch right away when a badge/dot appears, so the
+// indicator never shows before the message itself.
+export function useListLastMessageId(id: number | null): number {
+  const s = useStore(ticketState, ticketState.get());
+  if (id == null) return 0;
+  let best = 0;
+  for (const list of s.lists.values()) {
+    const row = list.rows?.find((r) => r.id === id);
+    if (row?.lastMessageId && row.lastMessageId > best) best = row.lastMessageId;
+  }
+  return best;
+}
