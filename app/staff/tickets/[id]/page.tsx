@@ -1437,6 +1437,8 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                   <DetailRow label="Team" value={teamLabel(ticket)} />
                   <DetailRow label="Type" value={TITLE_LABEL[ticket.title]} />
                   {ticket.title === 'agent_concern' && <DetailRow label="Issue" value={ticket.issueType ?? '−'} />}
+                  {/* Shop replacement reason (agent app form; older tickets have none) */}
+                  {ticket.title === 'shop_replacement' && ticket.issueType && <DetailRow label="Reason" value={ticket.issueType} />}
                   {(ticket.title === 'topup_request' || ticket.title === 'settlement_request') && (
                     <>
                       <DetailRow label="Wallet" value={ticket.requestWallet ?? '−'} />

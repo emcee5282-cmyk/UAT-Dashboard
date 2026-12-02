@@ -9,6 +9,7 @@ import { classifyTicketPriority } from '@/app/lib/ticketPriorityClassifier';
 import { REQUEST_TITLES, REQUEST_WALLETS, isRequestTitle, parseRequestAmount } from '@/app/lib/leaderRequests';
 import { CLOSED_TICKET_STATUSES, LEADER_HIDDEN_KINDS, leaderFacingMessageText, leaderFacingStatus } from '@/app/lib/ticketKinds';
 import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
+import { isPagingRequest, leaderTicketsPage } from '@/app/lib/leaderTicketsPage';
 
 const PRIORITY_RANK = { urgent: 0, moderate: 1, normal: 2 } as const;
 
@@ -35,6 +36,8 @@ type CreateTicketBody = {
 };
 
 const VALID_TITLES = ['agent_concern', 'shop_replacement', 'adding_new_account', ...REQUEST_TITLES];
+// Shop replacement reasons (agent app New ticket form).
+const SHOP_REPLACEMENT_REASONS = ['eWallet issue', 'Agent request'] as const;
 const VALID_DURATIONS = ['day_shift', '24_hours'];
 
 // Confirms every id actually belongs to this leader's own agent pool before
@@ -72,6 +75,12 @@ export async function GET(request: NextRequest) {
   const db = getDb();
   const isStaffQueue = !can(session.permissions, 'tickets.raise');
   const visibleTitles = queueTitlesFor(session.permissions);
+
+  // Additive paging mode for the leader agent app (?limit / ?since) — see
+  // app/lib/leaderTicketsPage.ts. Without those params nothing changes.
+  if (!isStaffQueue && isPagingRequest(request.nextUrl.searchParams)) {
+    return NextResponse.json(await leaderTicketsPage(session.userId, request.nextUrl.searchParams), { headers: { 'Cache-Control': 'no-store' } });
+  }
 
   let rows: (typeof tickets.$inferSelect & { leaderName?: string | null; submittedByUsername?: string | null; assigneeName?: string | null; teamReaderName?: string | null })[];
   if (isStaffQueue) {
@@ -302,12 +311,19 @@ export async function POST(request: NextRequest) {
     if (!(await idsBelongToLeader(shopIds, session.leaderId))) {
       return NextResponse.json({ error: 'One or more shops are not in your roster.' }, { status: 403 });
     }
+    // Additive: optional replacement reason (agent app makes it required),
+    // stored in the existing issue_type column like Agent concern's issue.
+    const reasonRaw = (body.issueType ?? '').toString().trim();
+    if (reasonRaw && !(SHOP_REPLACEMENT_REASONS as readonly string[]).includes(reasonRaw)) {
+      return NextResponse.json({ error: 'Invalid replacement reason.' }, { status: 400 });
+    }
+    const issueType = reasonRaw || null;
 
     const db = getDb();
     const priority = classifyTicketPriority(null, details);
     const [created] = await db
       .insert(tickets)
-      .values({ title, shopIds, details, priority, prioritySource: 'rule', createdBy: session.userId })
+      .values({ title, shopIds, issueType, details, priority, prioritySource: 'rule', createdBy: session.userId })
       .returning();
     return NextResponse.json({ ticket: created }, { headers: { 'Cache-Control': 'no-store' } });
   }

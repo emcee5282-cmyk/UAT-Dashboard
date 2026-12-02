@@ -1,0 +1,43 @@
+/* Agent app container (hand-written; the design itself lives in the
+   generated agent-design.css). The design scrolls the window, but the
+   root layout's <body> is overflow-hidden, so .agent-app is the full-
+   viewport scroll container instead and .agent-page is the design's
+   480px body column. */
+.agent-app{
+  --ag-ff:var(--font-inter),var(--font-bengali),system-ui,sans-serif;
+  position:relative;flex:1;width:100%;height:100dvh;overflow-y:auto;overflow-x:hidden;
+  font-family:var(--ag-ff);background:var(--bg);color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+}
+.agent-app.locked{overflow:hidden}
+.agent-app .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.agent-app .ag-loading,.agent-app .ag-error{padding:32px 16px;text-align:center;font-size:13px;color:var(--faint)}
+.agent-app .ag-error{color:var(--tx-red)}
+.agent-app .m.sending{opacity:.6}
+.agent-app .m.failed{opacity:1;outline:1.5px solid var(--urgent)}
+.agent-app .m .mt button{border:0;background:none;color:inherit;font:600 10.5px var(--ag-ff);text-decoration:underline;padding:0;margin-left:6px}
+.agent-app .td-err{flex:none;padding:6px 14px 0;font-size:12px;color:var(--tx-red);text-align:center}
+.agent-app .b-rejected{background:var(--t-red);color:var(--tx-red)}
+.agent-app .sum-row .rej{background:var(--t-red);color:var(--tx-red)}
+/* Balance skeleton / "loading more" row — same .shop card geometry */
+.agent-app .sk{display:block;height:13px;border-radius:6px;background:var(--fill);animation:ag-sk 1.2s ease-in-out infinite}
+.agent-app .sk-more{display:flex;justify-content:center}
+@keyframes ag-sk{50%{opacity:.5}}
+/* Chat paging: older-messages spinner (zero-height, never shifts content),
+   no browser scroll anchoring (prepend keeps position manually), and the
+   "New message ↓" pill above the composer. Colors/radii from the design's
+   own tokens (.sys pill / brand). */
+.agent-app .td-body{overflow-anchor:none;position:relative}
+.agent-app .td-older{position:sticky;top:0;height:0;z-index:2;display:flex;justify-content:center;overflow:visible}
+.agent-app .td-spin{margin-top:6px;width:22px;height:22px;flex:none;border-radius:50%;border:2.5px solid var(--fill);border-top-color:var(--brand);background:var(--surface);animation:ag-spin .8s linear infinite}
+.agent-app .td-pill-host{flex:none;position:relative;height:0;z-index:3}
+.agent-app .td-newpill{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);height:30px;padding:0 12px;border:0;border-radius:999px;
+  background:var(--brand);color:#fff;font:600 12px var(--ag-ff);white-space:nowrap;box-shadow:0 6px 16px -6px rgba(91,75,245,.6)}
+.agent-app .ag-more{display:flex;justify-content:center;padding:12px 0}
+/* Header avatar (Account) — same 38px circle as the bell, the design's
+   profile-avatar colors; its dropdown reuses the notifications frame. */
+.agent-app .icon-btn.av{background:var(--t-blue);color:var(--tx-blue);font:700 13px var(--ag-ff);letter-spacing:.2px}
+.agent-app .acc-dd .np-list.acc{padding:12px 12px 14px}
+.agent-app .acc-dd .profile,.agent-app .acc-dd .grp,.agent-app .acc-dd .row{background:transparent}
+.agent-app .acc-dd .grp-lbl{margin:16px 4px 8px}
+.agent-app .acc-dd .logout{margin-top:16px}

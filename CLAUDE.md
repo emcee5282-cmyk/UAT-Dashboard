@@ -4,8 +4,8 @@
 
 ## Project Info
 - Location: C:\Users\ejboy\Desktop\dashbaord_project
-- Live site: https://uat-dashboard.vercel.app
-- Tech stack: Next.js 14, TypeScript, Tailwind CSS v4, Vercel, GitHub
+- Live site: https://mcwpay062026.com (self-hosted VPS; see scripts/DEPLOY.md). Vercel is no longer used.
+- Tech stack: Next.js 16, TypeScript, Tailwind CSS v4, Postgres (Drizzle), GitHub; hosted on a VPS (mcwpay062026.com)
 - Font: Inter (next/font/google) — NEVER use font-mono anywhere
 
 ## Pages
@@ -108,4 +108,4 @@
 
 ## Subagents (.claude/agents/) & Git Workflow
 - Subagents ONLY for major tasks (security audit, deep bug investigation) — NOT for regular edits/fixes. code-reader (haiku): unfamiliar code only. code-auditor (sonnet): before major deployments only. code-checker (sonnet): after major refactors only. ui-reviewer (sonnet): full UI audit sessions only. DEFAULT: skip all subagents for routine fixes, UI changes, column updates.
-- Git: edit locally → test on localhost:3000 → git add . → git commit → git push. Vercel auto-deploys after push (1-2 minutes).
+- Git: edit locally → test on localhost:3000 → git add . → git commit → git push. Deploy to mcwpay062026.com with scripts/DEPLOY.md (build locally + upload + pm2 restart).

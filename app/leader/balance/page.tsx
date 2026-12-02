@@ -1,200 +1,360 @@
 'use client';
 
-// Leader app → Balance: every shop under the signed-in leader plus a total
-// row. Data from /api/leader/balances (scoped server-side to the session's
-// own leader). Fetch on open + manual Refresh only — no auto-refresh.
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, RefreshCw, Search } from 'lucide-react';
-import LeaderBottomNav, { LEADER_NAV_PADDING } from '@/app/components/LeaderBottomNav';
-import { formatAmount } from '@/app/lib/leaderRequests';
+// Agent app → Balance (design #view-balance). Real data:
+// GET /api/leader/balances (scoped server-side to the session's own
+// leader).
+//
+// Performance (rosters run to ~6,000 shops):
+// - fetched once per tab open, cached in memory: reopening the tab renders
+//   from cache instantly and refreshes in the background without blanking;
+// - everything derivable is computed once per data load (sort by Agent WD,
+//   lowercase search keys, per-status chip counts, summary tiles);
+// - search runs over the FULL list in memory, debounced 150 ms;
+// - only 30 rows render at first; an IntersectionObserver sentinel after
+//   the last row appends the next 30 in one commit. Rows are memoized, so
+//   rows already on screen never re-render.
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import AgentShell from '@/app/components/agent/AgentShell';
+import { I, Svg } from '@/app/components/agent/icons';
+import { useI18n } from '@/app/components/agent/i18n';
+import { popLayer, pushLayer } from '@/app/components/agent/backStack';
+import type { AgentShopStatus } from '@/app/lib/agentShopStatus';
 
 type Row = {
   agentId: number;
   agentCode: string;
   product: 'cashout' | 'sendmoney';
   companyBalance: number;
-  openingBalance: number;
-  totalDp: number;
-  totalWd: number;
-  totalTopUp: number;
-  totalSettlement: number;
+  inside: number;
+  agentWd: number;
+  status: AgentShopStatus;
 };
-type Totals = Omit<Row, 'agentId' | 'agentCode' | 'product'>;
-type Data = { rows: Row[]; total: Totals; shopCount: number };
+type Data = { rows: Row[]; total: { companyBalance: number }; shopCount: number; lastUpdate: string | null };
+type Line = 'all' | 'cashout' | 'send';
+type St = 'all' | AgentShopStatus;
+type Item = { row: Row; key: string; line: Exclude<Line, 'all'> };
+type Counts = Record<Line, number>;
+type Derived = {
+  items: Item[]; // sorted by Agent WD, highest first
+  countsByStatus: Record<St, Counts>;
+  // Summary tiles per Status filter × line chip (All / Cashout / Send Money)
+  summary: Record<St, Record<Line, Summary>>;
+  lastUpdate: string | null;
+};
+type Summary = { disc: number; company: number; shops: number };
 
-const PAGE_SIZE = 50;
-const PRODUCT_LABEL: Record<Row['product'], string> = { cashout: 'Cashout', sendmoney: 'Send Money' };
-const PRODUCT_FILTERS = [
-  { value: 'all', label: 'All' },
-  { value: 'cashout', label: 'Cashout' },
-  { value: 'sendmoney', label: 'Send Money' },
-] as const;
+const PAGE = 30;
+const SEARCH_DEBOUNCE_MS = 150;
+const STATUSES: St[] = ['all', 'active', 'disconnected', 'disabled'];
 
-const fmt = (n: number) => (n === 0 ? '−' : formatAmount(n));
+// Whole BDT, like the design's sample figures.
+const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
 
-function Metric({ label, value, className = '' }: { label: string; value: number; className?: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-[11px] font-medium text-muted-foreground">{label}</p>
-      <p className={`break-words text-[13.5px] font-semibold tabular-nums ${className}`}>{fmt(value)}</p>
-    </div>
-  );
+function countLines(items: Item[]): Counts {
+  const c: Counts = { all: items.length, cashout: 0, send: 0 };
+  for (const it of items) c[it.line]++;
+  return c;
 }
 
-function Breakdown({ r }: { r: Totals }) {
-  return (
-    <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 sm:grid-cols-3">
-      <Metric label="Opening" value={r.openingBalance} />
-      <Metric label="Total DP" value={r.totalDp} className="text-emerald-600 dark:text-emerald-400" />
-      <Metric label="Total WD" value={r.totalWd} className="text-rose-600 dark:text-rose-400" />
-      <Metric label="Top Up" value={r.totalTopUp} className="text-teal-600 dark:text-teal-400" />
-      <Metric label="Settlement" value={r.totalSettlement} className="text-orange-600 dark:text-orange-400" />
-    </div>
-  );
+// Once per data load.
+function derive(d: Data): Derived {
+  const items: Item[] = d.rows
+    .map((row) => ({ row, key: row.agentCode.toLowerCase(), line: row.product === 'cashout' ? ('cashout' as const) : ('send' as const) }))
+    .sort((a, b) => b.row.agentWd - a.row.agentWd);
+  const countsByStatus = Object.fromEntries(
+    STATUSES.map((s) => [s, countLines(s === 'all' ? items : items.filter((it) => it.row.status === s))])
+  ) as Record<St, Counts>;
+  // Total discrepancy = Σ Agent WD; Company balance = Σ Company; Shops = count —
+  // for every Status filter × line chip, in one pass. (Status All + line All
+  // equals the API's own total/shopCount, which are the same row sums.)
+  const summary = Object.fromEntries(
+    STATUSES.map((s) => [s, { all: { disc: 0, company: 0, shops: 0 }, cashout: { disc: 0, company: 0, shops: 0 }, send: { disc: 0, company: 0, shops: 0 } }])
+  ) as Record<St, Record<Line, Summary>>;
+  for (const it of items) {
+    for (const s of ['all', it.row.status] as St[]) {
+      for (const l of ['all', it.line] as Line[]) {
+        const t = summary[s][l];
+        t.disc += it.row.agentWd;
+        t.company += it.row.companyBalance;
+        t.shops++;
+      }
+    }
+  }
+  return { items, countsByStatus, summary, lastUpdate: d.lastUpdate };
 }
+
+// Module-level: survives switching tabs (client navigation).
+let cache: Derived | null = null;
 
 export default function LeaderBalancePage() {
-  const [data, setData] = useState<Data | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [search, setSearch] = useState('');
-  const [product, setProduct] = useState<(typeof PRODUCT_FILTERS)[number]['value']>('all');
-  // "Show more" count, reset whenever the search/filter changes.
-  const filterKey = `${search}|${product}`;
-  const [shown, setShown] = useState({ key: filterKey, n: PAGE_SIZE });
-  const limit = shown.key === filterKey ? shown.n : PAGE_SIZE;
+  const { g } = useI18n();
+  const [data, setData] = useState<Derived | null>(cache);
+  const [error, setError] = useState(false);
+  const [line, setLine] = useState<Line>('all');
+  const [status, setStatus] = useState<St>('all');
+  const [qInput, setQInput] = useState('');
+  const [q, setQ] = useState('');
+  const [ddOpen, setDdOpen] = useState(false);
 
-  const fetchBalances = useCallback(
-    () =>
-      fetch('/api/leader/balances', { cache: 'no-store' })
-        .then((res) => (res.ok ? (res.json() as Promise<Data>) : Promise.reject()))
-        .then((d) => { setData(d); setError(null); })
-        .catch(() => setError('Could not load balances. Check your connection and tap Refresh.')),
-    []
-  );
+  // Fetch on open; with a cache this is a background refresh.
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/leader/balances', { cache: 'no-store' })
+      .then((r) => (r.ok ? (r.json() as Promise<Data>) : Promise.reject()))
+      .then((d) => {
+        cache = derive(d);
+        if (alive) setData(cache);
+      })
+      .catch(() => alive && setError(true));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
-    fetchBalances();
-  }, [fetchBalances]);
+    const t = setTimeout(() => setQ(qInput.trim().toLowerCase()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [qInput]);
 
-  function load() {
-    setLoading(true);
-    fetchBalances().finally(() => setLoading(false));
-  }
+  const closeDd = () => {
+    setDdOpen(false);
+    popLayer('dd');
+  };
+  useEffect(() => {
+    if (!ddOpen) return;
+    const h = () => closeDd();
+    document.addEventListener('click', h);
+    return () => document.removeEventListener('click', h);
+  }, [ddOpen]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return (data?.rows ?? []).filter((r) => (product === 'all' || r.product === product) && (!q || r.agentCode.toLowerCase().includes(q)));
-  }, [data, search, product]);
+  // Status + search over the full list (already sorted, so no re-sort).
+  const matched = useMemo(() => {
+    if (!data) return [];
+    if (status === 'all' && !q) return data.items;
+    return data.items.filter((it) => (status === 'all' || it.row.status === status) && (!q || it.key.includes(q)));
+  }, [data, status, q]);
+  const counts = useMemo<Counts>(() => (!data ? { all: 0, cashout: 0, send: 0 } : q ? countLines(matched) : data.countsByStatus[status]), [data, q, matched, status]);
+  const list = useMemo(() => (line === 'all' ? matched : matched.filter((it) => it.line === line)), [matched, line]);
+
+  // Back to the first 30 whenever the result set's filters change (not on
+  // a background refresh, which keeps the user's place).
+  const filterKey = `${line}|${status}|${q}`;
+  const [shown, setShown] = useState({ key: filterKey, n: PAGE });
+  if (shown.key !== filterKey) setShown({ key: filterKey, n: PAGE });
+  const n = shown.key === filterKey ? shown.n : PAGE;
+  const visible = useMemo(() => list.slice(0, n), [list, n]);
+  const more = list.length > n;
+
+  const header = (
+    <>
+      <label className="tk-search">
+        <Svg inner={I.search} sw={2.2} />
+        <input type="search" autoComplete="off" placeholder={g('search')} value={qInput} onChange={(e) => setQInput(e.target.value)} />
+      </label>
+      <div className="chip-row">
+        <div className="chips">
+          {(
+            [
+              ['all', 'all'],
+              ['cashout', 'cashout'],
+              ['send', 'sendMoney'],
+            ] as const
+          ).map(([k, key]) => (
+            <button
+              key={k}
+              className={`chip${line === k ? ' active' : ''}`}
+              onClick={(e) => {
+                setLine(k);
+                e.currentTarget.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+              }}
+            >
+              <span>{g(key)}</span> <span className="count">{data ? counts[k] : ''}</span>
+            </button>
+          ))}
+        </div>
+        <div className={`dd${ddOpen ? ' open' : ''}`}>
+          <button
+            className={`dd-btn${status !== 'all' ? ' on' : ''}`}
+            aria-haspopup="listbox"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (ddOpen) return closeDd();
+              setDdOpen(true);
+              pushLayer('dd', () => {
+                setDdOpen(false);
+                return true;
+              });
+            }}
+          >
+            <span>{status === 'all' ? g('status') : g(status)}</span>
+            <Svg inner={I.chevDown} size={12} sw={2.4} />
+          </button>
+          <div className="dd-menu" role="listbox">
+            {STATUSES.map((s) => (
+              <button
+                key={s}
+                className={`dd-opt${status === s ? ' active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setStatus(s);
+                  closeDd();
+                }}
+              >
+                {g(s)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </>
+  );
 
   return (
-    <div className="h-dvh w-full overflow-y-auto bg-background font-[Inter,sans-serif] text-foreground">
-      <div className={`mx-auto w-full max-w-2xl px-4 py-6 sm:px-8 ${LEADER_NAV_PADDING}`}>
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <h1 className="text-2xl font-bold">Balance</h1>
-          <button
-            type="button"
-            onClick={load}
-            disabled={loading}
-            aria-label="Refresh"
-            className="flex h-11 items-center gap-1.5 rounded-[10px] border border-border bg-card px-3.5 text-[13px] font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ui-accent)]"
-          >
-            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
-            Refresh
-          </button>
-        </div>
-
-        {error && (
-          <div className="mb-4 rounded-[9px] border border-rose-200 bg-rose-50 px-3 py-2.5 text-[12.5px] font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-400">{error}</div>
-        )}
-
-        {!data && !error && (
-          <div className="flex items-center justify-center py-16 text-muted-foreground">
-            <Loader2 size={20} className="animate-spin" />
+    <AgentShell tab="balance" title={g('balance')} headerExtra={header}>
+      <div className="summary">
+        <div className="tiles">
+          <div className="tile red">
+            <span>{g('totalDisc')}</span>
+            <b>{data ? fmt(data.summary[status][line].disc) : '–'}</b>
           </div>
-        )}
+          <div className="tile">
+            <span>{g('companyBal')}</span>
+            <b>{data ? fmt(data.summary[status][line].company) : '–'}</b>
+          </div>
+          <div className="tile">
+            <span>{g('shops')}</span>
+            <b>{data ? data.summary[status][line].shops : '–'}</b>
+          </div>
+        </div>
+        <UpdatedPill lastUpdate={data?.lastUpdate ?? null} />
+      </div>
 
-        {data && (
+      <div className="shop-list">
+        {!data ? (
+          error ? (
+            <div className="ag-error">{g('loadFail')}</div>
+          ) : (
+            [0, 1, 2, 3, 4].map((i) => <SkeletonRow key={i} />)
+          )
+        ) : visible.length ? (
           <>
-            <section aria-label="Total across all shops" className="mb-4 rounded-[14px] border border-border bg-card p-4">
-              <div className="mb-3 flex items-baseline justify-between gap-2">
-                <p className="text-[12px] font-semibold text-muted-foreground">Total · {data.shopCount} shop{data.shopCount === 1 ? '' : 's'}</p>
-              </div>
-              <p className="text-[11px] font-medium text-muted-foreground">Company Balance</p>
-              <p className={`mb-3 text-[28px] font-bold leading-tight tabular-nums ${data.total.companyBalance < 0 ? 'text-rose-600 dark:text-rose-400' : ''}`}>
-                {fmt(data.total.companyBalance)}
-              </p>
-              <Breakdown r={data.total} />
-            </section>
-
-            <div className="relative mb-3">
-              <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-              <label htmlFor="shop-search" className="sr-only">Search shops</label>
-              <input
-                id="shop-search"
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search shop"
-                autoComplete="off"
-                className="h-12 w-full rounded-[12px] border border-border bg-card pl-10 pr-4 text-[15px] text-foreground placeholder:text-muted-foreground focus:border-[color:var(--ui-accent)] focus:outline-none"
-              />
-            </div>
-
-            <div className="mb-4 flex gap-2">
-              {PRODUCT_FILTERS.map((f) => (
-                <button
-                  key={f.value}
-                  type="button"
-                  onClick={() => setProduct(f.value)}
-                  aria-pressed={product === f.value}
-                  className={`h-10 rounded-full px-4 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ui-accent)] ${
-                    product === f.value ? 'bg-[color:var(--ui-accent-soft)] text-[color:var(--ui-accent)]' : 'border border-border bg-card text-muted-foreground hover:bg-muted'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
-            {filtered.length === 0 ? (
-              <div className="rounded-xl border border-border bg-card px-6 py-12 text-center">
-                <p className="text-[13.5px] font-bold">{data.rows.length === 0 ? 'No shops yet' : 'No matching shops'}</p>
-                <p className="mt-1 text-[12px] text-muted-foreground">{data.rows.length === 0 ? 'Shops linked to your account will show here.' : 'Try a different search or filter.'}</p>
-              </div>
-            ) : (
-              <ul className="space-y-3">
-                {filtered.slice(0, limit).map((r) => (
-                  <li key={`${r.product}-${r.agentId}`} className="rounded-[14px] border border-border bg-card p-4">
-                    <div className="mb-3 flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="truncate text-[15px] font-bold">{r.agentCode}</p>
-                        <p className="text-[11.5px] text-muted-foreground">{PRODUCT_LABEL[r.product]}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-[11px] font-medium text-muted-foreground">Company Balance</p>
-                        <p className={`text-[17px] font-bold tabular-nums ${r.companyBalance < 0 ? 'text-rose-600 dark:text-rose-400' : ''}`}>{fmt(r.companyBalance)}</p>
-                      </div>
-                    </div>
-                    <Breakdown r={r} />
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {filtered.length > limit && (
-              <button
-                type="button"
-                onClick={() => setShown({ key: filterKey, n: limit + PAGE_SIZE })}
-                className="mt-4 h-12 w-full rounded-[12px] border border-border bg-card text-[14px] font-semibold text-foreground hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ui-accent)]"
-              >
-                Show more ({filtered.length - limit} left)
-              </button>
-            )}
+            {visible.map((it, i) => (
+              <ShopRow key={`${it.row.product}-${it.row.agentId}`} s={it.row} no={i + 1} />
+            ))}
+            {more && <Sentinel onReach={() => setShown({ key: filterKey, n: n + PAGE })} />}
           </>
+        ) : (
+          <div className="empty">{g('noShops')}</div>
         )}
       </div>
-      <LeaderBottomNav />
+    </AgentShell>
+  );
+}
+
+// "Last update: X ago" — its own 60 s tick, so the list never re-renders for it.
+function UpdatedPill({ lastUpdate }: { lastUpdate: string | null }) {
+  const { g } = useI18n();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(t);
+  }, []);
+  const upd = lastUpdate ? new Date(lastUpdate) : null;
+  const mins = upd ? Math.max(0, Math.round((now - upd.getTime()) / 60000)) : null;
+  const ago =
+    mins === null ? '–' : mins < 1 ? g('updJust') : mins < 60 ? g('updMin', mins) : mins < 1440 ? g('updHr', Math.floor(mins / 60)) : g('updDay', Math.floor(mins / 1440));
+  return (
+    <div className="upd-row">
+      <span className={`upd-pill${mins !== null && mins < 30 ? ' fresh' : ''}`}>
+        <i />
+        <span>
+          {g('lastUpdate')}: {ago}
+        </span>
+      </span>
+      <span className="upd-time">
+        {upd
+          ? upd
+              .toLocaleString('en-GB', { timeZone: 'Asia/Dhaka', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })
+              .replace(',', ' ·')
+          : ''}
+      </span>
+    </div>
+  );
+}
+
+// Memoized: appending a batch or typing in search never re-renders a row
+// already on screen (same row object + same number = skipped).
+const ShopRow = memo(function ShopRow({ s, no }: { s: Row; no: number }) {
+  const { g } = useI18n();
+  return (
+    <div className="shop">
+      <div className="top">
+        <div className="name">
+          <span className="no">{no}</span>
+          {s.agentCode}
+        </div>
+        {s.status === 'active' ? (
+          <span className="pill on">{g('active')}</span>
+        ) : s.status === 'disabled' ? (
+          <span className="pill dis">{g('disabled')}</span>
+        ) : (
+          <span className="pill off">{g('disconnected')}</span>
+        )}
+      </div>
+      <div className="cols">
+        <div>
+          <span>{g('company')}</span>
+          <b>{fmt(s.companyBalance)}</b>
+        </div>
+        <div>
+          <span>{g('inside')}</span>
+          <b className={s.inside ? undefined : 'zero'}>{fmt(s.inside)}</b>
+        </div>
+        <div>
+          <span>{g('agentWd')}</span>
+          <b className="wd">{fmt(s.agentWd)}</b>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+// Loading row after the last rendered row; reaching it appends the next 30.
+function Sentinel({ onReach }: { onReach: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const cb = useRef(onReach);
+  useEffect(() => {
+    cb.current = onReach;
+  });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && cb.current(), { rootMargin: '0px 0px 400px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [onReach]);
+  return (
+    <div ref={ref} className="shop sk-more" aria-label="Loading more">
+      <span className="sk" style={{ width: 120 }} />
+    </div>
+  );
+}
+
+function SkeletonRow() {
+  return (
+    <div className="shop" aria-hidden="true">
+      <div className="top">
+        <span className="sk" style={{ width: 150 }} />
+        <span className="sk" style={{ width: 52, height: 18, borderRadius: 999 }} />
+      </div>
+      <div className="cols">
+        {[0, 1, 2].map((i) => (
+          <div key={i}>
+            <span className="sk" style={{ width: 44, height: 9, marginLeft: i === 2 ? 'auto' : undefined }} />
+            <span className="sk" style={{ width: 64, height: 14, marginTop: 6, marginLeft: i === 2 ? 'auto' : undefined }} />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -1,0 +1,1814 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0F0B2E">
+<title>Tickets</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --brand:#5B4BF5; --brand-2:#8B5CF6;
+    --ink:#0F172A; --ink-2:#334155; --muted:#64748B; --faint:#94A3B8;
+    --line:#ECEEF5; --bg:#FFFFFF; --card:#FFFFFF; --surface:#FFFFFF;
+    --fill:#F0F2F5; --fill-2:#F5F6F8; --border:#D9DEE6; --brand-soft:#EEECFE;
+    --t-red:#FFF1F2; --tx-red:#9F1D2C; --t-green:#ECFDF5; --tx-green:#0F7A4A; --t-amber:#FFF6DB; --tx-amber:#9A5B05;
+    --t-blue:#EAF2FF; --tx-blue:#1E5BD8; --t-orange:#FFF1EB; --t-purple:#F3EEFF; --t-mark:#FFF1B8;
+    --pending:#F59E0B; --ongoing:#3B82F6; --settled:#10B981; --urgent:#F43F5E;
+    --nav-h:64px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{scrollbar-width:none}
+  ::-webkit-scrollbar{display:none}               /* hide all scrollbars (Android WebView style) */
+  body{font-family:Inter,'Noto Sans Bengali',system-ui,sans-serif;background:var(--bg);color:var(--ink);
+       max-width:480px;margin:0 auto;min-height:100vh;
+       padding-bottom:calc(var(--nav-h) + env(safe-area-inset-bottom) + 16px)}
+  button{font-family:inherit}
+
+  /* ================= HEADER (white canvas) ================= */
+  .tk-header{
+    position:sticky;top:0;z-index:20;
+    padding:calc(env(safe-area-inset-top) + 16px) 16px 10px;
+    background:var(--surface);color:var(--ink);
+  }
+  .tk-top{display:flex;align-items:center;justify-content:space-between}
+  .tk-title{font-size:26px;font-weight:800;letter-spacing:-.6px}
+  .tk-actions{display:flex;gap:10px;align-items:center}
+  .icon-btn{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;border:0;
+    background:var(--fill);color:var(--ink);position:relative}
+  .icon-btn .dot{position:absolute;top:8px;right:9px;width:7px;height:7px;border-radius:50%;
+    background:var(--urgent);box-shadow:0 0 0 2px var(--fill)}
+
+  .tk-search{margin-top:12px;display:flex;align-items:center;gap:10px;height:42px;padding:0 14px;
+    border-radius:21px;background:var(--fill)}
+  .tk-search svg{flex:none;color:var(--muted)}
+  .tk-search input{flex:1;border:0;outline:0;font:400 15px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink);background:transparent;min-width:0}
+  .tk-search input::placeholder{color:var(--muted)}
+  .filter-btn{width:34px;height:34px;border-radius:50%;border:0;display:grid;place-items:center;background:transparent;color:var(--muted)}
+
+  .chips{display:flex;gap:4px;overflow-x:auto;margin-top:12px}
+  .chip{flex:none;height:30px;padding:0 12px;border-radius:15px;border:0;
+    font-weight:500;font-size:12.5px;white-space:nowrap;color:var(--muted);background:transparent;transition:.15s}
+  .chip .count{margin-left:4px;font-weight:500;color:var(--muted)}
+  .chip.active{background:var(--brand-soft);color:var(--brand);font-weight:600}
+  .chip{display:inline-flex;align-items:center}
+  .chip.active{padding-right:5px}
+  .chip.active .count{margin-left:6px;min-width:20px;height:20px;padding:0 6px;border-radius:10px;
+    display:inline-grid;place-items:center;font-size:11px;font-weight:700;color:#fff;
+    background:linear-gradient(135deg,var(--brand),var(--brand-2))}
+  .chip:active{transform:scale(.96)}
+
+  /* ================= SECTIONS ================= */
+  .section{display:flex;align-items:center;justify-content:space-between;padding:22px 20px 10px}
+  .section h3{font-size:11.5px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:var(--muted);
+    display:flex;align-items:center;gap:8px}
+  .section h3 .n{font-size:11px;letter-spacing:0;color:var(--faint);font-weight:600}
+  .section.alert h3::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--urgent);
+    box-shadow:0 0 0 4px rgba(244,63,94,.15);animation:pulse 1.8s infinite}
+  @keyframes pulse{50%{box-shadow:0 0 0 7px rgba(244,63,94,0)}}
+
+  /* ================= TICKET CARD ================= */
+  /* one grouped list, no gaps */
+  .list{margin-top:4px;background:var(--surface)}
+  .tk{position:relative;display:flex;gap:12px;padding:12px 16px;background:var(--card);transition:background .12s}
+  .tk + .tk .body{border-top:1px solid var(--line)}
+  .tk + .tk{padding-top:0}
+  .tk + .tk .ic{margin-top:12px}
+  .tk + .tk .body{padding-top:12px}
+  .tk:active{background:var(--fill-2)}
+
+  /* has new reply = highlighted */
+  .tk.new{background:var(--surface)}
+  .tk.new .title{font-weight:700;color:var(--ink)}
+  .tk.new .last{color:var(--ink-2)}
+  .tk.new .time{color:var(--brand);font-weight:700}
+  .new-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--brand);
+    box-shadow:0 0 0 3px rgba(91,75,245,.15)}
+
+  .ic{flex:none;width:40px;height:40px;border-radius:13px;display:grid;place-items:center}
+  .ic.wallet{background:var(--t-orange);color:#EA580C}
+  .ic.settle{background:var(--brand-soft);color:var(--brand)}
+  .ic.shop{background:var(--t-green);color:var(--tx-green)}
+
+  .body{flex:1;min-width:0}
+  .row1{display:flex;align-items:center;gap:8px}
+  .title{flex:1;min-width:0;font-size:14.5px;font-weight:500;color:var(--ink-2);letter-spacing:-.2px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .time{flex:none;font-size:11.5px;color:var(--faint);font-weight:500}
+  .meta{display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+  .meta .id{font-weight:600;color:var(--ink-2);font-variant-numeric:tabular-nums}
+  .sep{width:3px;height:3px;border-radius:50%;background:var(--border)}
+  .wallet-tag{font-weight:600}
+  .wallet-tag.bkash{color:#E2136E} .wallet-tag.nagad{color:#EC6A1C} .wallet-tag.rocket{color:#8C3494}
+
+  .row3{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}
+  .body > .last{margin-top:3px}
+  .row3 .meta{margin-top:0}
+  .tid{font-variant-numeric:tabular-nums}
+  .last{min-width:0;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .last b{color:var(--ink-2);font-weight:600}
+  .tags{display:flex;gap:6px;flex:none}
+
+  .badge{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 9px;border-radius:999px;
+    font-size:11px;font-weight:700;white-space:nowrap}
+  .badge i{width:6px;height:6px;border-radius:50%;background:currentColor}
+  .b-urgent{background:var(--t-red);color:var(--urgent)}
+  .b-ongoing{background:var(--t-blue);color:var(--ongoing)}
+  .b-settled{background:var(--t-green);color:var(--tx-green)}
+  .b-none{background:var(--fill-2);color:var(--muted)}
+  .b-pending{background:var(--t-amber);color:var(--tx-amber)}
+
+  /* ================= BOTTOM NAV (raised center Request) ================= */
+  .nav{position:fixed;left:50%;transform:translateX(-50%);bottom:0;width:100%;max-width:480px;z-index:30;
+    padding:6px 6px calc(env(safe-area-inset-bottom) + 8px);background:var(--surface);border-top:1px solid var(--line);
+    display:grid;grid-template-columns:repeat(5,1fr);align-items:end}
+  .nav a{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 0 2px;text-decoration:none;
+    color:var(--faint);font-size:11px;font-weight:500;transition:color .15s}
+  .nav a svg{width:24px;height:24px}
+  .nav a.active{color:var(--brand);font-weight:600}
+  .nav a.req{color:var(--ink);font-weight:600}
+  .req-btn{width:54px;height:54px;margin-top:-30px;border-radius:50%;display:grid;place-items:center;color:#fff;
+    background:linear-gradient(135deg,var(--brand),var(--brand-2));border:4px solid var(--surface);
+    box-shadow:0 8px 18px -6px rgba(91,75,245,.65);transition:transform .12s}
+  .req-btn svg{width:24px !important;height:24px !important}
+  .nav a.req:active .req-btn{transform:scale(.93)}
+  .req-gap{display:block;height:15px}
+
+  /* ================= VIEWS ================= */
+  .view[hidden]{display:none}
+
+  /* ================= BALANCE ================= */
+  .bl-header{position:sticky;top:0;z-index:20;background:var(--surface);
+    padding:calc(env(safe-area-inset-top) + 16px) 16px 10px}
+  .bl-sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .refresh.spin svg{animation:spin .8s linear}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
+  .summary{margin:8px 16px 0;padding:10px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+  .tiles{display:grid;grid-template-columns:1.3fr 1.3fr .75fr;gap:8px}
+  .tile{border-radius:12px;padding:10px 11px;background:var(--fill-2);min-width:0}
+  .tile span{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile b{display:block;margin-top:4px;font-size:19px;font-weight:500;letter-spacing:-.3px;color:var(--ink);
+    font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tile.red{background:var(--t-red)}
+  .tile.red span{color:var(--tx-red)}
+  .tile.red b{color:var(--tx-red)}
+  .upd-row{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .upd-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:500;
+    background:var(--t-amber);color:var(--tx-amber)}
+  .upd-pill i{width:7px;height:7px;border-radius:50%;background:#E79A0C}
+  .upd-pill.fresh{background:var(--t-green);color:var(--tx-green)}
+  .upd-pill.fresh i{background:#22A55A}
+  .upd-time{font-size:11px;color:var(--faint)}
+  .bl-tools{padding:14px 16px 4px}
+  .bl-tools .tk-search{margin-top:0}
+
+  .shop-list{margin:12px 16px 0;border:1px solid var(--line);border-radius:16px;background:var(--surface);overflow:hidden}
+  .shop{padding:12px 14px}
+  .shop + .shop{border-top:1px solid var(--line)}
+  .shop:active{background:var(--fill-2)}
+  .shop .top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .shop .name{min-width:0;font:500 13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--ink);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .shop .name .no{color:var(--faint);margin-right:6px}
+  .pill{flex:none;font-size:11px;font-weight:500;padding:3px 9px;border-radius:999px;white-space:nowrap}
+  .pill.off{background:var(--t-red);color:var(--tx-red)}
+  .pill.on{background:var(--t-green);color:var(--tx-green)}
+  .shop .cols{display:grid;grid-template-columns:1fr 1fr 1fr;margin-top:10px}
+  .shop .cols div:last-child{text-align:right}
+  .shop .cols span{display:block;font-size:11px;color:var(--faint)}
+  .shop .cols b{display:block;font-size:15px;font-weight:400;color:var(--ink);margin-top:2px;font-variant-numeric:tabular-nums}
+  .shop .cols b.zero{color:var(--faint)}
+  .shop .cols b.wd{color:var(--tx-red)}
+  .empty{padding:32px 16px;text-align:center;color:var(--faint);font-size:13px}
+
+  /* chips row with status filter on the left */
+  .chip-row{display:flex;align-items:center;gap:6px;margin-top:12px}
+  .chip-row .chips{margin-top:0;flex:1;min-width:0}
+  .pill.dis{background:var(--fill-2);color:#5F6672}
+
+
+  /* status dropdown (right side) */
+  .dd{position:relative;flex:none}
+  .dd-btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px 0 12px;border-radius:9px;
+    border:1px solid var(--border);background:var(--surface);color:var(--ink);font:500 12.5px Inter,'Noto Sans Bengali',sans-serif;white-space:nowrap}
+  .dd.open .dd-btn{border-color:var(--ink)}
+  .dd-btn svg{color:var(--muted);transition:transform .15s}
+  .dd.open .dd-btn svg{transform:rotate(180deg)}
+  .dd-btn.on{border-color:var(--brand);color:var(--brand)}
+  .dd-menu{position:absolute;right:0;top:calc(100% + 4px);min-width:150px;z-index:50;background:var(--surface);
+    border:1px solid var(--border);border-radius:6px;padding:2px 0;box-shadow:0 10px 24px -8px rgba(15,23,42,.25);display:none}
+  .dd.open .dd-menu{display:block}
+  .dd-opt{display:block;width:100%;text-align:left;border:0;background:transparent;padding:7px 12px;
+    font:400 13px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink)}
+  .dd-opt:active{background:var(--fill-2)}
+  .dd-opt.active{background:#1E66D0;color:#fff}
+
+  /* ================= NEW TICKET (full screen) ================= */
+  .nt{position:fixed;inset:0;z-index:70;background:var(--surface);display:flex;flex-direction:column;
+    max-width:480px;margin:0 auto;transform:translateY(100%);transition:transform .28s cubic-bezier(.2,.8,.2,1);visibility:hidden}
+  .nt.open{transform:none;visibility:visible}
+  .nt-top{flex:none;display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:8px;
+    padding:calc(env(safe-area-inset-top) + 10px) 12px 10px;border-bottom:1px solid var(--line)}
+  .nt-x{width:38px;height:38px;border-radius:50%;border:0;background:var(--fill);display:grid;place-items:center;color:var(--ink)}
+  .nt-top h2{font-size:16px;font-weight:700;text-align:center}
+  .lang{display:flex;background:var(--fill);border-radius:10px;padding:3px}
+  .lang button{border:0;background:transparent;height:26px;padding:0 9px;border-radius:7px;font:600 12px Inter,'Noto Sans Bengali',sans-serif;color:var(--muted)}
+  .lang button.on{background:var(--surface);color:var(--brand);box-shadow:0 1px 3px rgba(15,23,42,.12)}
+
+  .nt-body{flex:1;overflow-y:auto;padding:16px 16px 24px}
+  .f-lbl{display:flex;align-items:center;gap:4px;font-size:13px;font-weight:600;color:var(--ink);margin:0 0 8px}
+  .f-lbl .req{color:var(--urgent)}
+  .f-lbl .opt-tag{font-weight:400;color:var(--faint)}
+  .field{margin-top:22px}
+  .hint{font-size:11.5px;color:var(--faint);margin-top:6px}
+
+  /* ticket type cards */
+  .types{display:flex;flex-direction:column;gap:8px}
+  .type{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px;border-radius:14px;
+    border:1.5px solid var(--line);background:var(--surface);font-family:inherit;transition:.15s}
+  .type:active{transform:scale(.99)}
+  .type .ti{flex:none;width:40px;height:40px;border-radius:12px;display:grid;place-items:center}
+  .type b{display:block;font-size:14px;font-weight:600;color:var(--ink)}
+  .type small{display:block;font-size:12px;color:var(--muted);margin-top:2px;line-height:1.35}
+  .type .radio{margin-left:auto;flex:none;width:20px;height:20px;border-radius:50%;border:2px solid var(--border);transition:.15s}
+  .type.sel{border-color:var(--brand);background:var(--brand-soft)}
+  .type.sel .radio{border:6px solid var(--brand)}
+  .types.picked .type:not(.sel){display:none}
+  .type .chg{display:none;margin-left:auto;flex:none;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:14px;
+    background:var(--brand-soft);color:var(--brand);font-size:12px;font-weight:600}
+  .types.picked .type.sel .radio{display:none}
+  .types.picked .type.sel .chg{display:inline-flex}
+
+  .form[hidden]{display:none}
+  .form{animation:fadeUp .22s ease}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(6px)}}
+
+  /* issue chips */
+  .opts{display:flex;flex-wrap:wrap;gap:8px}
+  .o{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--border);background:var(--surface);
+    font:500 13px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink-2);display:inline-flex;align-items:center;gap:6px}
+  .o .u{font-size:10.5px;font-weight:700;color:var(--urgent);background:var(--t-red);padding:2px 6px;border-radius:6px}
+  .o.sel{border-color:var(--brand);background:var(--brand-soft);color:var(--brand);font-weight:600}
+
+  /* segmented */
+  .seg{display:grid;grid-template-columns:1fr 1fr;background:var(--fill);border-radius:12px;padding:3px;margin-bottom:10px}
+  .seg button{height:34px;border:0;border-radius:9px;background:transparent;font:600 13px Inter,'Noto Sans Bengali',sans-serif;color:var(--muted)}
+  .seg button.on{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px rgba(15,23,42,.12)}
+
+  /* picker (advanced search) */
+  .picker{position:relative}
+  .pk-in{display:flex;align-items:flex-start;gap:8px;min-height:48px;padding:6px 6px 6px 14px;border:1px solid var(--border);border-radius:14px;background:var(--surface);transition:.15s}
+  .picker:focus-within .pk-in,.pk-panel.open ~ * .pk-in{border-color:var(--brand);box-shadow:0 0 0 3px rgba(91,75,245,.12)}
+  .pk-in > svg{flex:none;color:var(--faint);margin-top:9px}
+  .pk-tags{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-height:112px;overflow-y:auto;padding:1px 0}
+  .pk-tags input{height:34px}
+  .pk-clr{flex:none;width:36px;height:36px;border:0;border-radius:10px;background:transparent;color:var(--faint);display:grid;place-items:center}
+  .pk-clr[hidden]{display:none}
+  .pk-in input{flex:1;min-width:110px;border:0;outline:0;font:400 14.5px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink);background:transparent}
+  .pk-in input::placeholder{color:var(--faint)}
+  .pk-adv-btn{flex:none;position:relative;width:36px;height:36px;border-radius:10px;border:0;background:var(--fill);color:var(--muted);display:grid;place-items:center}
+  .pk-adv-btn.on{background:var(--brand-soft);color:var(--brand)}
+  .pk-adv-btn b{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--brand);color:#fff;font-size:10px;line-height:16px}
+  .pk-adv-btn b:empty{display:none}
+
+  .pk-panel{display:none;position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;border:1px solid var(--border);border-radius:14px;background:var(--surface);overflow:hidden;box-shadow:0 12px 28px -14px rgba(15,23,42,.3)}
+  .pk-panel.open{display:block}
+  .pk-adv{padding:10px 12px 4px;border-bottom:1px solid var(--line);background:var(--fill-2)}
+  .pk-adv[hidden]{display:none}
+  .fg{margin-bottom:8px}
+  .fg > span{display:block;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--faint);margin-bottom:5px}
+  .fg > div{display:flex;flex-wrap:wrap;gap:6px}
+  .fc{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;border:1px solid var(--border);background:var(--surface);
+    font:500 12px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink-2)}
+  .fc.on{border-color:var(--brand);background:var(--brand-soft);color:var(--brand);font-weight:600}
+  .fc i,.rmeta i{width:7px;height:7px;border-radius:50%;display:inline-block}
+  .w-bkash{background:#E2136E}.w-nagad{background:#EC6A1C}.w-rocket{background:#8C3494}.w-upay{background:#0EA5E9}
+  .fc i.s-on{background:#22A55A}.fc i.s-off{background:#E5484D}
+  .fc-reset{border:0;background:none;font:600 12px Inter,sans-serif;color:var(--urgent);padding:2px 0 8px}
+
+  .pk-bar{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line)}
+  .pk-bar b{color:var(--brand)}
+  .pk-all{border:0;background:none;font:600 12.5px Inter,'Noto Sans Bengali',sans-serif;color:var(--brand);padding:0}
+  .sugg{max-height:264px;overflow-y:auto}
+  .sugg button{display:flex;align-items:center;gap:12px;width:100%;padding:9px 14px;border:0;background:var(--surface);text-align:left}
+  .sugg button + button{border-top:1px solid var(--fill-2)}
+  .sugg button:active{background:var(--fill-2)}
+  .ck{flex:none;width:20px;height:20px;border:2px solid var(--border);transition:.12s}
+  .ck.box{border-radius:6px} .ck.dot{border-radius:50%}
+  .sugg button.on .ck.box{background:var(--brand) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5 9-10'/%3E%3C/svg%3E") center/14px no-repeat;border-color:var(--brand)}
+  .sugg button.on .ck.dot{border:6px solid var(--brand)}
+  .sugg button.on{background:var(--brand-soft)}
+  .rw{min-width:0}
+  .rid{display:block;font:600 13.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink)}
+  .rid mark{background:var(--t-mark);color:inherit;border-radius:3px}
+  .rmeta{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);margin-top:2px}
+  .rmeta em{font-style:normal;font-weight:600} .rmeta em.s-on{color:var(--tx-green)} .rmeta em.s-off{color:var(--urgent)}
+  .sugg .none{padding:12px 14px;font-size:12.5px;color:var(--faint);text-align:center}
+  .pk-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 8px 8px 14px;border-top:1px solid var(--line);background:var(--fill-2)}
+  .pk-tip{font-size:11px;color:var(--faint)}
+  .pk-done{flex:none;height:32px;padding:0 16px;border:0;border-radius:10px;background:var(--ink);color:#fff;font:600 12.5px Inter,'Noto Sans Bengali',sans-serif}
+
+  .sel-chip{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 4px 0 10px;border-radius:9px;
+    background:var(--brand-soft);color:var(--brand);font:600 12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+  .sel-chip button{width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--brand);display:grid;place-items:center}
+
+  /* inputs */
+  .inp{display:flex;align-items:center;height:48px;border:1px solid var(--border);border-radius:14px;padding:0 14px;background:var(--surface)}
+  .inp:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px rgba(91,75,245,.12)}
+  .inp .pre{font-size:13px;font-weight:600;color:var(--faint);margin-right:8px}
+  .inp input{flex:1;border:0;outline:0;font:500 16px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink);min-width:0;font-variant-numeric:tabular-nums}
+  textarea.ta{width:100%;min-height:96px;resize:none;border:1px solid var(--border);border-radius:14px;padding:12px 14px;
+    font:400 14px/1.45 Inter,'Noto Sans Bengali',sans-serif;color:var(--ink);outline:0}
+  textarea.ta:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(91,75,245,.12)}
+  .ta-count{text-align:right;font-size:11px;color:var(--faint);margin-top:4px}
+
+  .stepper{display:flex;align-items:center;justify-content:space-between;height:52px;border:1px solid var(--border);border-radius:14px;padding:0 6px}
+  .stepper button{width:40px;height:40px;border-radius:11px;border:0;background:var(--fill);color:var(--ink);font-size:20px;font-weight:500}
+  .stepper button:disabled{opacity:.4}
+  .stepper output{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+
+  .note{display:flex;gap:8px;padding:10px 12px;border-radius:12px;background:var(--fill-2);font-size:12px;color:var(--muted);line-height:1.45;margin-top:22px}
+  .note svg{flex:none;margin-top:1px}
+  .note.top{margin-top:16px}
+  .note[hidden]{display:none}
+
+  .nt-foot{flex:none;padding:10px 16px calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid var(--line);background:var(--surface)}
+  .submit{width:100%;height:50px;border:0;border-radius:14px;font:700 15px Inter,'Noto Sans Bengali',sans-serif;color:#fff;
+    background:linear-gradient(135deg,var(--brand),var(--brand-2));box-shadow:0 10px 20px -10px rgba(91,75,245,.8);transition:.15s}
+  .submit:disabled{background:var(--fill);color:#9AA1AC;box-shadow:none}
+  .submit:not(:disabled):active{transform:scale(.98)}
+
+  .toast{position:fixed;left:50%;bottom:calc(var(--nav-h) + env(safe-area-inset-bottom) + 18px);transform:translate(-50%,20px);
+    z-index:80;background:var(--ink);color:#fff;font-size:13px;font-weight:500;padding:10px 16px;border-radius:12px;
+    opacity:0;transition:.25s;pointer-events:none;display:flex;gap:8px;align-items:center;white-space:nowrap}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  .b-pending2{background:var(--t-amber);color:var(--tx-amber)}
+
+  /* discard dialog */
+  .dlg-bg{position:fixed;inset:0;z-index:90;background:rgba(15,23,42,.45);display:grid;place-items:center;padding:24px;
+    opacity:0;pointer-events:none;transition:opacity .18s}
+  .dlg-bg.open{opacity:1;pointer-events:auto}
+  .dlg{width:100%;max-width:320px;background:var(--surface);border-radius:20px;padding:22px 20px 16px;text-align:center;
+    transform:scale(.94);transition:transform .18s}
+  .dlg-bg.open .dlg{transform:none}
+  .dlg-ic{width:48px;height:48px;margin:0 auto 12px;border-radius:50%;background:var(--t-red);color:var(--urgent);display:grid;place-items:center}
+  .dlg h3{font-size:17px;font-weight:700}
+  .dlg p{font-size:13.5px;color:var(--muted);margin-top:6px}
+  .dlg-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:18px}
+  .dlg-btns button{height:46px;border-radius:12px;border:0;font:600 14px Inter,'Noto Sans Bengali',sans-serif}
+  .dlg-btns .keep{background:var(--fill);color:var(--ink)}
+  .dlg-btns .discard{background:var(--urgent);color:#fff}
+
+  /* success screen */
+  .done{position:absolute;inset:0;z-index:5;background:var(--surface);display:flex;flex-direction:column}
+  .done[hidden]{display:none}
+  .done-body{flex:1;overflow-y:auto;padding:calc(env(safe-area-inset-top) + 48px) 20px 20px;text-align:center}
+  .done-check{width:84px;height:84px;margin:0 auto 18px;border-radius:50%;background:var(--t-green);display:grid;place-items:center;
+    animation:pop .4s cubic-bezier(.2,1.4,.4,1)}
+  .done-check svg{width:56px;height:56px;fill:none;stroke-linecap:round;stroke-linejoin:round}
+  .done-check circle{stroke:#22A55A;stroke-width:3;stroke-dasharray:151;stroke-dashoffset:151;animation:draw .5s .1s forwards}
+  .done-check path{stroke:#22A55A;stroke-width:4;stroke-dasharray:40;stroke-dashoffset:40;animation:draw .35s .5s forwards}
+  @keyframes draw{to{stroke-dashoffset:0}}
+  @keyframes pop{from{transform:scale(.6);opacity:0}}
+  .done h3{font-size:21px;font-weight:800;letter-spacing:-.3px}
+  .done-id{display:inline-block;margin-top:8px;padding:5px 12px;border-radius:9px;background:var(--fill);
+    font:700 14px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink)}
+  .done-body > p{font-size:13.5px;line-height:1.5;color:var(--muted);margin:12px auto 0;max-width:300px}
+  .sum{margin-top:22px;text-align:left;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+  .sum-row{display:flex;justify-content:space-between;gap:14px;padding:11px 14px;font-size:13px}
+  .sum-row + .sum-row{border-top:1px solid var(--line)}
+  .sum-row > span{flex:none;color:var(--muted)}
+  .sum-row > b{font-weight:600;color:var(--ink);text-align:right;min-width:0;word-break:break-word}
+  .sum-row .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+  .sum-row .pend{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:var(--t-amber);color:var(--tx-amber);font-size:11.5px;font-weight:700}
+  .sum-row .pend i{width:6px;height:6px;border-radius:50%;background:currentColor}
+  .done-foot{flex:none;display:flex;flex-direction:column;gap:8px;padding:10px 16px calc(env(safe-area-inset-bottom) + 12px)}
+  .ghost{height:48px;border:0;border-radius:14px;background:var(--fill);color:var(--ink);font:600 14.5px Inter,'Noto Sans Bengali',sans-serif}
+  .tk.flash{animation:flash 1.8s ease}
+  @keyframes flash{0%,30%{background:var(--brand-soft)}100%{background:var(--surface)}}
+
+  /* reports: coming soon */
+  .soon{display:flex;align-items:center;justify-content:center;padding:0 24px;
+    min-height:calc(100vh - 80px - var(--nav-h) - env(safe-area-inset-bottom) - 40px)}
+  .soon-card{width:100%;max-width:340px;background:var(--surface);border:1px solid var(--line);border-radius:20px;
+    padding:22px 20px;text-align:center;box-shadow:0 20px 40px -20px rgba(15,23,42,.25)}
+  .soon-pill{display:inline-block;padding:4px 12px;border-radius:999px;background:var(--t-blue);color:var(--tx-blue);font-size:12px;font-weight:600}
+  .soon-card h3{font-size:18px;font-weight:700;margin-top:10px}
+  .soon-card p{font-size:13.5px;color:var(--muted);margin-top:6px;line-height:1.45}
+
+  /* ================= ACCOUNT ================= */
+  .acc{padding:4px 16px 8px}
+  .profile{display:flex;align-items:center;gap:14px;padding:16px;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
+  .pf-av{flex:none;width:56px;height:56px;border-radius:50%;display:grid;place-items:center;font-size:18px;font-weight:700;
+    background:var(--t-blue);color:var(--tx-blue)}
+  .profile b{display:block;font-size:17px;font-weight:700}
+  .profile span{display:block;font-size:13px;color:var(--muted);margin-top:2px}
+  .profile span span{display:inline;margin:0}
+  .grp-lbl{font-size:12px;font-weight:600;color:var(--muted);margin:20px 4px 8px}
+  .grp{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--surface)}
+  .row{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 14px;border:0;background:var(--surface);
+    font:500 14.5px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink);text-align:left}
+  .row + .row{border-top:1px solid var(--line)}
+  .row > svg:first-child{flex:none;color:var(--ink-2)}
+  .row .rl{flex:1}
+  .row .rv{font-size:13.5px;color:var(--muted)}
+  .row .chev{color:var(--faint)}
+  .row.tap:active{background:var(--fill-2)}
+  .mini-seg{display:flex;background:var(--fill);border-radius:10px;padding:3px}
+  .mini-seg button{height:28px;padding:0 10px;border:0;border-radius:7px;background:transparent;font:600 12px Inter,'Noto Sans Bengali',sans-serif;color:var(--muted)}
+  .mini-seg button.on{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.15)}
+  [data-theme="dark"] .mini-seg button.on{background:#2A2E38}
+  .switch{position:relative;width:46px;height:28px;border:0;border-radius:14px;background:var(--border);transition:.2s;flex:none}
+  .switch i{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:.2s}
+  .switch.on{background:var(--brand)}
+  .switch.on i{left:21px}
+  .logout{width:100%;height:50px;margin-top:20px;border:1px solid var(--tx-red);border-radius:14px;background:transparent;
+    color:var(--tx-red);font:600 15px Inter,'Noto Sans Bengali',sans-serif}
+  .logout:active{background:var(--t-red)}
+  #cfm .dlg-ic{background:var(--t-red);color:var(--tx-red)}
+
+  /* ================= DARK THEME ================= */
+  [data-theme="dark"]{
+    --brand:#7C6CFF; --brand-2:#9F7BFF;
+    --ink:#EEF0F5; --ink-2:#C5CBD6; --muted:#8C95A5; --faint:#636B7A;
+    --line:#22262F; --bg:#0E1015; --card:#0E1015; --surface:#0E1015;
+    --fill:#1C1F27; --fill-2:#16191F; --border:#2E3340; --brand-soft:rgba(124,108,255,.16);
+    --t-red:rgba(244,63,94,.15); --tx-red:#FF8A9C; --t-green:rgba(34,197,94,.14); --tx-green:#5DD596;
+    --t-amber:rgba(245,158,11,.15); --tx-amber:#F8C04E; --t-blue:rgba(59,130,246,.16); --tx-blue:#86B4FF;
+    --t-orange:rgba(234,88,12,.16); --t-purple:rgba(139,92,246,.18); --t-mark:rgba(250,204,21,.28);
+    color-scheme:dark;
+  }
+  [data-theme="dark"] .toast,[data-theme="dark"] .pk-done{color:#0E1015}
+  [data-theme="dark"] .submit:disabled{color:#5B6270}
+  [data-theme="dark"] .dlg-bg,[data-theme="dark"] .sheet-bg{background:rgba(0,0,0,.6)}
+  [data-theme="dark"] .pk-panel,[data-theme="dark"] .dd-menu{background:#171A21}
+  [data-theme="dark"] .sugg button{background:#171A21}
+  [data-theme="dark"] .dlg,[data-theme="dark"] .soon-card{background:#171A21}
+  html{transition:background .2s}
+
+  /* ================= TICKET DETAIL ================= */
+  .tk{cursor:pointer}
+  .td{position:fixed;inset:0;z-index:65;background:var(--bg);display:flex;flex-direction:column;max-width:480px;margin:0 auto;
+    transform:translateX(100%);transition:transform .26s cubic-bezier(.2,.8,.2,1);visibility:hidden}
+  .td.open{transform:none;visibility:visible}
+  .td-top{flex:none;display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 10px) 12px 10px;border-bottom:1px solid var(--line)}
+  .td-back{flex:none;width:38px;height:38px;border-radius:50%;border:0;background:var(--fill);color:var(--ink);display:grid;place-items:center}
+  .td-h{flex:1;min-width:0}
+  .td-h b{display:block;font-size:15.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .td-h span{display:block;font:500 12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);margin-top:1px}
+  .td-tags{flex:none;display:flex;gap:5px}
+
+  .td-body{flex:1;overflow-y:auto;padding:12px 14px 8px}
+  .td-info{background:var(--fill);border-radius:14px;padding:11px 13px;font-size:12.5px}
+  .ti-row{display:flex;gap:10px;line-height:1.75}
+  .ti-row span{width:52px;flex:none;color:var(--muted)}
+  .ti-row b{font-weight:500;color:var(--ink)}
+  .ti-row b.mono{font:600 12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+  .ti-multi .ti-hd{display:flex;justify-content:space-between;align-items:center}
+  .ti-multi .ti-hd span{color:var(--muted);font-weight:500}
+  .ti-all{border:0;background:none;padding:0;display:inline-flex;align-items:center;gap:3px;font:600 12.5px Inter,'Noto Sans Bengali',sans-serif;color:var(--brand)}
+  .ti-chips{display:flex;gap:5px;margin-top:8px;flex-wrap:nowrap;overflow:hidden}
+  .ti-chips span{flex:none;height:24px;padding:0 8px;border-radius:12px;background:var(--surface);border:1px solid var(--line);
+    display:inline-flex;align-items:center;font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink-2)}
+  .ti-chips span.more{font-family:Inter,'Noto Sans Bengali',sans-serif;color:var(--muted);cursor:pointer}
+  .ti-bar{height:6px;border-radius:3px;background:var(--border);margin-top:10px;overflow:hidden}
+  .ti-bar i{display:block;height:100%;border-radius:3px;background:#22A55A;transition:width .3s}
+  .ti-prog{font-size:11.5px;color:var(--muted);margin-top:5px}
+
+  .td-msgs{display:flex;flex-direction:column;gap:8px;padding:14px 0 4px}
+  .m{max-width:78%;padding:9px 12px 6px;border-radius:16px;font-size:14px;line-height:1.4;word-wrap:break-word}
+  .m .mt{display:block;text-align:right;font-size:10.5px;margin-top:3px;opacity:.75}
+  .m.me{align-self:flex-end;background:var(--brand);color:#fff;border-bottom-right-radius:5px}
+  .m.ad{align-self:flex-start;background:var(--fill);color:var(--ink);border-bottom-left-radius:5px}
+  .m.ad .who{display:block;font-size:11px;font-weight:600;color:var(--muted);margin-bottom:2px}
+  .m img{display:block;max-width:220px;max-height:260px;border-radius:10px;margin-bottom:2px}
+  .m.img{padding:4px 4px 4px}
+  .m.img .mt{padding:0 6px 2px}
+  .sys{align-self:center;font-size:11.5px;color:var(--muted);background:var(--fill);padding:4px 11px;border-radius:999px;margin:4px 0}
+  .sys.warn{background:var(--t-amber);color:var(--tx-amber);font-weight:600;display:inline-flex;align-items:center;gap:5px}
+
+  .td-quick{flex:none;display:flex;gap:8px;padding:6px 14px 8px;overflow-x:auto}
+  .td-quick:empty{display:none}
+  .qr{flex:none;height:34px;padding:0 14px;border-radius:17px;border:1px solid var(--border);background:var(--surface);
+    font:600 13px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink-2);display:inline-flex;align-items:center;gap:5px}
+  .qr.ok{border-color:#22A55A;color:var(--tx-green)}
+  .qr:active{transform:scale(.97)}
+
+  .td-comp{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px calc(env(safe-area-inset-bottom) + 10px);border-top:1px solid var(--line)}
+  .td-att{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--muted);cursor:pointer}
+  .td-comp input{flex:1;min-width:0;height:42px;border:0;outline:0;border-radius:21px;background:var(--fill);padding:0 16px;
+    font:400 14.5px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink)}
+  .td-comp input::placeholder{color:var(--faint)}
+  .td-send{flex:none;width:42px;height:42px;border-radius:50%;border:0;background:var(--brand);color:#fff;display:grid;place-items:center;transition:.15s}
+  .td-send:disabled{background:var(--fill);color:var(--faint)}
+  .td-closed{flex:none;text-align:center;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid var(--line)}
+  .td-closed[hidden]{display:none}
+  .td-closed p{font-size:13px;color:var(--muted);margin-bottom:10px}
+  .td-closed button{width:100%;height:46px;border-radius:13px;border:1px solid var(--border);background:var(--surface);
+    font:600 14px Inter,'Noto Sans Bengali',sans-serif;color:var(--ink)}
+
+  /* shops bottom sheet */
+  .bs-bg{position:fixed;inset:0;z-index:66;background:rgba(15,23,42,.4);opacity:0;pointer-events:none;transition:opacity .2s}
+  .bs-bg.open{opacity:1;pointer-events:auto}
+  .bs{position:fixed;left:50%;bottom:0;width:100%;max-width:480px;z-index:67;background:var(--surface);border-radius:20px 20px 0 0;
+    padding:8px 0 calc(env(safe-area-inset-bottom) + 12px);transform:translate(-50%,105%);transition:transform .25s ease;max-height:75vh;display:flex;flex-direction:column}
+  .bs.open{transform:translate(-50%,0)}
+  [data-theme="dark"] .bs{background:#171A21}
+  .bs-grab{width:36px;height:4px;border-radius:2px;background:var(--border);margin:0 auto 10px}
+  .bs-head{display:flex;justify-content:space-between;align-items:center;padding:4px 18px 10px}
+  .bs-head b{font-size:15px;font-weight:700}
+  .bs-head span{font-size:12.5px;color:var(--brand);font-weight:600}
+  .bs-list{overflow-y:auto}
+  .bs-row{display:flex;align-items:center;gap:10px;padding:11px 18px;font-size:13px}
+  .bs-row + .bs-row{border-top:1px solid var(--line)}
+  .bs-row b{font:600 13px ui-monospace,SFMono-Regular,Menlo,monospace}
+  .bs-row .w{flex:1;color:var(--muted);display:flex;align-items:center;gap:5px}
+  .bs-row .w i{width:7px;height:7px;border-radius:50%}
+
+
+  /* notifications dropdown */
+  .icon-btn .dot{display:none}
+  .icon-btn .nb{position:absolute;top:-3px;right:-3px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--urgent);
+    color:#fff;font-size:10.5px;font-weight:700;line-height:18px;text-align:center;box-shadow:0 0 0 2px var(--surface)}
+  .icon-btn .nb:empty{display:none}
+  .np-bg{position:fixed;inset:0;z-index:60;opacity:0;pointer-events:none}
+  .np-bg.open{pointer-events:auto}
+  .np{position:fixed;z-index:61;top:calc(env(safe-area-inset-top) + 62px);right:max(12px,calc(50vw - 240px + 12px));
+    width:min(360px,calc(100vw - 24px));max-height:72vh;display:flex;flex-direction:column;background:var(--surface);
+    border:1px solid var(--line);border-radius:18px;box-shadow:0 24px 48px -16px rgba(15,23,42,.35);
+    opacity:0;transform:translateY(-6px) scale(.98);transform-origin:top right;pointer-events:none;transition:.16s ease}
+  .np.open{opacity:1;transform:none;pointer-events:auto}
+  [data-theme="dark"] .np{background:#171A21}
+  .np-head{display:flex;justify-content:space-between;align-items:center;padding:14px 16px 6px}
+  .np-head b{font-size:18px;font-weight:800}
+  .np-head button{border:0;background:none;font:600 12.5px Inter,'Noto Sans Bengali',sans-serif;color:var(--brand);padding:0}
+  .np-tabs{display:flex;gap:6px;padding:4px 16px 8px}
+  .np-tabs button{height:30px;padding:0 12px;border-radius:15px;border:0;background:transparent;font:600 13px Inter,'Noto Sans Bengali',sans-serif;color:var(--muted)}
+  .np-tabs button.on{background:var(--brand-soft);color:var(--brand)}
+  .np-list{overflow-y:auto;padding:0 6px 8px}
+  .np-sec{font-size:12px;font-weight:700;color:var(--ink);padding:10px 10px 4px}
+  .ni{display:flex;align-items:flex-start;gap:11px;width:100%;padding:9px 10px;border:0;border-radius:12px;background:transparent;text-align:left;font-family:inherit}
+  .ni:active{background:var(--fill-2)}
+  .ni.unread{background:var(--brand-soft)}
+  [data-theme="dark"] .ni.unread{background:rgba(124,108,255,.10)}
+  .ni-ic{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center}
+  .ni-ic.reply{background:var(--t-purple);color:#8B5CF6}
+  .ni-ic.warn{background:var(--t-amber);color:var(--tx-amber)}
+  .ni-ic.ok{background:var(--t-green);color:var(--tx-green)}
+  .ni-ic.bad{background:var(--t-red);color:var(--tx-red)}
+  .ni-ic.info{background:var(--t-blue);color:var(--tx-blue)}
+  .ni-tx{flex:1;min-width:0;font-size:13.5px;line-height:1.4;color:var(--ink-2)}
+  .ni-tx b{color:var(--ink);font-weight:700}
+  .ni-tx .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;font-weight:600;color:var(--ink)}
+  .ni-tx q{color:var(--muted)}
+  .ni-tm{display:block;font-size:11.5px;margin-top:3px;color:var(--muted)}
+  .ni.unread .ni-tm{color:var(--brand);font-weight:600}
+  .ni-dot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--brand);margin-top:15px;visibility:hidden}
+  .ni.unread .ni-dot{visibility:visible}
+  .np-empty{padding:30px 16px;text-align:center;font-size:13px;color:var(--faint)}
+
+  /* header shadow on scroll */
+  .tk-header::after{content:"";position:absolute;left:16px;right:16px;bottom:-2px;height:2px;border-radius:0 0 2px 2px;
+    background:linear-gradient(rgba(15,23,42,.10),rgba(15,23,42,0));opacity:0;transition:opacity .2s;pointer-events:none}
+  .tk-header.scrolled::after{opacity:1}
+  [data-theme="dark"] .tk-header::after{background:linear-gradient(rgba(0,0,0,.6),rgba(0,0,0,0))}
+</style>
+<script>
+  // apply saved theme before paint
+  (function(){var m='light';try{m=localStorage.getItem('theme')||'light'}catch(e){}
+    var d=m==='dark'||(m==='system'&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme',d?'dark':'light');})();
+</script>
+</head>
+<body>
+
+<!-- ============ HEADER ============ -->
+<section class="view" id="view-tickets">
+<header class="tk-header">
+  <div class="tk-top">
+    <div>
+      <h1 class="tk-title" data-g="tickets">Tickets</h1>
+    </div>
+    <div class="tk-actions">
+      <button class="icon-btn" aria-label="Notifications">
+        <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="dot"></span><span class="nb"></span>
+      </button>
+    </div>
+  </div>
+
+  <label class="tk-search">
+    <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input type="search" placeholder="Search" data-gp="search">
+  </label>
+
+  <div class="chips" id="chips">
+      <button class="chip active" data-k="all"><span data-g="all">All</span> <span class="count">18</span></button>
+      <button class="chip" data-k="pending"><span data-g="pending">Pending</span> <span class="count">0</span></button>
+      <button class="chip" data-k="ongoing"><span data-g="ongoing">Ongoing</span> <span class="count">2</span></button>
+      <button class="chip" data-k="noResponse"><span data-g="noResponse">No response</span> <span class="count">3</span></button>
+      <button class="chip" data-k="settled"><span data-g="settled">Settled</span> <span class="count">16</span></button>
+  </div>
+</header>
+
+<!-- ============ TICKETS ============ -->
+<!-- add class "new" + <span class="new-dot"> when a ticket has an unread reply -->
+<div class="list">
+
+  <article class="tk new">
+    <div class="ic wallet"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 14.5h2"/></svg></div>
+    <div class="body">
+      <div class="row1"><div class="title"><span class="tid">#T-1042</span> - <span data-g="tOpenClose">Open/Close Wallet</span></div><div class="time">9:12 PM</div><span class="new-dot"></span></div>
+      <div class="row3">
+        <div class="last"><b>Admin:</b> Wallet closed, please check.</div>
+        <div class="tags"><span class="badge b-urgent" data-g="urgent">Urgent</span><span class="badge b-ongoing"><i></i><span data-g="ongoing">Ongoing</span></span></div>
+      </div>
+    </div>
+  </article>
+
+  <article class="tk">
+    <div class="ic settle"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4M4 13a8 8 0 0 0 14.9 3.5M20 20v-4h-4"/></svg></div>
+    <div class="body">
+      <div class="row1"><div class="title"><span class="tid">#T-1050</span> - <span data-g="tReconnect">Reconnect wallet / OTP</span></div><div class="time">3:40 PM</div></div>
+      <div class="row3">
+        <div class="last"><b>Admin:</b> 5 reconnected. Checking AGATA006 and AGATA007.</div>
+        <div class="tags"><span class="badge b-ongoing"><i></i><span data-g="ongoing">Ongoing</span></span></div>
+      </div>
+    </div>
+  </article>
+
+  <article class="tk">
+    <div class="ic wallet"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 14.5h2"/></svg></div>
+    <div class="body">
+      <div class="row1"><div class="title"><span class="tid">#T-1041</span> - <span data-g="tOpenClose">Open/Close Wallet</span></div><div class="time">Dec 1</div></div>
+      <div class="row3">
+        <div class="last"><b>Admin:</b> Done, wallet reopened.</div>
+        <div class="tags"><span class="badge b-settled"><i></i><span data-g="settled">Settled</span></span></div>
+      </div>
+    </div>
+  </article>
+
+  <article class="tk">
+    <div class="ic wallet"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 14.5h2"/></svg></div>
+    <div class="body">
+      <div class="row1"><div class="title"><span class="tid">#T-1040</span> - <span data-g="tOpenClose">Open/Close Wallet</span></div><div class="time">Dec 1</div></div>
+      <div class="row3">
+        <div class="last" data-g="autoClosed">Auto-closed after 30 min</div>
+        <div class="tags"><span class="badge b-urgent" data-g="urgent">Urgent</span><span class="badge b-none" data-g="noResponse">No response</span></div>
+      </div>
+    </div>
+  </article>
+
+  <article class="tk">
+    <div class="ic settle"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></div>
+    <div class="body">
+      <div class="row1"><div class="title"><span class="tid">#T-1033</span> - <span data-g="tSettlement">Settlement</span> · BDT 10,000</div><div class="time">Nov 20</div></div>
+      <div class="row3">
+        <div class="last" data-g="autoClosed">Auto-closed after 30 min</div>
+        <div class="tags"><span class="badge b-none" data-g="noResponse">No response</span></div>
+      </div>
+    </div>
+  </article>
+
+  <article class="tk">
+    <div class="ic shop"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M4 9l1.5-5h13L20 9M4 9v10h16V9M4 9h16M9 19v-5h6v5"/></svg></div>
+    <div class="body">
+      <div class="row1"><div class="title"><span class="tid">#T-1032</span> - <span data-g="tReplace">Shop replacement</span></div><div class="time">Nov 20</div></div>
+      <div class="row3">
+        <div class="last" data-g="autoClosed">Auto-closed after 30 min</div>
+        <div class="tags"><span class="badge b-none" data-g="noResponse">No response</span></div>
+      </div>
+    </div>
+  </article>
+
+  <article class="tk">
+    <div class="ic settle"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></div>
+    <div class="body">
+      <div class="row1"><div class="title"><span class="tid">#T-1031</span> - <span data-g="tSettlement">Settlement</span> · BDT 10,000</div><div class="time">Nov 20</div></div>
+      <div class="row3">
+        <div class="last"><b>Admin:</b> Sent, please confirm.</div>
+        <div class="tags"><span class="badge b-settled"><i></i><span data-g="settled">Settled</span></span></div>
+      </div>
+    </div>
+  </article>
+</div>
+
+<!-- ============ BOTTOM NAV ============ -->
+</section>
+
+<!-- ================= BALANCE VIEW ================= -->
+<section class="view" id="view-balance" hidden>
+  <header class="tk-header">
+    <div class="tk-top">
+      <div>
+        <h1 class="tk-title" data-g="balance">Balance</h1>
+      </div>
+      <div class="tk-actions">
+        <button class="icon-btn" aria-label="Notifications">
+        <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="dot"></span><span class="nb"></span>
+      </button>
+      </div>
+    </div>
+      <label class="tk-search">
+    <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input type="search" id="shopSearch" placeholder="Search" data-gp="search">
+  </label>
+  <div class="chip-row">
+    <div class="chips" id="blChips">
+      <button class="chip active" data-line="all"><span data-g="all">All</span> <span class="count"></span></button>
+      <button class="chip" data-line="cashout"><span data-g="cashout">Cashout</span> <span class="count"></span></button>
+      <button class="chip" data-line="send"><span data-g="sendMoney">Send Money</span> <span class="count"></span></button>
+    </div>
+    <div class="dd" id="stDD">
+      <button class="dd-btn" id="fltBtn" aria-haspopup="listbox"><span id="fltLabel">Status</span>
+        <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+      <div class="dd-menu" role="listbox">
+        <button class="dd-opt active" data-st="all" data-g="all">All</button>
+        <button class="dd-opt" data-st="active" data-g="active">Active</button>
+        <button class="dd-opt" data-st="disconnected" data-g="disconnected">Disconnected</button>
+        <button class="dd-opt" data-st="disabled" data-g="disabled">Disabled</button>
+      </div>
+    </div>
+  </div>
+  </header>
+
+  <div class="summary">
+    <div class="tiles">
+      <div class="tile red"><span data-g="totalDisc">Total discrepancy</span><b id="sumDisc">898,245</b></div>
+      <div class="tile"><span data-g="companyBal">Company balance</span><b id="sumCompany">1,245,310</b></div>
+      <div class="tile"><span data-g="shops">Shops</span><b id="sumShops">69</b></div>
+    </div>
+    <div class="upd-row">
+      <span class="upd-pill" id="updPill"><i></i><span id="updAgo">Last update: –</span></span>
+      <span class="upd-time" id="updTime"></span>
+    </div>
+  </div>
+
+  <div class="shop-list" id="shopList"></div>
+</section>
+
+<!-- ================= REPORTS VIEW (coming soon) ================= -->
+<section class="view" id="view-reports" hidden>
+  <header class="tk-header">
+    <div class="tk-top">
+      <div><h1 class="tk-title" data-g="reports">Reports</h1></div>
+      <div class="tk-actions">
+        <button class="icon-btn" aria-label="Notifications">
+        <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="dot"></span><span class="nb"></span>
+      </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="soon">
+
+    <div class="soon-card">
+      <span class="soon-pill" data-g="comingSoon">Coming soon</span>
+      <h3 data-g="dailyReports">Daily reports</h3>
+      <p data-g="dailyReportsD">Transactions and commission, all in one place.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ================= ACCOUNT VIEW ================= -->
+<section class="view" id="view-account" hidden>
+  <header class="tk-header">
+    <div class="tk-top">
+      <div><h1 class="tk-title" data-g="account">Account</h1></div>
+      <div class="tk-actions">
+        <button class="icon-btn" aria-label="Notifications">
+        <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="dot"></span><span class="nb"></span>
+      </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="acc">
+    <div class="profile">
+      <div class="pf-av">MO</div>
+      <div><b>MOTIN</b><span>@motin · Leader</span></div>
+    </div>
+
+
+    <div class="grp-lbl" data-g="settings">Settings</div>
+    <div class="grp">
+      <div class="row">
+        <svg width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M4 5h9M8.5 3v2M6 5c.6 3 2.6 5.4 5 6.5M11 5c-.7 3.4-3.2 6.2-6.5 7.5"/><path d="m13 20 4-9 4 9M14.5 17h5"/></svg>
+        <span class="rl" data-g="language">Language</span>
+        <div class="mini-seg" id="accLang"><button data-lang="en" class="on">EN</button><button data-lang="bn">বাংলা</button></div>
+      </div>
+      <div class="row">
+        <svg width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" id="themeIc"></svg>
+        <span class="rl" data-g="theme">Dark mode</span>
+        <button class="switch" id="themeSw" role="switch" aria-checked="false" aria-label="Dark mode"><i></i></button>
+      </div>
+      <div class="row">
+        <svg width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="rl" data-g="notifications">Notifications</span>
+        <button class="switch on" id="notifSw" role="switch" aria-checked="true" aria-label="Notifications"><i></i></button>
+      </div>
+      <button class="row tap" data-soon>
+        <svg width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1"/></svg>
+        <span class="rl" data-g="changePw">Change password</span><svg class="chev" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+    </div>
+
+    <div class="grp-lbl" data-g="help">Help</div>
+    <div class="grp">
+      <button class="row tap" data-soon>
+        <svg width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg>
+        <span class="rl" data-g="support">Contact support</span><svg class="chev" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+      <div class="row">
+        <svg width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+        <span class="rl" data-g="appVersion">App version</span><span class="rv">1.0.0</span>
+      </div>
+    </div>
+
+    <button class="logout" id="logout" data-g="logout">Log out</button>
+  </div>
+</section>
+
+<!-- generic confirm -->
+<div class="dlg-bg" id="cfm" role="alertdialog" aria-modal="true">
+  <div class="dlg">
+    <div class="dlg-ic"><svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg></div>
+    <h3 id="cfmT"></h3><p id="cfmB"></p>
+    <div class="dlg-btns"><button class="keep" id="cfmNo" data-g="cancel">Cancel</button><button class="discard" id="cfmYes"></button></div>
+  </div>
+</div>
+
+<nav class="nav">
+  <a href="#" class="active" data-view="tickets">
+    <svg fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v1.5a2.5 2.5 0 0 0 0 5V16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1.5a2.5 2.5 0 0 0 0-5z"/><path d="M14 6v2M14 11v2M14 16v2"/></svg>
+    <span data-g="tickets">Tickets</span></a>
+  <a href="#" data-view="balance">
+    <svg fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M19 7V5.5A1.5 1.5 0 0 0 17.5 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h13a1 1 0 0 0 1-1v-3"/><path d="M20 8H6a2 2 0 0 1-2-2"/><path d="M20 12h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/></svg>
+    <span data-g="balance">Balance</span></a>
+  <a href="#" class="req" data-new aria-label="New request">
+    <span class="req-btn"><svg fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+    <span class="req-gap"></span></a>
+  <a href="#" data-view="reports">
+    <svg fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-3-2-2 2-2-2-2 2-2-2-3 2"/><path d="M9 7h6M9 11h6M13 15h2"/></svg>
+    <span data-g="reports">Reports</span></a>
+  <a href="#" data-view="account">
+    <svg fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.6 18.4a6 6 0 0 1 10.8 0"/></svg>
+    <span data-g="account">Account</span></a>
+</nav>
+
+<!-- ================= NEW TICKET (opens from + Request) ================= -->
+<div class="nt" id="nt" role="dialog" aria-modal="true" aria-labelledby="ntTitle">
+  <header class="nt-top">
+    <button class="nt-x" id="ntClose" aria-label="Cancel">
+      <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+    <h2 id="ntTitle" data-i="newTicket">New ticket</h2>
+    <div class="lang" id="lang"><button class="on" data-lang="en">EN</button><button data-lang="bn">বাংলা</button></div>
+  </header>
+
+  <div class="nt-body" id="ntBody">
+    <div class="f-lbl"><span data-i="whatType">What do you need?</span><span class="req">*</span></div>
+    <div class="types" id="types">
+      <button class="type" data-t="concern">
+        <span class="ti" style="background:var(--t-purple);color:#8B5CF6"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></span>
+        <span><b data-i="concern">Agent concern</b><small data-i="concernD">Report issues with agents, wallets or accounts.</small></span>
+        <span class="radio"></span>
+        <span class="chg"><span data-i="change">Change</span><svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+      </button>
+      <button class="type" data-t="replace">
+        <span class="ti" style="background:var(--t-green);color:var(--tx-green)"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M4 9l1.5-5h13L20 9M4 9v10h16V9M4 9h16M9 19v-5h6v5"/></svg></span>
+        <span><b data-i="replace">Shop replacement</b><small data-i="replaceD">Replace existing shop(s) with new shop(s).</small></span>
+        <span class="radio"></span>
+        <span class="chg"><span data-i="change">Change</span><svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+      </button>
+      <button class="type" data-t="add">
+        <span class="ti" style="background:var(--t-blue);color:#3B82F6"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M19 8v6M16 11h6"/></svg></span>
+        <span><b data-i="add">Adding new account</b><small data-i="addD">Add new shop account(s) to the system.</small></span>
+        <span class="radio"></span>
+        <span class="chg"><span data-i="change">Change</span><svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+      </button>
+    </div>
+
+    <!-- ---------- Agent concern ---------- -->
+    <section class="form" data-f="concern" hidden>
+      <div class="field">
+        <div class="f-lbl"><span data-i="issueType">Issue type</span><span class="req">*</span></div>
+        <div class="opts" id="issues">
+          <button class="o" data-v="open_close"><span data-i="iss1">Open/Close Wallet</span><span class="u" data-i="urgent">Urgent</span></button>
+          <button class="o" data-v="reconnect" data-i="iss2">Reconnect wallet/OTP</button>
+          <button class="o" data-v="clear" data-i="iss3">Clear Balance</button>
+          <button class="o" data-v="reduce" data-i="iss4">Reduce Balance</button>
+          <button class="o" data-v="others" data-i="iss5">Others</button>
+        </div>
+      </div>
+      <div class="field">
+        <div class="f-lbl"><span data-i="agentIds">Shop(s)</span><span class="req">*</span></div>
+        <div class="picker" id="agentPicker"></div>
+      </div>
+      <div class="field">
+        <div class="f-lbl"><span data-i="details">Additional details</span><span class="opt-tag" data-i="optional">(optional)</span></div>
+        <textarea class="ta" id="details" maxlength="500" data-ip="detailsPh" placeholder="Anything that may help our team."></textarea>
+        <div class="ta-count"><span id="taCount">0</span>/500</div>
+      </div>
+    </section>
+
+    <!-- ---------- Shop replacement ---------- -->
+    <section class="form" data-f="replace" hidden>
+      <div class="field">
+        <div class="f-lbl"><span data-i="shopsReplace">Shops to replace</span><span class="req">*</span></div>
+        <div class="picker" id="shopPicker"></div>
+      </div>
+    </section>
+
+    <!-- ---------- Adding new account ---------- -->
+    <section class="form" data-f="add" hidden>
+      <div class="note top">
+        <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+        <span data-i="addNote">No shop selection needed. Just set the daily limit, duration and number of shops.</span>
+      </div>
+      <div class="field">
+        <div class="f-lbl"><span data-i="dailyLimit">Daily limit</span><span class="req">*</span></div>
+        <label class="inp"><span class="pre">BDT</span><input id="limit" inputmode="numeric" placeholder="0"></label>
+      </div>
+      <div class="field">
+        <div class="f-lbl"><span data-i="duration">Limit duration</span><span class="req">*</span></div>
+        <div class="seg" id="duration" style="margin:0"><button data-d="day" data-i="dayShift">Day shift</button><button data-d="24h" data-i="h24">24 hours</button></div>
+      </div>
+      <div class="field">
+        <div class="f-lbl"><span data-i="howMany">How many shops</span><span class="req">*</span></div>
+        <div class="stepper"><button id="minus" aria-label="Less">−</button><output id="count">1</output><button id="plus" aria-label="More">+</button></div>
+      </div>
+    </section>
+
+  </div>
+
+  <footer class="nt-foot"><button class="submit" id="submit" disabled data-i="submit">Submit ticket</button></footer>
+
+  <!-- success screen -->
+  <div class="done" id="done" hidden>
+    <div class="done-body">
+      <div class="done-check">
+        <svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-16"/></svg>
+      </div>
+      <h3 data-i="doneT">Ticket submitted</h3>
+      <div class="done-id" id="doneId">#T-1043</div>
+      <p data-i="doneB">Our team will review it shortly. You'll see a purple dot on the ticket when there's a reply.</p>
+
+      <div class="sum" id="doneSum"></div>
+    </div>
+    <div class="done-foot">
+      <button class="submit" id="viewTicket" data-i="viewTicket">View ticket</button>
+      <button class="ghost" id="another" data-i="another">Create another ticket</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= TICKET DETAIL (chat) ================= -->
+<div class="td" id="td" role="dialog" aria-modal="true" aria-labelledby="tdTitle">
+  <header class="td-top">
+    <button class="td-back" id="tdBack" aria-label="Back">
+      <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
+    </button>
+    <div class="td-h"><b id="tdTitle"></b><span id="tdId"></span></div>
+    <div class="td-tags" id="tdTags"></div>
+  </header>
+
+  <div class="td-body" id="tdBody">
+    <div class="td-info" id="tdInfo"></div>
+    <div class="td-msgs" id="tdMsgs"></div>
+  </div>
+
+  <div class="td-quick" id="tdQuick"></div>
+  <footer class="td-comp" id="tdComp">
+    <label class="td-att" aria-label="Attach image">
+      <input type="file" accept="image/*" id="tdFile" hidden>
+      <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-9 9"/></svg>
+    </label>
+    <input id="tdInput" autocomplete="off" data-gp="writeMsg" placeholder="Write a message">
+    <button class="td-send" id="tdSend" aria-label="Send" disabled>
+      <svg width="18" height="18" fill="currentColor" viewBox="0 0 24 24"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12.6 2-12.6 2z"/></svg>
+    </button>
+  </footer>
+  <footer class="td-closed" id="tdClosed" hidden>
+    <p data-g="closedNote">This ticket is closed.</p>
+    <button id="tdNew" data-g="createNew">Create a new ticket</button>
+  </footer>
+</div>
+
+<!-- shops sheet -->
+<div class="bs-bg" id="bsBg"></div>
+<div class="bs" id="bs" role="dialog" aria-modal="true" aria-labelledby="bsT">
+  <div class="bs-grab"></div>
+  <div class="bs-head"><b id="bsT" data-g="shopsInTicket">Shops in this ticket</b><span id="bsCount"></span></div>
+  <div class="bs-list" id="bsList"></div>
+</div>
+
+<!-- ================= NOTIFICATIONS DROPDOWN (like FB) ================= -->
+<div class="np-bg" id="npBg"></div>
+<div class="np" id="np" role="dialog" aria-label="Notifications">
+  <div class="np-head"><b data-g="notifications">Notifications</b><button id="npRead" data-g="markRead">Mark all as read</button></div>
+  <div class="np-tabs" id="npTabs"><button class="on" data-f="all" data-g="all">All</button><button data-f="unread" data-g="unread">Unread</button></div>
+  <div class="np-list" id="npList"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!-- discard confirm -->
+<div class="dlg-bg" id="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dlgT" aria-describedby="dlgB">
+  <div class="dlg">
+    <div class="dlg-ic"><svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></div>
+    <h3 id="dlgT" data-i="discardT">Discard this ticket?</h3>
+    <p id="dlgB" data-i="discardB">Your changes won't be saved.</p>
+    <div class="dlg-btns"><button class="keep" id="dlgKeep" data-i="keep">Keep editing</button><button class="discard" id="dlgDiscard" data-i="discard">Discard</button></div>
+  </div>
+</div>
+
+
+<script>
+  /* =================== APP LANGUAGE (EN / বাংলা) =================== */
+  const I18N=(function(){
+    const D={
+      en:{tickets:'Tickets',balance:'Balance',request:'Request',reports:'Reports',account:'Account',search:'Search',
+        all:'All',pending:'Pending',ongoing:'Ongoing',noResponse:'No response',settled:'Settled',urgent:'Urgent',
+        tOpenClose:'Open/Close Wallet',tSettlement:'Settlement',tReplace:'Shop replacement',
+        autoClosed:'Auto-closed after 30 min',justNow:'Just now',shopsUnit:'shop(s)',
+        cashout:'Cashout',sendMoney:'Send Money',status:'Status',active:'Active',disconnected:'Disconnected',disabled:'Disabled',
+        totalDisc:'Total discrepancy',companyBal:'Company balance',shops:'Shops',lastUpdate:'Last update',
+        updJust:'just now',updMin:'{n} min ago',updHr:'{n} hrs ago',updDay:'{n} days ago',
+        company:'Company',inside:'Inside',agentWd:'Agent WD',noShops:'No shops found',
+        comingSoon:'Coming soon',dailyReports:'Daily reports',dailyReportsD:'Transactions and commission, all in one place.',
+        settings:'Settings',help:'Help',language:'Language',theme:'Dark mode',
+        notifications:'Notifications',changePw:'Change password',support:'Contact support',appVersion:'App version',
+        logout:'Log out',logoutQ:'Log out?',logoutB:"You'll need to sign in again to use the app.",cancel:'Cancel',loggedOut:'Logged out (demo)',markRead:'Mark all as read',unread:'Unread',newS:'New',earlier:'Earlier',noNotif:'No notifications',
+        nReply:'<b>Admin</b> replied to <span class="mono">{id}</span>: <q>{t}</q>',nRemind:'Reply to <span class="mono">{id}</span> within <b>{m} min</b> or it will auto-close.',
+        nProgress:'<span class="mono">{id}</span>: <b>{a} of {b}</b> shops reconnected.',nDisc:'<span class="mono">{id}</span> is <b>disconnected</b> · Agent WD {v}',
+        nSettled:'<span class="mono">{id}</span> was <b>settled</b>.',nAuto:'<span class="mono">{id}</span> was <b>auto-closed</b> · no reply in 30 min.',
+        agoMin:'{n}m',agoHr:'{n}h',agoDay:'{n}d',
+        tReconnect:'Reconnect wallet / OTP',tAdd:'Adding new account',tClear:'Clear Balance',tReduce:'Reduce Balance',tOthers:'Others',
+        shop:'Shop',wallet:'Wallet',sent:'Sent',nShops:'{n} shops',viewAll:'View all',moreN:'+{n} more',doneOf:'{a} of {b} done',
+        shopsInTicket:'Shops in this ticket',doneS:'Done',writeMsg:'Write a message',closedNote:'This ticket is closed.',createNew:'Create a new ticket',
+        replyWithin:'Reply within {n} min or this closes',qConfirm:'Confirmed, done',qStill:'Still not working',qAllDone:'All done',qSome:'Some still not working',
+        sysOngoing:'Status changed to Ongoing',sysSettled:'Settled',sysAuto:'Auto-closed · no reply in 30 min',sysCreated:'Ticket created'},
+      bn:{tickets:'টিকিট',balance:'ব্যালেন্স',request:'অনুরোধ',reports:'রিপোর্ট',account:'অ্যাকাউন্ট',search:'খুঁজুন',
+        all:'সব',pending:'অপেক্ষমাণ',ongoing:'চলমান',noResponse:'সাড়া নেই',settled:'সম্পন্ন',urgent:'জরুরি',
+        tOpenClose:'ওয়ালেট খোলা/বন্ধ',tSettlement:'সেটেলমেন্ট',tReplace:'শপ পরিবর্তন',
+        autoClosed:'৩০ মিনিট পর স্বয়ংক্রিয়ভাবে বন্ধ',justNow:'এইমাত্র',shopsUnit:'টি শপ',
+        cashout:'ক্যাশআউট',sendMoney:'সেন্ড মানি',status:'স্ট্যাটাস',active:'সক্রিয়',disconnected:'সংযোগ বিচ্ছিন্ন',disabled:'নিষ্ক্রিয়',
+        totalDisc:'মোট গরমিল',companyBal:'কোম্পানি ব্যালেন্স',shops:'শপ',lastUpdate:'শেষ আপডেট',
+        updJust:'এইমাত্র',updMin:'{n} মিনিট আগে',updHr:'{n} ঘণ্টা আগে',updDay:'{n} দিন আগে',
+        company:'কোম্পানি',inside:'ভিতরে',agentWd:'এজেন্ট উত্তোলন',noShops:'কোনো শপ পাওয়া যায়নি',
+        comingSoon:'শীঘ্রই আসছে',dailyReports:'দৈনিক রিপোর্ট',dailyReportsD:'লেনদেন ও কমিশন, সব এক জায়গায়।',
+        settings:'সেটিংস',help:'সাহায্য',language:'ভাষা',theme:'ডার্ক মোড',
+        notifications:'নোটিফিকেশন',changePw:'পাসওয়ার্ড পরিবর্তন',support:'সাপোর্টে যোগাযোগ',appVersion:'অ্যাপ ভার্সন',
+        logout:'লগ আউট',logoutQ:'লগ আউট করবেন?',logoutB:'অ্যাপ ব্যবহার করতে আবার সাইন ইন করতে হবে।',cancel:'বাতিল',loggedOut:'লগ আউট হয়েছে (ডেমো)',markRead:'সব পড়া হয়েছে',unread:'অপঠিত',newS:'নতুন',earlier:'আগের',noNotif:'কোনো নোটিফিকেশন নেই',
+        nReply:'<b>Admin</b> <span class="mono">{id}</span>-এ উত্তর দিয়েছে: <q>{t}</q>',nRemind:'<b>{m} মিনিটের</b> মধ্যে <span class="mono">{id}</span>-এ উত্তর দিন, না হলে এটি বন্ধ হবে।',
+        nProgress:'<span class="mono">{id}</span>: <b>{b}টির মধ্যে {a}টি</b> শপ পুনঃসংযুক্ত।',nDisc:'<span class="mono">{id}</span> <b>সংযোগ বিচ্ছিন্ন</b> · এজেন্ট উত্তোলন {v}',
+        nSettled:'<span class="mono">{id}</span> <b>সম্পন্ন</b> হয়েছে।',nAuto:'<span class="mono">{id}</span> <b>স্বয়ংক্রিয়ভাবে বন্ধ</b> · ৩০ মিনিটে উত্তর নেই।',
+        agoMin:'{n} মি',agoHr:'{n} ঘ',agoDay:'{n} দি',
+        tReconnect:'ওয়ালেট পুনঃসংযোগ / OTP',tAdd:'নতুন অ্যাকাউন্ট যোগ',tClear:'ব্যালেন্স ক্লিয়ার',tReduce:'ব্যালেন্স কমানো',tOthers:'অন্যান্য',
+        shop:'শপ',wallet:'ওয়ালেট',sent:'পাঠানো',nShops:'{n}টি শপ',viewAll:'সব দেখুন',moreN:'+{n} আরও',doneOf:'{b}টির মধ্যে {a}টি সম্পন্ন',
+        shopsInTicket:'এই টিকিটের শপ',doneS:'সম্পন্ন',writeMsg:'মেসেজ লিখুন',closedNote:'এই টিকিট বন্ধ হয়ে গেছে।',createNew:'নতুন টিকিট তৈরি করুন',
+        replyWithin:'{n} মিনিটের মধ্যে উত্তর দিন, না হলে এটি বন্ধ হবে',qConfirm:'নিশ্চিত, সম্পন্ন',qStill:'এখনও কাজ করছে না',qAllDone:'সব সম্পন্ন',qSome:'কিছু এখনও কাজ করছে না',
+        sysOngoing:'স্ট্যাটাস চলমান করা হয়েছে',sysSettled:'সম্পন্ন',sysAuto:'স্বয়ংক্রিয়ভাবে বন্ধ · ৩০ মিনিটে উত্তর নেই',sysCreated:'টিকিট তৈরি হয়েছে'}
+    };
+    let lang='en'; try{lang=localStorage.getItem('lang')||'en';}catch(e){}
+    const subs=[];
+    const g=(k,n)=>String((D[lang]&&D[lang][k])??D.en[k]??k).replace('{n}',n);
+    function paint(){
+      document.documentElement.lang=lang;
+      document.querySelectorAll('[data-g]').forEach(el=>el.textContent=g(el.dataset.g));
+      document.querySelectorAll('[data-gp]').forEach(el=>el.placeholder=g(el.dataset.gp));
+    }
+    return{ g, get lang(){return lang;}, on:f=>subs.push(f),
+      set(l){ lang=l; try{localStorage.setItem('lang',l);}catch(e){} paint(); subs.forEach(f=>f(l)); } };
+  })();
+  const g=I18N.g;
+
+  /* ---------- tab switching ---------- */
+  document.querySelectorAll('.nav a').forEach(a=>a.addEventListener('click',e=>{
+    e.preventDefault();
+    if(a.hasAttribute('data-new')){ window.openNewTicket(); return; }   // + Request opens the form
+    const v=a.dataset.view; if(!v) return;
+    document.querySelectorAll('.nav a').forEach(x=>x.classList.remove('active'));
+    a.classList.add('active');
+    document.querySelectorAll('.view').forEach(x=>x.hidden = x.id!=='view-'+v);
+    window.scrollTo(0,0);
+  }));
+
+  /* ---------- chip helper ---------- */
+  function chipGroup(el,onPick){
+    el.addEventListener('click',e=>{
+      const c=e.target.closest('.chip'); if(!c) return;
+      el.querySelectorAll('.chip').forEach(x=>x.classList.remove('active'));
+      c.classList.add('active');
+      c.scrollIntoView({behavior:'smooth',inline:'center',block:'nearest'});
+      onPick && onPick(c);
+    });
+  }
+  chipGroup(document.getElementById('chips'));
+
+  /* ---------- balance data (replace with your API) ---------- */
+  // line: 'cashout' | 'send'   status: 'active' | 'disconnected' | 'disabled'
+  const shops=[
+    {line:'send',status:'disconnected',name:'N-B1PS2-RED048-BK',company:484498,inside:0,    wd:484498,lastActive:'30 Sep'},
+    {line:'send',status:'disconnected',name:'N-B1PS2-RED043-NG',company:43268, inside:0,    wd:43268, lastActive:'Yesterday'},
+    {line:'send',status:'active',name:'N-B1PS2-RED031-NG',company:52063, inside:14238,wd:37825, lastActive:null},
+    {line:'cashout',status:'active',name:'N-B1PS2-RED035-NG',company:44917, inside:10251,wd:34666, lastActive:null},
+    {line:'send',status:'active',name:'N-B1PS2-RED009-NG',company:36083, inside:10390,wd:25693, lastActive:null},
+    {line:'cashout',status:'active',name:'N-B1PS2-RED019-NG',company:47751, inside:22218,wd:25534, lastActive:null},
+    {line:'send',status:'active',name:'N-B1PS2-RED005-NG',company:31241, inside:6046, wd:25195, lastActive:null},
+    {line:'cashout',status:'disconnected',name:'N-B1PS3-RED065-BK',company:25141, inside:0,    wd:25141, lastActive:'23 Oct'},
+    {line:'send',status:'active',name:'N-B1PS2-RED034-NG',company:39497, inside:14430,wd:25066, lastActive:null},
+    {line:'send',status:'active',name:'N-B1PS2-RED008-NG',company:49326, inside:24818,wd:24508, lastActive:null},
+    {line:'send',status:'disconnected',name:'N-B1PS2-RED014-BK',company:23747, inside:0,    wd:23747, lastActive:'Thu, 26 Nov'},
+    {line:'send',status:'disabled',name:'N-B1PS3-RED077-BK',company:21358, inside:0,    wd:21358, lastActive:'23 Oct'},
+    {line:'send',status:'active',name:'N-B1PS2-RED012-NG',company:43456, inside:25521,wd:17935, lastActive:null},
+    {line:'cashout',status:'active',name:'N-B1PS1-RED110-BK',company:18029, inside:4279, wd:13750, lastActive:null},
+    {line:'cashout',status:'disabled',name:'N-B1PS2-RED008-BK',company:11479, inside:0,    wd:11479, lastActive:'Sat, 28 Nov'},
+  ];
+  const fmt=n=>n.toLocaleString('en-US');
+  let line='all', status='all', q='';
+
+  function renderShops(){
+    const byStatus=shops.filter(s=>status==='all'||s.status===status)
+                        .filter(s=>s.name.toLowerCase().includes(q));
+    const counts={all:byStatus.length,cashout:byStatus.filter(s=>s.line==='cashout').length,send:byStatus.filter(s=>s.line==='send').length};
+    document.querySelectorAll('#blChips .chip').forEach(c=>c.querySelector('.count').textContent=counts[c.dataset.line]);
+
+    const list=byStatus.filter(s=>line==='all'||s.line===line).sort((a,b)=>b.wd-a.wd);
+
+    document.getElementById('shopList').innerHTML = list.length ? list.map((s,i)=>`
+      <div class="shop">
+        <div class="top">
+          <div class="name"><span class="no">${i+1}</span>${s.name}</div>
+          ${s.status==='active' ? `<span class="pill on">${g('active')}</span>` : s.status==='disabled' ? `<span class="pill dis">${g('disabled')}</span>` : `<span class="pill off">${g('disconnected')} · ${s.lastActive}</span>`}
+        </div>
+        <div class="cols">
+          <div><span>${g('company')}</span><b>${fmt(s.company)}</b></div>
+          <div><span>${g('inside')}</span><b class="${s.inside?'':'zero'}">${fmt(s.inside)}</b></div>
+          <div><span>${g('agentWd')}</span><b class="wd">${fmt(s.wd)}</b></div>
+        </div>
+      </div>`).join('') : `<div class="empty">${g('noShops')}</div>`;
+  }
+  chipGroup(document.getElementById('blChips'),c=>{line=c.dataset.line;renderShops();});
+
+  /* status dropdown: label shows "Status" when All, otherwise the picked value */
+  const dd=document.getElementById('stDD');
+  document.getElementById('fltBtn').onclick=e=>{e.stopPropagation();dd.classList.toggle('open');};
+  document.addEventListener('click',()=>dd.classList.remove('open'));
+  dd.querySelectorAll('.dd-opt').forEach(o=>o.onclick=e=>{
+    e.stopPropagation();
+    dd.querySelectorAll('.dd-opt').forEach(x=>x.classList.remove('active'));o.classList.add('active');
+    status=o.dataset.st;
+    document.getElementById('fltLabel').textContent=status==='all'?g('status'):g(status);
+    document.getElementById('fltBtn').classList.toggle('on',status!=='all');
+    dd.classList.remove('open');renderShops();
+  });
+
+
+  document.getElementById('shopSearch').addEventListener('input',e=>{q=e.target.value.trim().toLowerCase();renderShops();});
+  renderShops();
+
+  /* ---------- last update (set from API) ---------- */
+  const lastUpdate=new Date('2026-12-01T18:53:00+06:00');   // BD time
+  function renderUpdated(){
+    const mins=Math.max(0,Math.round((Date.now()-lastUpdate)/60000));
+    const ago = mins<1?g('updJust'): mins<60?g('updMin',mins): mins<1440?g('updHr',Math.floor(mins/60)):g('updDay',Math.floor(mins/1440));
+    document.getElementById('updAgo').textContent=g('lastUpdate')+': '+ago;
+    document.getElementById('updPill').classList.toggle('fresh',mins<30);   // green if < 30 min, amber if older
+    document.getElementById('updTime').textContent=lastUpdate.toLocaleString('en-GB',
+      {timeZone:'Asia/Dhaka',day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true}).replace(',',' ·');
+  }
+  renderUpdated(); setInterval(renderUpdated,60000);
+  I18N.on(()=>{ renderShops(); renderUpdated();
+    document.getElementById('fltLabel').textContent=status==='all'?g('status'):g(status); });
+
+  /* =================== NEW TICKET =================== */
+  (function(){
+    const $=id=>document.getElementById(id);
+    const nt=$('nt');
+
+    /* ----- i18n ----- */
+    const T={
+      en:{},
+      bn:{newTicket:'নতুন টিকিট',whatType:'আপনার কী প্রয়োজন?',change:'পরিবর্তন',
+        concern:'এজেন্ট সমস্যা',concernD:'এজেন্ট, ওয়ালেট বা অ্যাকাউন্ট সংক্রান্ত সমস্যা জানান।',
+        replace:'শপ পরিবর্তন',replaceD:'বিদ্যমান শপ নতুন শপ দিয়ে পরিবর্তন করুন।',
+        add:'নতুন অ্যাকাউন্ট যোগ',addD:'সিস্টেমে নতুন শপ অ্যাকাউন্ট যোগ করুন।',
+        issueType:'সমস্যার ধরন',iss1:'ওয়ালেট খোলা/বন্ধ',urgent:'জরুরি',iss2:'ওয়ালেট পুনঃসংযোগ/OTP',iss3:'ব্যালেন্স ক্লিয়ার',iss4:'ব্যালেন্স কমানো',iss5:'অন্যান্য',
+        agentIds:'শপ',single:'একটি',multiple:'একাধিক',
+        agentHint:'শুধু আপনার অ্যাকাউন্টে বরাদ্দ করা শপগুলো দেখানো হচ্ছে।',
+        details:'অতিরিক্ত তথ্য',optional:'(ঐচ্ছিক)',detailsPh:'আমাদের টিমকে সাহায্য করতে পারে এমন যেকোনো তথ্য দিন।',
+        shopsReplace:'যে শপগুলো পরিবর্তন করতে হবে',shopsHint:'এক বা একাধিক শপ নির্বাচন করুন। ফিল্টার, সব নির্বাচন বা তালিকা পেস্ট করতে পারেন।',
+        addNote:'শপ নির্বাচন লাগবে না। শুধু দৈনিক লিমিট, সময়কাল ও শপের সংখ্যা দিন।',
+        dailyLimit:'দৈনিক লিমিট',duration:'লিমিটের সময়কাল',dayShift:'ডে শিফট',h24:'২৪ ঘণ্টা',howMany:'কতটি শপ',
+        submit:'টিকিট জমা দিন',scopeHint:'শুধু আপনার অ্যাকাউন্টে বরাদ্দ করা শপগুলো দেখানো হচ্ছে।',doneT:'টিকিট জমা হয়েছে',doneB:'আমাদের টিম শীঘ্রই এটি দেখবে। উত্তর এলে টিকিটে একটি বেগুনি ডট দেখবেন।',
+        viewTicket:'টিকিট দেখুন',another:'আরেকটি টিকিট তৈরি করুন',sType:'ধরন',sIssue:'সমস্যা',sShops:'শপ',sDetails:'তথ্য',sLimit:'দৈনিক লিমিট',
+        sDuration:'সময়কাল',sCount:'শপের সংখ্যা',sStatus:'স্ট্যাটাস',sTime:'জমার সময়',pending:'অপেক্ষমাণ',discardT:'এই টিকিট বাতিল করবেন?',discardB:'আপনার পরিবর্তনগুলো সংরক্ষণ হবে না।',keep:'এডিট চালিয়ে যান',discard:'বাতিল করুন',fWallet:'ওয়ালেট',fLine:'লাইন',fStatus:'স্ট্যাটাস',cashout:'ক্যাশআউট',sendMoney:'সেন্ড মানি',active:'সক্রিয়',disconnected:'সংযোগ বিচ্ছিন্ন',
+        resetFilters:'ফিল্টার রিসেট',results:'ফলাফল',selected:'নির্বাচিত',selectAll:'সব নির্বাচন',unselectAll:'সব বাদ দিন',more:'আরও — সার্চ আরও নির্দিষ্ট করুন',
+        done:'সম্পন্ন',pasteTip:'টিপ: একসাথে যোগ করতে আইডির তালিকা পেস্ট করুন',clearAll:'সব মুছুন',added:'যোগ হয়েছে',notFound:'পাওয়া যায়নি',searchAgent:'এজেন্ট আইডি খুঁজুন',searchShop:'শপ খুঁজুন',noMatch:'কোনো মিল পাওয়া যায়নি',sent:'টিকিট জমা হয়েছে'}
+    };
+    document.querySelectorAll('#nt [data-i], #dlg [data-i]').forEach(el=>T.en[el.dataset.i]=el.textContent);
+    document.querySelectorAll('#nt [data-ip]').forEach(el=>T.en[el.dataset.ip]=el.placeholder);
+    Object.assign(T.en,{scopeHint:'Only shops assigned to your account are shown.',searchAgent:'Search agent ID',searchShop:'Search shop',noMatch:'No matching IDs',sent:'Ticket submitted',
+      fWallet:'Wallet',fLine:'Line',fStatus:'Status',cashout:'Cashout',sendMoney:'Send Money',active:'Active',disconnected:'Disconnected',
+      resetFilters:'Reset filters',results:'results',selected:'selected',selectAll:'Select all',unselectAll:'Unselect all',more:'more — refine your search',
+      done:'Done',pasteTip:'Tip: paste a list of IDs to add them all',clearAll:'Clear all',added:'Added',notFound:'not found',
+      sType:'Type',sIssue:'Issue',sShops:'Shop(s)',sDetails:'Details',sLimit:'Daily limit',sDuration:'Duration',sCount:'No. of shops',sStatus:'Status',sTime:'Submitted',pending:'Pending'});
+    const t=k=>(T[I18N.lang][k]??T.en[k]);
+    function applyLang(){
+      document.querySelectorAll('#nt [data-i], #dlg [data-i]').forEach(el=>el.textContent=t(el.dataset.i));
+      document.querySelectorAll('#nt [data-ip]').forEach(el=>el.placeholder=t(el.dataset.ip));
+      agentPk.refresh(); shopPk.refresh();
+    }
+    $('lang').addEventListener('click',e=>{ const b=e.target.closest('button'); if(b) I18N.set(b.dataset.lang); });
+    I18N.on(l=>{ $('lang').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x.dataset.lang===l)); applyLang(); });
+
+    /* ----- reusable picker with advanced search -----
+       items: [{id, wallet, line:'cashout'|'send', status:'active'|'disconnected'}]
+       - search matches anywhere in the ID (prefix matches ranked first)
+       - Filters: wallet / line / status
+       - Multiple mode: Select all results, Clear, paste a list of IDs        */
+    function makePicker(root,items,phKey,{multi=true}={}){
+      let picked=[], open=false, showAdv=false;
+      const F={wallet:new Set(),line:new Set(),status:new Set()};
+      const WALLETS=[...new Set(items.map(i=>i.wallet))];
+      const ic={x:'<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>'};
+      root.innerHTML=`
+        <div class="pk-in">
+          <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <div class="pk-tags"><input autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
+          <button type="button" class="pk-clr" aria-label="Clear all">${ic.x}</button>
+          <button type="button" class="pk-adv-btn" aria-label="Filters"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg><b></b></button>
+        </div>
+        <div class="pk-panel">
+          <div class="pk-adv"></div>
+          <div class="pk-bar"></div>
+          <div class="sugg"></div>
+          <div class="pk-foot"><span class="pk-tip"></span><button type="button" class="pk-done"></button></div>
+        </div>
+        <div class="hint pk-hint"></div>`;
+      const box=root.querySelector('.pk-in'), inp=root.querySelector('input'), advBtn=root.querySelector('.pk-adv-btn'),
+            panel=root.querySelector('.pk-panel'), adv=root.querySelector('.pk-adv'), bar=root.querySelector('.pk-bar'),
+            sugg=root.querySelector('.sugg'), tags=root.querySelector('.pk-tags'), clr=root.querySelector('.pk-clr'), foot=root.querySelector('.pk-foot');
+
+      const fcount=()=>F.wallet.size+F.line.size+F.status.size;
+      function results(){
+        const q=inp.value.trim().toUpperCase();
+        return items.filter(i=>(!F.wallet.size||F.wallet.has(i.wallet))&&(!F.line.size||F.line.has(i.line))&&(!F.status.size||F.status.has(i.status))
+                              &&(!q||i.id.toUpperCase().includes(q)))
+          .sort((a,b)=>(q&&!a.id.toUpperCase().startsWith(q))-(q&&!b.id.toUpperCase().startsWith(q))||a.id.localeCompare(b.id));
+      }
+      const hl=(id,q)=>{ if(!q) return id; const k=id.toUpperCase().indexOf(q); return k<0?id:`${id.slice(0,k)}<mark>${id.slice(k,k+q.length)}</mark>${id.slice(k+q.length)}`; };
+
+      function drawAdv(){
+        adv.hidden=!showAdv;
+        advBtn.classList.toggle('on',showAdv||fcount()>0);
+        advBtn.querySelector('b').textContent=fcount()||'';
+        if(!showAdv) return;
+        const grp=(key,label,opts)=>`<div class="fg"><span>${t(label)}</span><div>${opts.map(([v,l,cls])=>
+          `<button type="button" class="fc ${F[key].has(v)?'on':''}" data-k="${key}" data-v="${v}">${cls?`<i class="${cls}"></i>`:''}${l}</button>`).join('')}</div></div>`;
+        adv.innerHTML=grp('wallet','fWallet',WALLETS.map(w=>[w,w,'w-'+w.toLowerCase()]))
+          +grp('line','fLine',[['cashout',t('cashout')],['send',t('sendMoney')]])
+          +grp('status','fStatus',[['active',t('active'),'s-on'],['disconnected',t('disconnected'),'s-off']])
+          +(fcount()?`<button type="button" class="fc-reset">${t('resetFilters')}</button>`:'');
+      }
+      function drawList(){
+        panel.classList.toggle('open',open);
+        if(!open) return;
+        const q=inp.value.trim().toUpperCase(), r=results(), shown=r.slice(0,60);
+        const allOn=multi&&r.length&&r.every(i=>picked.includes(i.id));
+        bar.innerHTML=`<span>${r.length} ${t('results')}${picked.length?` · <b>${picked.length} ${t('selected')}</b>`:''}</span>`+
+          (multi&&r.length?`<button type="button" class="pk-all">${allOn?t('unselectAll'):t('selectAll')}</button>`:'');
+        sugg.innerHTML=shown.length?shown.map(i=>`
+          <button type="button" data-id="${i.id}" class="${picked.includes(i.id)?'on':''}">
+            <span class="ck ${multi?'box':'dot'}"></span>
+            <span class="rw"><span class="rid">${hl(i.id,q)}</span>
+              <span class="rmeta"><i class="w-${i.wallet.toLowerCase()}"></i>${i.wallet} · ${i.line==='cashout'?t('cashout'):t('sendMoney')} · <em class="${i.status==='active'?'s-on':'s-off'}">${i.status==='active'?t('active'):t('disconnected')}</em></span></span>
+          </button>`).join('')+(r.length>shown.length?`<div class="none">+${r.length-shown.length} ${t('more')}</div>`:'')
+          :`<div class="none">${t('noMatch')}</div>`;
+        foot.style.display=multi?'flex':'none';
+        root.querySelector('.pk-tip').textContent=t('pasteTip');
+        root.querySelector('.pk-done').textContent=t('done');
+      }
+      function drawSel(){
+        tags.querySelectorAll('.sel-chip').forEach(c=>c.remove());
+        picked.forEach(id=>{
+          const c=document.createElement('span');c.className='sel-chip';
+          c.innerHTML=`${id}<button type="button" data-rm="${id}" aria-label="Remove ${id}">${ic.x}</button>`;
+          tags.insertBefore(c,inp);
+        });
+        clr.hidden=picked.length<2;
+        inp.placeholder=picked.length?'':t(phKey);
+        root.querySelector('.pk-hint').textContent=t('scopeHint');
+      }
+      const redraw=(init)=>{drawAdv();drawList();drawSel();if(init!==true)onChange();};
+      function toggle(id){
+        if(picked.includes(id)) picked=picked.filter(x=>x!==id);
+        else picked=multi?[...picked,id]:[id];
+        if(!multi){open=false;inp.value='';inp.blur();}
+        redraw();
+      }
+
+      inp.addEventListener('focus',()=>{open=true;drawList();
+        // bring the field near the top so the whole dropdown is visible
+        const body=root.closest('.nt-body'); if(body){const top=root.getBoundingClientRect().top-body.getBoundingClientRect().top+body.scrollTop-34;
+          body.scrollTo({top,behavior:'smooth'});}});
+      inp.addEventListener('input',drawList);
+      inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const r=results();if(r.length===1)toggle(r[0].id);}});
+      // paste a list: "AGATA001, AGATA002 IPHONE003" or one per line
+      inp.addEventListener('paste',e=>{
+        const txt=(e.clipboardData||window.clipboardData).getData('text');
+        const toks=txt.toUpperCase().split(/[\s,;]+/).filter(Boolean);
+        if(!multi||toks.length<2) return;
+        e.preventDefault();
+        const ids=new Set(items.map(i=>i.id.toUpperCase()));
+        const ok=toks.filter(x=>ids.has(x)), bad=toks.filter(x=>!ids.has(x));
+        ok.forEach(x=>{const id=items.find(i=>i.id.toUpperCase()===x).id; if(!picked.includes(id)) picked.push(id);});
+        inp.value=''; redraw();
+        showToast(`${t('added')} ${ok.length}${bad.length?` · ${bad.length} ${t('notFound')}: ${bad.slice(0,3).join(', ')}${bad.length>3?'…':''}`:''}`);
+      });
+      advBtn.addEventListener('click',e=>{e.stopPropagation();showAdv=!showAdv;open=true;drawAdv();drawList();});
+      adv.addEventListener('click',e=>{
+        e.stopPropagation();
+        const b=e.target.closest('.fc');
+        if(b){const s=F[b.dataset.k]; s.has(b.dataset.v)?s.delete(b.dataset.v):s.add(b.dataset.v);}
+        else if(e.target.closest('.fc-reset')){F.wallet.clear();F.line.clear();F.status.clear();}
+        else return;
+        drawAdv();drawList();
+      });
+      bar.addEventListener('click',e=>{
+        if(!e.target.closest('.pk-all')) return;
+        const ids=results().map(i=>i.id), allOn=ids.every(id=>picked.includes(id));
+        picked=allOn?picked.filter(id=>!ids.includes(id)):[...new Set([...picked,...ids])];
+        redraw();
+      });
+      sugg.addEventListener('mousedown',e=>e.preventDefault());           // keep keyboard open
+      sugg.addEventListener('click',e=>{const b=e.target.closest('button[data-id]'); if(b) toggle(b.dataset.id);});
+      root.querySelector('.pk-done').addEventListener('click',()=>{open=false;showAdv=false;inp.value='';inp.blur();redraw();});
+      tags.addEventListener('click',e=>{
+        const rm=e.target.closest('[data-rm]');
+        if(rm){e.stopPropagation();picked=picked.filter(x=>x!==rm.dataset.rm);redraw();return;}
+        inp.focus();
+      });
+      clr.addEventListener('click',e=>{e.stopPropagation();picked=[];redraw();inp.focus();});
+      inp.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!inp.value&&picked.length){picked.pop();redraw();}});
+      document.addEventListener('click',e=>{ if(open&&e.target.isConnected&&!root.contains(e.target)){open=false;showAdv=false;redraw();} });
+
+      redraw(true);
+      return{
+        get:()=>picked,
+        setMulti(m){multi=m; if(!m&&picked.length>1) picked=picked.slice(0,1); redraw();},
+        reset(){picked=[];inp.value='';open=false;showAdv=false;F.wallet.clear();F.line.clear();F.status.clear();redraw();},
+        refresh:redraw
+      };
+    }
+    function showToast(msg){const el=$('toast');el.textContent=msg;el.classList.add('show');clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),2600);}
+
+    /* ----- sample data (replace with API; already filtered by leader config) ----- */
+    const WAL=['Bkash','Nagad','Rocket','UPay'];
+    const mk=(prefix,n,pad=3,suffix='')=>[...Array(n)].map((_,i)=>({
+      id:prefix+String(i+1).padStart(pad,'0')+suffix, wallet:WAL[(i+prefix.length)%4],
+      line:(i%3===0)?'cashout':'send', status:(i%5===3)?'disconnected':'active'}));
+    const AGENTS=[   // shops for Agent concern (AGATA…, IPHONE…)
+      ...mk('AGATA',12),...mk('IPHONE',8),...mk('RAFI',6),...mk('MOTIN',6)];
+    const SHOPS =[...mk('DOOM',20),...mk('FADE',8),...mk('N-B1PS2-RED0',10,2,'-BK'),...mk('N-K1PS3-GRIMS0',6,2,'-RK')];
+
+    const agentPk=makePicker($('agentPicker'),AGENTS,'searchShop',{multi:true});
+    const shopPk =makePicker($('shopPicker'),SHOPS,'searchShop',{multi:true});
+
+    /* ----- state ----- */
+    let type=null, issue=null, duration=null, count=1, submitted=false;
+
+    $('types').addEventListener('click',e=>{
+      const b=e.target.closest('.type'); if(!b) return;
+      const box=$('types');
+      if(box.classList.contains('picked')){ box.classList.remove('picked'); return; }   // tap selected card = show all types again
+      type=b.dataset.t;
+      $('types').querySelectorAll('.type').forEach(x=>x.classList.toggle('sel',x===b));
+      $('types').classList.add('picked');
+      document.querySelectorAll('#nt .form').forEach(f=>f.hidden=f.dataset.f!==type);
+      onChange();
+    });
+
+    $('issues').addEventListener('click',e=>{
+      const b=e.target.closest('.o'); if(!b) return;
+      issue=b.dataset.v; $('issues').querySelectorAll('.o').forEach(x=>x.classList.toggle('sel',x===b)); onChange();
+    });
+
+    $('details').addEventListener('input',e=>$('taCount').textContent=e.target.value.length);
+
+    $('limit').addEventListener('input',e=>{
+      const n=e.target.value.replace(/\D/g,'').replace(/^0+/,'');
+      e.target.value=n?Number(n).toLocaleString('en-US'):''; onChange();
+    });
+    $('duration').addEventListener('click',e=>{
+      const b=e.target.closest('button'); if(!b) return;
+      duration=b.dataset.d; $('duration').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b)); onChange();
+    });
+    const setCount=n=>{count=Math.max(1,Math.min(99,n));$('count').textContent=count;$('minus').disabled=count<=1;onChange();};
+    $('minus').onclick=()=>setCount(count-1); $('plus').onclick=()=>setCount(count+1); setCount(1);
+
+    function valid(){
+      if(type==='concern') return !!issue && agentPk.get().length>0;
+      if(type==='replace') return shopPk.get().length>0;
+      if(type==='add')     return Number($('limit').value.replace(/,/g,''))>0 && !!duration && count>=1;
+      return false;
+    }
+    function onChange(){ $('submit').disabled=!valid(); }
+
+    /* ----- open / close ----- */
+    function reset(){
+      type=issue=duration=null; submitted=false; $('done').hidden=true;
+      $('types').classList.remove('picked');
+      document.querySelectorAll('#nt .sel,#nt .o.sel').forEach(x=>x.classList.remove('sel'));
+      $('duration').querySelectorAll('button').forEach(x=>x.classList.remove('on'));
+      document.querySelectorAll('#nt .form').forEach(f=>f.hidden=true);
+      agentPk.reset(); shopPk.reset(); $('details').value=''; $('taCount').textContent=0; $('limit').value=''; setCount(1);
+      $('ntBody').scrollTop=0;
+    }
+    /* has the user entered anything? (just picking a type doesn't count) */
+    function isDirty(){
+      if(submitted) return false;
+      return !!issue || agentPk.get().length>0 || shopPk.get().length>0 || $('details').value.trim()!==''
+          || $('limit').value!=='' || !!duration || count!==1;
+    }
+    const dlg=$('dlg');
+    const showDlg=o=>dlg.classList.toggle('open',o);
+
+    window.openNewTicket=()=>{
+      reset();nt.classList.add('open');document.body.style.overflow='hidden';
+      history.pushState({nt:1},'');                     // so Android back button can be caught
+    };
+    function close(){                                  // actually close (no questions)
+      if(!nt.classList.contains('open')) return;
+      nt.classList.remove('open');showDlg(false);document.body.style.overflow='';
+      if(history.state&&history.state.nt) history.back();
+    }
+    function requestClose(){ isDirty() ? showDlg(true) : close(); }
+
+    $('ntClose').onclick=requestClose;
+    $('dlgKeep').onclick=()=>showDlg(false);
+    $('dlgDiscard').onclick=close;
+    dlg.addEventListener('click',e=>{ if(e.target===dlg) showDlg(false); });
+    document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&nt.classList.contains('open')) dlg.classList.contains('open')?showDlg(false):requestClose(); });
+    // Android hardware back
+    window.addEventListener('popstate',()=>{
+      if(!nt.classList.contains('open')) return;
+      if(isDirty()){ history.pushState({nt:1},''); showDlg(true); }
+      else { nt.classList.remove('open'); document.body.style.overflow=''; }
+    });
+
+    /* ----- submit (replace with your API call) ----- */
+    let newRow=null;
+    const label=sel=>{const el=document.querySelector(sel); return el?el.textContent.replace(/Urgent|জরুরি/,'').trim():'';};
+    $('submit').onclick=()=>{
+      if(!valid()) return;
+      const payload={type,lang:I18N.lang,
+        ...(type==='concern'&&{issue,shops:agentPk.get(),details:$('details').value.trim()}),
+        ...(type==='replace'&&{shops:shopPk.get()}),
+        ...(type==='add'&&{dailyLimit:Number($('limit').value.replace(/,/g,'')),duration,shops:count})};
+      console.log('submit ticket',payload);           // TODO: POST to API, then use the ID it returns
+
+      // next ticket number (from API in real app)
+      const nums=[...document.querySelectorAll('#view-tickets .tid')].map(e=>+e.textContent.replace(/\D/g,'')).filter(Boolean);
+      const tid='#T-'+(Math.max(1042,...nums)+1);
+      const now=new Date().toLocaleString('en-GB',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit',hour12:true}).replace(',',' ·');
+
+      // ---- summary rows ----
+      const typeName=label(`.type[data-t="${type}"] b`);
+      const shopsList=ids=>`<span class="mono">${ids.slice(0,4).join(', ')}${ids.length>4?` +${ids.length-4}`:''}</span>`;
+      const rows=[[t('sType'),typeName]];
+      if(type==='concern'){
+        rows.push([t('sIssue'),label(`#issues .o[data-v="${issue}"]`)],[t('sShops'),shopsList(agentPk.get())]);
+        if($('details').value.trim()) rows.push([t('sDetails'),$('details').value.trim().replace(/</g,'&lt;')]);
+      }
+      if(type==='replace') rows.push([t('sShops'),shopsList(shopPk.get())]);
+      if(type==='add') rows.push([t('sLimit'),'BDT '+$('limit').value],[t('sDuration'),label(`#duration button[data-d="${duration}"]`)],[t('sCount'),count]);
+      rows.push([t('sStatus'),`<span class="pend"><i></i>${t('pending')}</span>`],[t('sTime'),now]);
+      $('doneSum').innerHTML=rows.map(([k,v])=>`<div class="sum-row"><span>${k}</span><b>${v}</b></div>`).join('');
+      $('doneId').textContent=tid;
+
+      // ---- add to top of Tickets list as Pending ----
+      const sub={concern:agentPk.get().join(', '),replace:shopPk.get().join(', '),add:`${count} ${g('shopsUnit')} · BDT ${$('limit').value}`}[type];
+      const title=type==='concern'?label(`#issues .o[data-v="${issue}"]`):typeName;
+      newRow=document.createElement('article');newRow.className='tk';
+      newRow.innerHTML=`<div class="ic ${type==='replace'?'shop':type==='add'?'settle':'wallet'}"><svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
+        <div class="body"><div class="row1"><div class="title"><span class="tid">${tid}</span> - ${title}</div><div class="time">${g('justNow')}</div></div>
+        <div class="row3"><div class="last">${sub}</div><div class="tags"><span class="badge b-pending2"><i></i><span data-g="pending">${g('pending')}</span></span></div></div></div>`;
+      document.querySelector('#view-tickets .list').prepend(newRow);
+      { const pool=[...AGENTS,...SHOPS], ids=type==='concern'?agentPk.get():type==='replace'?shopPk.get():[];
+        const tkey={open_close:'tOpenClose',reconnect:'tReconnect',clear:'tClear',reduce:'tReduce',others:'tOthers'};
+        const tm=new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
+        const det=$('details').value.trim();
+        window.TICKETS[tid.slice(1)]={title:type==='concern'?tkey[issue]:type==='replace'?'tReplace':'tAdd',urgent:issue==='open_close',status:'pending',
+          sent:new Date().toLocaleString('en-GB',{day:'numeric',month:'short'})+' · '+tm,
+          shops:ids.map(id=>{const x=pool.find(p=>p.id===id)||{};return{id,wallet:x.wallet||'—',line:x.line};}),
+          msgs:[{from:'sys',key:'sysCreated',time:tm}].concat(det?[{from:'me',text:det,time:tm}]:[])}; }
+      // bump All + Pending counts
+      document.querySelectorAll('#chips .chip').forEach(c=>{const n=c.querySelector('.count'),k=c.dataset.k;
+        if(k==='all'||k==='pending') n.textContent=+n.textContent+1;});
+
+      submitted=true;
+      $('done').hidden=false;
+      // restart check animation
+      const ck=document.querySelector('.done-check'); ck.replaceWith(ck.cloneNode(true));
+    };
+
+    $('viewTicket').onclick=()=>{
+      close();
+      document.querySelector('.nav a[data-view="tickets"]').click();
+      if(newRow){ newRow.classList.remove('flash'); void newRow.offsetWidth; newRow.classList.add('flash');
+        const id=newRow.querySelector('.tid').textContent.slice(1); setTimeout(()=>window.openTicket(id),350); }
+    };
+    $('another').onclick=()=>{ reset(); };
+  })();
+
+  /* =================== ACCOUNT / THEME =================== */
+  (function(){
+    const $=id=>document.getElementById(id);
+    const mq=window.matchMedia?matchMedia('(prefers-color-scheme: dark)'):null;
+    let mode='light'; try{mode=localStorage.getItem('theme')||'light';}catch(e){}
+    if(mode==='system') mode=(mq&&mq.matches)?'dark':'light';      // old "Auto" setting
+    const SUN='<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>';
+    const MOON='<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/>';
+    function apply(){
+      const dark=mode==='dark';
+      document.documentElement.setAttribute('data-theme',dark?'dark':'light');
+      document.querySelector('meta[name="theme-color"]').setAttribute('content',dark?'#0E1015':'#FFFFFF');
+      $('themeSw').classList.toggle('on',dark); $('themeSw').setAttribute('aria-checked',dark);
+      $('themeIc').innerHTML=dark?MOON:SUN;                          // sun = light, moon = dark
+    }
+    $('themeSw').onclick=()=>{ mode=mode==='dark'?'light':'dark'; try{localStorage.setItem('theme',mode);}catch(err){} apply(); };
+    apply();
+
+    // language (sets the New ticket form language too)
+    $('accLang').addEventListener('click',e=>{const b=e.target.closest('button'); if(b) I18N.set(b.dataset.lang);});
+    I18N.on(l=>$('accLang').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x.dataset.lang===l)));
+
+    // notifications toggle
+    $('notifSw').onclick=e=>{const on=e.currentTarget.classList.toggle('on');e.currentTarget.setAttribute('aria-checked',on);};
+
+    const toast=msg=>{const el=$('toast');el.textContent=msg;el.classList.add('show');clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),2200);};
+    document.querySelectorAll('#view-account [data-soon]').forEach(b=>b.onclick=()=>toast(g('comingSoon')));
+
+    // log out confirm
+    const cfm=$('cfm');
+    $('logout').onclick=()=>{$('cfmT').textContent=g('logoutQ');$('cfmB').textContent=g('logoutB');
+      $('cfmYes').textContent=g('logout');cfm.classList.add('open');};
+    $('cfmNo').onclick=()=>cfm.classList.remove('open');
+    cfm.addEventListener('click',e=>{if(e.target===cfm)cfm.classList.remove('open');});
+    $('cfmYes').onclick=()=>{cfm.classList.remove('open');toast(g('loggedOut'));   /* TODO: clear session, go to login */};
+  })();
+
+  /* =================== TICKET DETAIL =================== */
+  (function(){
+    const $=id=>document.getElementById(id);
+    const td=$('td');
+    const nowTime=()=>new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
+    const esc=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+    /* ----- sample data (replace with API) -----
+       status: pending | ongoing | settled | noResponse
+       msgs: {from:'me'|'admin'|'sys', text|key, time}                       */
+    const in24=new Date(Date.now()+24*60000);
+    const TICKETS=window.TICKETS={
+      'T-1050':{title:'tReconnect',status:'ongoing',sent:'2 Dec · 2:05 PM',
+        shops:[['AGATA001','Bkash',1],['AGATA002','Nagad',1],['AGATA003','UPay',1],['AGATA004','Bkash',1],['AGATA005','Rocket',1],['AGATA006','Nagad',0],['AGATA007','Bkash',0]]
+          .map(([id,wallet,done])=>({id,wallet,done:!!done})),
+        msgs:[{from:'me',text:"7 shops can't get OTP since 2 PM.",time:'2:05 PM'},{from:'sys',key:'sysOngoing',time:'2:09 PM'},
+              {from:'admin',text:'5 reconnected. Checking AGATA006 and AGATA007.',time:'3:40 PM'}]},
+      'T-1042':{title:'tOpenClose',urgent:true,status:'ongoing',sent:'2 Dec · 8:58 PM',deadline:in24,
+        shops:[{id:'MOTIN004',wallet:'Bkash',line:'cashout'}],
+        msgs:[{from:'me',text:'Please close wallet, agent going offline.',time:'8:58 PM'},{from:'sys',key:'sysOngoing',time:'9:02 PM'},
+              {from:'admin',text:'Wallet closed, please check.',time:'9:12 PM'}]},
+      'T-1041':{title:'tOpenClose',status:'settled',sent:'1 Dec · 3:10 PM',
+        shops:[{id:'MOTIN007',wallet:'Nagad',line:'send'}],
+        msgs:[{from:'me',text:'Please reopen wallet.',time:'3:10 PM'},{from:'sys',key:'sysOngoing',time:'3:12 PM'},
+              {from:'admin',text:'Done, wallet reopened.',time:'3:20 PM'},{from:'me',text:'Confirmed, done',time:'3:22 PM'},{from:'sys',key:'sysSettled',time:'3:22 PM'}]},
+      'T-1040':{title:'tOpenClose',urgent:true,status:'noResponse',sent:'1 Dec · 10:05 AM',
+        shops:[{id:'RAFI002',wallet:'Rocket',line:'cashout'}],
+        msgs:[{from:'me',text:'Open wallet please.',time:'10:05 AM'},{from:'sys',key:'sysOngoing',time:'10:07 AM'},
+              {from:'admin',text:'Opened, please check and confirm.',time:'10:15 AM'},{from:'sys',key:'sysAuto',time:'10:45 AM'}]},
+      'T-1033':{title:'tSettlement',status:'noResponse',sent:'20 Nov · 4:30 PM',
+        shops:[{id:'DOOM003',wallet:'Bkash',line:'send'}],
+        msgs:[{from:'me',text:'Settlement BDT 10,000.',time:'4:30 PM'},{from:'admin',text:'Sent, please confirm.',time:'4:41 PM'},{from:'sys',key:'sysAuto',time:'5:11 PM'}]},
+      'T-1032':{title:'tReplace',status:'noResponse',sent:'20 Nov · 1:12 PM',
+        shops:[{id:'DOOM011',wallet:'Nagad',line:'cashout'},{id:'DOOM012',wallet:'Nagad',line:'send'}],
+        msgs:[{from:'admin',text:'Replacement shops ready, please confirm.',time:'1:30 PM'},{from:'sys',key:'sysAuto',time:'2:00 PM'}]},
+      'T-1031':{title:'tSettlement',status:'settled',sent:'20 Nov · 9:40 AM',
+        shops:[{id:'MOTIN001',wallet:'Nagad',line:'cashout'}],
+        msgs:[{from:'me',text:'Settlement BDT 10,000.',time:'9:40 AM'},{from:'admin',text:'Sent, please confirm.',time:'9:52 AM'},
+              {from:'me',text:'Confirmed, done',time:'9:55 AM'},{from:'sys',key:'sysSettled',time:'9:55 AM'}]}
+    };
+
+    const BADGE={pending:'b-pending2',ongoing:'b-ongoing',settled:'b-settled',noResponse:'b-none'};
+    const closed=s=>s==='settled'||s==='noResponse';
+    let cur=null, tick=null;
+
+    function renderInfo(tk){
+      const sh=tk.shops||[];
+      if(sh.length<=1){
+        const s=sh[0]||{};
+        $('tdInfo').innerHTML=`
+          <div class="ti-row"><span>${g('shop')}</span><b class="mono">${s.id||'—'}</b></div>
+          <div class="ti-row"><span>${g('wallet')}</span><b>${s.wallet||'—'}${s.line?' · '+g(s.line==='cashout'?'cashout':'sendMoney'):''}</b></div>
+          <div class="ti-row"><span>${g('sent')}</span><b>${tk.sent}</b></div>`;
+        return;
+      }
+      const done=sh.filter(s=>s.done).length, track=sh.some(s=>'done' in s);
+      $('tdInfo').innerHTML=`<div class="ti-multi">
+        <div class="ti-hd"><span>${g('nShops',sh.length)}</span>
+          <button class="ti-all" data-all>${g('viewAll')}<svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button></div>
+        <div class="ti-chips">${sh.slice(0,3).map(s=>`<span>${s.id}</span>`).join('')}${sh.length>3?`<span class="more" data-all>${g('moreN',sh.length-3)}</span>`:''}</div>
+        ${track?`<div class="ti-bar"><i style="width:${Math.round(done/sh.length*100)}%"></i></div>
+        <div class="ti-prog">${g('doneOf').replace('{a}',done).replace('{b}',sh.length)}</div>`:''}
+      </div>`;
+    }
+    function renderMsgs(tk){
+      let html=tk.msgs.map(m=>{
+        if(m.from==='sys') return `<div class="sys">${g(m.key)}${m.time?' · '+m.time:''}</div>`;
+        const body=m.img?`<img src="${m.img}" alt="">`:esc(m.text);
+        return m.from==='me'?`<div class="m me${m.img?' img':''}">${body}<span class="mt">${m.time}</span></div>`
+                            :`<div class="m ad${m.img?' img':''}"><span class="who">Admin</span>${body}<span class="mt">${m.time}</span></div>`;
+      }).join('');
+      if(tk.status==='ongoing'&&tk.deadline){
+        const mins=Math.max(0,Math.ceil((tk.deadline-Date.now())/60000));
+        html+=`<div class="sys warn"><svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>${g('replyWithin',mins)}</div>`;
+      }
+      $('tdMsgs').innerHTML=html;
+    }
+    function renderQuick(tk){
+      const last=tk.msgs[tk.msgs.length-1];
+      if(tk.status!=='ongoing'||!last||last.from!=='admin'){ $('tdQuick').innerHTML=''; return; }
+      const multi=(tk.shops||[]).length>1;
+      $('tdQuick').innerHTML=multi
+        ?`<button class="qr ok" data-q="done">${g('qAllDone')}</button><button class="qr" data-q="still">${g('qSome')}</button>`
+        :`<button class="qr ok" data-q="done">✓ ${g('qConfirm')}</button><button class="qr" data-q="still">${g('qStill')}</button>`;
+    }
+    function render(scroll=true){
+      const tk=TICKETS[cur]; if(!tk) return;
+      $('tdTitle').textContent=g(tk.title);
+      $('tdId').textContent='#'+cur;
+      $('tdTags').innerHTML=(tk.urgent&&!closed(tk.status)?`<span class="badge b-urgent">${g('urgent')}</span>`:'')+
+        `<span class="badge ${BADGE[tk.status]}"><i></i>${g(tk.status)}</span>`;
+      renderInfo(tk); renderMsgs(tk); renderQuick(tk);
+      const isClosed=closed(tk.status);
+      $('tdComp').hidden=isClosed; $('tdComp').style.display=isClosed?'none':'';
+      $('tdClosed').hidden=!isClosed;
+      if(scroll) requestAnimationFrame(()=>$('tdBody').scrollTop=$('tdBody').scrollHeight);
+    }
+
+    /* keep the list row in sync */
+    function syncRow(){
+      const tk=TICKETS[cur]; const row=[...document.querySelectorAll('#view-tickets .tk')].find(r=>r.querySelector('.tid')?.textContent==='#'+cur);
+      if(!row) return;
+      const last=[...tk.msgs].reverse().find(m=>m.from!=='sys');
+      if(last){ row.querySelector('.last').innerHTML=(last.from==='me'?'<b>You:</b> ':'<b>Admin:</b> ')+(last.img?'📷':esc(last.text)); row.querySelector('.last').removeAttribute('data-g'); }
+      row.querySelector('.tags').innerHTML=(tk.urgent&&!closed(tk.status)?`<span class="badge b-urgent" data-g="urgent">${g('urgent')}</span>`:'')+
+        `<span class="badge ${BADGE[tk.status]}"><i></i><span data-g="${tk.status}">${g(tk.status)}</span></span>`;
+      row.querySelector('.time').textContent=last&&last.time||row.querySelector('.time').textContent;
+    }
+
+    window.openTicket=id=>{
+      if(!TICKETS[id]) return;
+      cur=id; $('tdInput').value=''; $('tdSend').disabled=true;
+      render();
+      td.classList.add('open'); document.body.style.overflow='hidden';
+      history.pushState({td:1},'');
+      // mark as read
+      const row=[...document.querySelectorAll('#view-tickets .tk')].find(r=>r.querySelector('.tid')?.textContent==='#'+id);
+      if(row){ row.classList.remove('new'); row.querySelector('.new-dot')?.remove(); }
+      clearInterval(tick); tick=setInterval(()=>TICKETS[cur]?.deadline&&renderMsgs(TICKETS[cur]),30000);
+    };
+    function closeTd(fromPop){
+      if(!td.classList.contains('open')) return;
+      td.classList.remove('open'); closeSheet(); document.body.style.overflow=''; clearInterval(tick);
+      if(!fromPop&&history.state&&history.state.td) history.back();
+    }
+    $('tdBack').onclick=()=>closeTd(false);
+    window.addEventListener('popstate',()=>{ if($('bs').classList.contains('open')){closeSheet();history.pushState({td:1},'');return;} closeTd(true); });
+
+    /* open from list */
+    document.querySelector('#view-tickets .list').addEventListener('click',e=>{
+      const row=e.target.closest('.tk'); if(!row) return;
+      const id=row.querySelector('.tid')?.textContent.replace('#',''); if(id) openTicket(id);
+    });
+
+    /* send */
+    function push(m){ const tk=TICKETS[cur]; tk.msgs.push(m); render(); syncRow(); }
+    $('tdInput').addEventListener('input',e=>$('tdSend').disabled=!e.target.value.trim());
+    $('tdInput').addEventListener('keydown',e=>{ if(e.key==='Enter'){e.preventDefault();$('tdSend').click();} });
+    $('tdSend').onclick=()=>{
+      const v=$('tdInput').value.trim(); if(!v) return;
+      $('tdInput').value=''; $('tdSend').disabled=true;
+      push({from:'me',text:v,time:nowTime()});                         // TODO: POST message to API
+    };
+    $('tdFile').onchange=e=>{
+      const f=e.target.files[0]; if(!f) return;
+      push({from:'me',img:URL.createObjectURL(f),time:nowTime()});     // TODO: upload image
+      e.target.value='';
+    };
+    $('tdQuick').addEventListener('click',e=>{
+      const b=e.target.closest('.qr'); if(!b) return;
+      const tk=TICKETS[cur], t=nowTime();
+      if(b.dataset.q==='done'){
+        tk.msgs.push({from:'me',text:b.textContent.replace('✓','').trim(),time:t},{from:'sys',key:'sysSettled',time:t});
+        tk.status='settled'; tk.deadline=null;
+        (tk.shops||[]).forEach(s=>{ if('done' in s) s.done=true; });
+        // move count Ongoing -> Settled
+        const chip=k=>document.querySelector(`#chips .chip[data-k="${k}"] .count`);
+        if(chip('ongoing')){chip('ongoing').textContent=Math.max(0,+chip('ongoing').textContent-1);chip('settled').textContent=+chip('settled').textContent+1;}
+        render(); syncRow();
+      } else push({from:'me',text:b.textContent.trim(),time:t});
+    });
+    $('tdNew').onclick=()=>{ closeTd(false); setTimeout(()=>window.openNewTicket(),250); };
+
+    /* shops sheet */
+    function openSheet(){
+      const sh=TICKETS[cur].shops, done=sh.filter(s=>s.done).length, track=sh.some(s=>'done' in s);
+      $('bsCount').textContent=track?g('doneOf').replace('{a}',done).replace('{b}',sh.length):g('nShops',sh.length);
+      $('bsList').innerHTML=sh.map(s=>`<div class="bs-row"><b>${s.id}</b><span class="w"><i class="w-${s.wallet.toLowerCase()}"></i>${s.wallet}</span>
+        ${track?`<span class="badge ${s.done?'b-settled':'b-pending2'}">${s.done?g('doneS'):g('pending')}</span>`:''}</div>`).join('');
+      $('bs').classList.add('open'); $('bsBg').classList.add('open');
+    }
+    function closeSheet(){ $('bs').classList.remove('open'); $('bsBg').classList.remove('open'); }
+    $('tdInfo').addEventListener('click',e=>{ if(e.target.closest('[data-all]')) openSheet(); });
+    $('bsBg').onclick=closeSheet;
+
+    I18N.on(()=>{ if(td.classList.contains('open')){ render(false); if($('bs').classList.contains('open')) openSheet(); } });
+  })();
+
+
+  /* =================== NOTIFICATIONS DROPDOWN =================== */
+  (function(){
+    const $=id=>document.getElementById(id);
+    const np=$('np'), bg=$('npBg');
+    const ago=m=>m<60?g('agoMin',m):m<1440?g('agoHr',Math.floor(m/60)):g('agoDay',Math.floor(m/1440));
+    const fill=(k,o)=>Object.entries(o).reduce((t,[a,b])=>t.split('{'+a+'}').join(b),g(k));
+    const IC={
+      reply:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>',
+      warn:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      ok:'<path d="M5 12l5 5 9-10"/>',
+      bad:'<path d="M2 12h4M18 12h4M8 12a4 4 0 0 1 8 0"/><path d="M3 3l18 18"/>',
+      info:'<path d="M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4M4 13a8 8 0 0 0 14.9 3.5M20 20v-4h-4"/>'};
+    /* sample feed (replace with API / push) — mins = minutes ago */
+    const FEED=[
+      {kind:'reply',ic:'reply',ticket:'T-1042',mins:4,unread:true,vars:{id:'#T-1042',t:'Wallet closed, please check.'}},
+      {kind:'nRemind',ic:'warn',ticket:'T-1042',mins:3,unread:true,vars:{id:'#T-1042',m:24}},
+      {kind:'nProgress',ic:'info',ticket:'T-1050',mins:95,unread:true,vars:{id:'#T-1050',a:5,b:7}},
+      {kind:'nDisc',ic:'bad',view:'balance',mins:260,unread:false,vars:{id:'N-B1PS2-RED048-BK',v:'484,498'}},
+      {kind:'nSettled',ic:'ok',ticket:'T-1041',mins:1300,unread:false,vars:{id:'#T-1041'}},
+      {kind:'nAuto',ic:'bad',ticket:'T-1040',mins:1500,unread:false,vars:{id:'#T-1040'}}
+    ];
+    let filter='all';
+    const unreadCount=()=>FEED.filter(n=>n.unread).length;
+    function badge(){ document.querySelectorAll('.icon-btn .nb').forEach(b=>{const c=unreadCount(); b.textContent=c?(c>9?'9+':c):'';}); }
+    function render(){
+      const list=FEED.filter(n=>filter==='all'||n.unread);
+      const row=(n,i)=>`<button class="ni ${n.unread?'unread':''}" data-i="${FEED.indexOf(n)}">
+          <span class="ni-ic ${n.ic}"><svg width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24">${IC[n.ic]}</svg></span>
+          <span class="ni-tx">${fill(n.kind==='reply'?'nReply':n.kind,n.vars)}<span class="ni-tm">${ago(n.mins)}</span></span>
+          <span class="ni-dot"></span></button>`;
+      const fresh=list.filter(n=>n.mins<720), old=list.filter(n=>n.mins>=720);
+      $('npList').innerHTML=!list.length?`<div class="np-empty">${g('noNotif')}</div>`:
+        (fresh.length?`<div class="np-sec">${g('newS')}</div>`+fresh.map(row).join(''):'')+
+        (old.length?`<div class="np-sec">${g('earlier')}</div>`+old.map(row).join(''):'');
+      badge();
+    }
+    const open=()=>{render();np.classList.add('open');bg.classList.add('open');};
+    const close=()=>{np.classList.remove('open');bg.classList.remove('open');};
+    document.addEventListener('click',e=>{
+      if(e.target.closest('.icon-btn[aria-label="Notifications"]')){ e.stopPropagation(); np.classList.contains('open')?close():open(); }
+    });
+    bg.onclick=close;
+    document.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
+    $('npTabs').addEventListener('click',e=>{const b=e.target.closest('button'); if(!b) return;
+      filter=b.dataset.f; $('npTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b)); render();});
+    $('npRead').onclick=()=>{FEED.forEach(n=>n.unread=false); render();};
+    $('npList').addEventListener('click',e=>{
+      const b=e.target.closest('.ni'); if(!b) return;
+      const n=FEED[+b.dataset.i]; n.unread=false; close(); badge();
+      if(n.ticket){ document.querySelector('.nav a[data-view="tickets"]').click(); setTimeout(()=>window.openTicket(n.ticket),150); }
+      else if(n.view){ document.querySelector(`.nav a[data-view="${n.view}"]`).click(); }
+    });
+    I18N.on(()=>np.classList.contains('open')&&render());
+    badge();
+  })();
+
+  /* header shadow when the page is scrolled */
+  (function(){
+    const upd=()=>{ const on=window.scrollY>2; document.querySelectorAll('.tk-header').forEach(h=>h.classList.toggle('scrolled',on)); };
+    window.addEventListener('scroll',upd,{passive:true});
+    document.querySelectorAll('.nav a[data-view]').forEach(a=>a.addEventListener('click',()=>setTimeout(upd,0)));
+    upd();
+  })();
+
+  I18N.set(I18N.lang);   // apply saved language on start
+</script>
+</body>
+</html>
