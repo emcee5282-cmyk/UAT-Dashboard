@@ -3,10 +3,12 @@
 // "Shop" search — in this app's data model a shop IS an agent (see
 // schema.ts), so there's one real dataset behind both UI labels.
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq, ilike } from 'drizzle-orm';
+import { and, eq, ilike, inArray } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { agents } from '@/app/lib/db/schema';
+import { agents, agentWallets, walletTypes } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { getAgentBalances } from '@/app/lib/services/balanceService';
+import { toAgentShopStatus, walletName } from '@/app/lib/agentShopStatus';
 
 export async function GET(request: NextRequest) {
   const auth = await authorizeApi(request, ['tickets.raise']);
@@ -38,5 +40,36 @@ export async function GET(request: NextRequest) {
     )
     .orderBy(agents.agentCode);
 
-  return NextResponse.json({ agents: rows });
+  // Additive (agent app shop picker): `wallet` = the shop's wallet names
+  // ("Bkash" or "Bkash, Nagad"; every wallet row, logged in or not, '' if
+  // none) and `status` = active | disconnected | disabled from the Balance
+  // page's Wallet Status (app/lib/agentShopStatus.ts). Existing fields
+  // unchanged.
+  const ids = rows.map((r) => r.id);
+  const [walletRows, ...perProduct] = await Promise.all([
+    ids.length
+      ? db
+          .selectDistinct({ agentId: agentWallets.agentId, code: walletTypes.code })
+          .from(agentWallets)
+          .innerJoin(walletTypes, eq(walletTypes.id, agentWallets.walletTypeId))
+          .where(inArray(agentWallets.agentId, ids))
+      : Promise.resolve([] as { agentId: number; code: string }[]),
+    ...(['cashout', 'sendmoney'] as const).map((p) => getAgentBalances(p)),
+  ]);
+  const walletsBy = new Map<number, string[]>();
+  for (const w of walletRows) {
+    const list = walletsBy.get(w.agentId) ?? [];
+    list.push(walletName(w.code));
+    walletsBy.set(w.agentId, list);
+  }
+  const statusBy = new Map<number, string>();
+  for (const list of perProduct) for (const a of list) statusBy.set(a.agentId, a.walletStatus);
+
+  return NextResponse.json({
+    agents: rows.map((r) => ({
+      ...r,
+      wallet: (walletsBy.get(r.id) ?? []).sort().join(', '),
+      status: toAgentShopStatus(statusBy.get(r.id)),
+    })),
+  });
 }

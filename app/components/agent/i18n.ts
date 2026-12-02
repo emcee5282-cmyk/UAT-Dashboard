@@ -1,0 +1,141 @@
+'use client';
+
+// Agent app language (EN / বাংলা) — the design's I18N (g) and New-ticket T
+// (t) dictionaries, verbatim. One app-wide setting saved in localStorage
+// 'lang', shared by Account and the New ticket form. Only UI labels are
+// translated — names, "Admin", "Leader", shop/ticket IDs, amounts, dates
+// and typed message content never go through here.
+import { useSyncExternalStore } from 'react';
+
+export type Lang = 'en' | 'bn';
+
+const D: Record<Lang, Record<string, string>> = {
+  en: {tickets:'Tickets',balance:'Balance',request:'Request',reports:'Reports',account:'Account',search:'Search',
+    all:'All',pending:'Pending',ongoing:'Ongoing',noResponse:'No response',settled:'Settled',urgent:'Urgent',
+    tOpenClose:'Open/Close Wallet',tSettlement:'Settlement',tReplace:'Shop replacement',
+    autoClosed:'Auto-closed after 30 min',justNow:'Just now',shopsUnit:'shop(s)',
+    cashout:'Cashout',sendMoney:'Send Money',status:'Status',active:'Active',disconnected:'Disconnected',disabled:'Disabled',
+    totalDisc:'Total discrepancy',companyBal:'Company balance',shops:'Shops',lastUpdate:'Last update',
+    updJust:'just now',updMin:'{n} min ago',updHr:'{n} hrs ago',updDay:'{n} days ago',
+    company:'Company',inside:'Inside',agentWd:'Agent WD',noShops:'No shops found',
+    comingSoon:'Coming soon',dailyReports:'Daily reports',dailyReportsD:'Transactions and commission, all in one place.',
+    settings:'Settings',help:'Help',language:'Language',theme:'Dark mode',
+    notifications:'Notifications',changePw:'Change password',support:'Contact support',appVersion:'App version',
+    logout:'Log out',logoutQ:'Log out?',logoutB:"You'll need to sign in again to use the app.",cancel:'Cancel',loggedOut:'Logged out (demo)',markRead:'Mark all as read',unread:'Unread',newS:'New',earlier:'Earlier',noNotif:'No notifications',
+    nReply:'<b>Admin</b> replied to <span class="mono">{id}</span>: <q>{t}</q>',nRemind:'Reply to <span class="mono">{id}</span> within <b>{m} min</b> or it will auto-close.',
+    nProgress:'<span class="mono">{id}</span>: <b>{a} of {b}</b> shops reconnected.',nDisc:'<span class="mono">{id}</span> is <b>disconnected</b> · Agent WD {v}',
+    nSettled:'<span class="mono">{id}</span> was <b>settled</b>.',nAuto:'<span class="mono">{id}</span> was <b>auto-closed</b> · no reply in 30 min.',
+    agoMin:'{n}m',agoHr:'{n}h',agoDay:'{n}d',
+    tReconnect:'Reconnect wallet / OTP',tAdd:'Adding new account',tClear:'Clear Balance',tReduce:'Reduce Balance',tOthers:'Others',
+    shop:'Shop',wallet:'Wallet',sent:'Sent',nShops:'{n} shops',viewAll:'View all',moreN:'+{n} more',doneOf:'{a} of {b} done',
+    shopsInTicket:'Shops in this ticket',doneS:'Done',writeMsg:'Write a message',closedNote:'This ticket is closed.',createNew:'Create a new ticket',
+    replyWithin:'Reply within {n} min or this closes',qConfirm:'Confirmed, done',qStill:'Still not working',qAllDone:'All done',qSome:'Some still not working',
+    sysOngoing:'Status changed to Ongoing',sysSettled:'Settled',sysAuto:'Auto-closed · no reply in 30 min',sysCreated:'Ticket created',
+    // not in the design's dictionary — labels for data the design has no string for
+    rejected:'Rejected',tTopup:'Top-up',you:'You',noTickets:'No tickets',newMsg:'New message',loadFail:'Could not load. Check your connection.',sendFail:'Not sent',retry:'Retry'},
+  bn: {tickets:'টিকিট',balance:'ব্যালেন্স',request:'অনুরোধ',reports:'রিপোর্ট',account:'অ্যাকাউন্ট',search:'খুঁজুন',
+    all:'সব',pending:'অপেক্ষমাণ',ongoing:'চলমান',noResponse:'সাড়া নেই',settled:'সম্পন্ন',urgent:'জরুরি',
+    tOpenClose:'ওয়ালেট খোলা/বন্ধ',tSettlement:'সেটেলমেন্ট',tReplace:'শপ পরিবর্তন',
+    autoClosed:'৩০ মিনিট পর স্বয়ংক্রিয়ভাবে বন্ধ',justNow:'এইমাত্র',shopsUnit:'টি শপ',
+    cashout:'ক্যাশআউট',sendMoney:'সেন্ড মানি',status:'স্ট্যাটাস',active:'সক্রিয়',disconnected:'সংযোগ বিচ্ছিন্ন',disabled:'নিষ্ক্রিয়',
+    totalDisc:'মোট গরমিল',companyBal:'কোম্পানি ব্যালেন্স',shops:'শপ',lastUpdate:'শেষ আপডেট',
+    updJust:'এইমাত্র',updMin:'{n} মিনিট আগে',updHr:'{n} ঘণ্টা আগে',updDay:'{n} দিন আগে',
+    company:'কোম্পানি',inside:'ভিতরে',agentWd:'এজেন্ট উত্তোলন',noShops:'কোনো শপ পাওয়া যায়নি',
+    comingSoon:'শীঘ্রই আসছে',dailyReports:'দৈনিক রিপোর্ট',dailyReportsD:'লেনদেন ও কমিশন, সব এক জায়গায়।',
+    settings:'সেটিংস',help:'সাহায্য',language:'ভাষা',theme:'ডার্ক মোড',
+    notifications:'নোটিফিকেশন',changePw:'পাসওয়ার্ড পরিবর্তন',support:'সাপোর্টে যোগাযোগ',appVersion:'অ্যাপ ভার্সন',
+    logout:'লগ আউট',logoutQ:'লগ আউট করবেন?',logoutB:'অ্যাপ ব্যবহার করতে আবার সাইন ইন করতে হবে।',cancel:'বাতিল',loggedOut:'লগ আউট হয়েছে (ডেমো)',markRead:'সব পড়া হয়েছে',unread:'অপঠিত',newS:'নতুন',earlier:'আগের',noNotif:'কোনো নোটিফিকেশন নেই',
+    nReply:'<b>Admin</b> <span class="mono">{id}</span>-এ উত্তর দিয়েছে: <q>{t}</q>',nRemind:'<b>{m} মিনিটের</b> মধ্যে <span class="mono">{id}</span>-এ উত্তর দিন, না হলে এটি বন্ধ হবে।',
+    nProgress:'<span class="mono">{id}</span>: <b>{b}টির মধ্যে {a}টি</b> শপ পুনঃসংযুক্ত।',nDisc:'<span class="mono">{id}</span> <b>সংযোগ বিচ্ছিন্ন</b> · এজেন্ট উত্তোলন {v}',
+    nSettled:'<span class="mono">{id}</span> <b>সম্পন্ন</b> হয়েছে।',nAuto:'<span class="mono">{id}</span> <b>স্বয়ংক্রিয়ভাবে বন্ধ</b> · ৩০ মিনিটে উত্তর নেই।',
+    agoMin:'{n} মি',agoHr:'{n} ঘ',agoDay:'{n} দি',
+    tReconnect:'ওয়ালেট পুনঃসংযোগ / OTP',tAdd:'নতুন অ্যাকাউন্ট যোগ',tClear:'ব্যালেন্স ক্লিয়ার',tReduce:'ব্যালেন্স কমানো',tOthers:'অন্যান্য',
+    shop:'শপ',wallet:'ওয়ালেট',sent:'পাঠানো',nShops:'{n}টি শপ',viewAll:'সব দেখুন',moreN:'+{n} আরও',doneOf:'{b}টির মধ্যে {a}টি সম্পন্ন',
+    shopsInTicket:'এই টিকিটের শপ',doneS:'সম্পন্ন',writeMsg:'মেসেজ লিখুন',closedNote:'এই টিকিট বন্ধ হয়ে গেছে।',createNew:'নতুন টিকিট তৈরি করুন',
+    replyWithin:'{n} মিনিটের মধ্যে উত্তর দিন, না হলে এটি বন্ধ হবে',qConfirm:'নিশ্চিত, সম্পন্ন',qStill:'এখনও কাজ করছে না',qAllDone:'সব সম্পন্ন',qSome:'কিছু এখনও কাজ করছে না',
+    sysOngoing:'স্ট্যাটাস চলমান করা হয়েছে',sysSettled:'সম্পন্ন',sysAuto:'স্বয়ংক্রিয়ভাবে বন্ধ · ৩০ মিনিটে উত্তর নেই',sysCreated:'টিকিট তৈরি হয়েছে',
+    rejected:'প্রত্যাখ্যাত',tTopup:'টপ-আপ',you:'আপনি',noTickets:'কোনো টিকিট নেই',newMsg:'নতুন মেসেজ',loadFail:'লোড করা যায়নি। আপনার সংযোগ পরীক্ষা করুন।',sendFail:'পাঠানো হয়নি',retry:'আবার চেষ্টা'},
+};
+
+// New ticket form (design's T). en = the design markup's own texts.
+const T: Record<Lang, Record<string, string>> = {
+  en: {newTicket:'New ticket',whatType:'What do you need?',change:'Change',
+    concern:'Agent concern',concernD:'Report issues with agents, wallets or accounts.',
+    replace:'Shop replacement',replaceD:'Replace existing shop(s) with new shop(s).',
+    add:'Adding new account',addD:'Add new shop account(s) to the system.',
+    issueType:'Issue type',iss1:'Open/Close Wallet',urgent:'Urgent',iss2:'Reconnect wallet/OTP',iss3:'Clear Balance',iss4:'Reduce Balance',iss5:'Others',
+    agentIds:'Shop(s)',details:'Additional details',optional:'(optional)',detailsPh:'Anything that may help our team.',
+    shopsReplace:'Shops to replace',
+    addNote:'No shop selection needed. Just set the daily limit, duration and number of shops.',
+    dailyLimit:'Daily limit',duration:'Limit duration',dayShift:'Day shift',h24:'24 hours',howMany:'How many shops',
+    submit:'Submit ticket',doneT:'Ticket submitted',doneB:"Our team will review it shortly. You'll see a purple dot on the ticket when there's a reply.",
+    viewTicket:'View ticket',another:'Create another ticket',
+    discardT:'Discard this ticket?',discardB:"Your changes won't be saved.",keep:'Keep editing',discard:'Discard',
+    scopeHint:'Only shops assigned to your account are shown.',searchAgent:'Search agent ID',searchShop:'Search shop',noMatch:'No matching IDs',sent:'Ticket submitted',
+    fWallet:'Wallet',fLine:'Line',fStatus:'Status',cashout:'Cashout',sendMoney:'Send Money',active:'Active',disconnected:'Disconnected',
+    resetFilters:'Reset filters',results:'results',selected:'selected',selectAll:'Select all',unselectAll:'Unselect all',more:'more — refine your search',
+    done:'Done',pasteTip:'Tip: paste a list of IDs to add them all',clearAll:'Clear all',added:'Added',notFound:'not found',
+    sType:'Type',sIssue:'Issue',sShops:'Shop(s)',sDetails:'Details',sLimit:'Daily limit',sDuration:'Duration',sCount:'No. of shops',sStatus:'Status',sTime:'Submitted',pending:'Pending'},
+  bn: {newTicket:'নতুন টিকিট',whatType:'আপনার কী প্রয়োজন?',change:'পরিবর্তন',
+    concern:'এজেন্ট সমস্যা',concernD:'এজেন্ট, ওয়ালেট বা অ্যাকাউন্ট সংক্রান্ত সমস্যা জানান।',
+    replace:'শপ পরিবর্তন',replaceD:'বিদ্যমান শপ নতুন শপ দিয়ে পরিবর্তন করুন।',
+    add:'নতুন অ্যাকাউন্ট যোগ',addD:'সিস্টেমে নতুন শপ অ্যাকাউন্ট যোগ করুন।',
+    issueType:'সমস্যার ধরন',iss1:'ওয়ালেট খোলা/বন্ধ',urgent:'জরুরি',iss2:'ওয়ালেট পুনঃসংযোগ/OTP',iss3:'ব্যালেন্স ক্লিয়ার',iss4:'ব্যালেন্স কমানো',iss5:'অন্যান্য',
+    agentIds:'শপ',single:'একটি',multiple:'একাধিক',
+    agentHint:'শুধু আপনার অ্যাকাউন্টে বরাদ্দ করা শপগুলো দেখানো হচ্ছে।',
+    details:'অতিরিক্ত তথ্য',optional:'(ঐচ্ছিক)',detailsPh:'আমাদের টিমকে সাহায্য করতে পারে এমন যেকোনো তথ্য দিন।',
+    shopsReplace:'যে শপগুলো পরিবর্তন করতে হবে',shopsHint:'এক বা একাধিক শপ নির্বাচন করুন। ফিল্টার, সব নির্বাচন বা তালিকা পেস্ট করতে পারেন।',
+    addNote:'শপ নির্বাচন লাগবে না। শুধু দৈনিক লিমিট, সময়কাল ও শপের সংখ্যা দিন।',
+    dailyLimit:'দৈনিক লিমিট',duration:'লিমিটের সময়কাল',dayShift:'ডে শিফট',h24:'২৪ ঘণ্টা',howMany:'কতটি শপ',
+    submit:'টিকিট জমা দিন',scopeHint:'শুধু আপনার অ্যাকাউন্টে বরাদ্দ করা শপগুলো দেখানো হচ্ছে।',doneT:'টিকিট জমা হয়েছে',doneB:'আমাদের টিম শীঘ্রই এটি দেখবে। উত্তর এলে টিকিটে একটি বেগুনি ডট দেখবেন।',
+    viewTicket:'টিকিট দেখুন',another:'আরেকটি টিকিট তৈরি করুন',sType:'ধরন',sIssue:'সমস্যা',sShops:'শপ',sDetails:'তথ্য',sLimit:'দৈনিক লিমিট',
+    sDuration:'সময়কাল',sCount:'শপের সংখ্যা',sStatus:'স্ট্যাটাস',sTime:'জমার সময়',pending:'অপেক্ষমাণ',discardT:'এই টিকিট বাতিল করবেন?',discardB:'আপনার পরিবর্তনগুলো সংরক্ষণ হবে না।',keep:'এডিট চালিয়ে যান',discard:'বাতিল করুন',fWallet:'ওয়ালেট',fLine:'লাইন',fStatus:'স্ট্যাটাস',cashout:'ক্যাশআউট',sendMoney:'সেন্ড মানি',active:'সক্রিয়',disconnected:'সংযোগ বিচ্ছিন্ন',
+    resetFilters:'ফিল্টার রিসেট',results:'ফলাফল',selected:'নির্বাচিত',selectAll:'সব নির্বাচন',unselectAll:'সব বাদ দিন',more:'আরও — সার্চ আরও নির্দিষ্ট করুন',
+    done:'সম্পন্ন',pasteTip:'টিপ: একসাথে যোগ করতে আইডির তালিকা পেস্ট করুন',clearAll:'সব মুছুন',added:'যোগ হয়েছে',notFound:'পাওয়া যায়নি',searchAgent:'এজেন্ট আইডি খুঁজুন',searchShop:'শপ খুঁজুন',noMatch:'কোনো মিল পাওয়া যায়নি',sent:'টিকিট জমা হয়েছে'},
+};
+
+const listeners = new Set<() => void>();
+let current: Lang | null = null;
+
+function read(): Lang {
+  if (current) return current;
+  try {
+    current = localStorage.getItem('lang') === 'bn' ? 'bn' : 'en';
+  } catch {
+    current = 'en';
+  }
+  return current;
+}
+
+export function setLang(l: Lang) {
+  current = l;
+  try {
+    localStorage.setItem('lang', l);
+  } catch {}
+  document.documentElement.lang = l;
+  listeners.forEach((f) => f());
+}
+
+const subscribe = (f: () => void) => {
+  listeners.add(f);
+  return () => listeners.delete(f);
+};
+
+// Server snapshot is 'en'; the client re-renders with the saved language
+// right after hydration.
+export function useLang(): Lang {
+  return useSyncExternalStore(subscribe, read, () => 'en');
+}
+
+export type G = (k: string, n?: string | number) => string;
+
+export function useI18n() {
+  const lang = useLang();
+  // Same as the design's g(): only the first {n} is replaced.
+  const g: G = (k, n) => String(D[lang][k] ?? D.en[k] ?? k).replace('{n}', n === undefined ? 'undefined' : String(n));
+  const t = (k: string) => T[lang][k] ?? T.en[k] ?? k;
+  // Design's notification fill(): replaces every {key}.
+  const fill = (k: string, vars: Record<string, string | number>) =>
+    Object.entries(vars).reduce((s, [a, b]) => s.split('{' + a + '}').join(String(b)), g(k));
+  return { lang, g, t, fill };
+}

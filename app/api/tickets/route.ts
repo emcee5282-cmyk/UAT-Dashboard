@@ -9,6 +9,7 @@ import { classifyTicketPriority } from '@/app/lib/ticketPriorityClassifier';
 import { REQUEST_TITLES, REQUEST_WALLETS, isRequestTitle, parseRequestAmount } from '@/app/lib/leaderRequests';
 import { CLOSED_TICKET_STATUSES, LEADER_HIDDEN_KINDS, leaderFacingMessageText, leaderFacingStatus } from '@/app/lib/ticketKinds';
 import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
+import { isPagingRequest, leaderTicketsPage } from '@/app/lib/leaderTicketsPage';
 
 const PRIORITY_RANK = { urgent: 0, moderate: 1, normal: 2 } as const;
 
@@ -72,6 +73,12 @@ export async function GET(request: NextRequest) {
   const db = getDb();
   const isStaffQueue = !can(session.permissions, 'tickets.raise');
   const visibleTitles = queueTitlesFor(session.permissions);
+
+  // Additive paging mode for the leader agent app (?limit / ?since) — see
+  // app/lib/leaderTicketsPage.ts. Without those params nothing changes.
+  if (!isStaffQueue && isPagingRequest(request.nextUrl.searchParams)) {
+    return NextResponse.json(await leaderTicketsPage(session.userId, request.nextUrl.searchParams), { headers: { 'Cache-Control': 'no-store' } });
+  }
 
   let rows: (typeof tickets.$inferSelect & { leaderName?: string | null; submittedByUsername?: string | null; assigneeName?: string | null; teamReaderName?: string | null })[];
   if (isStaffQueue) {
