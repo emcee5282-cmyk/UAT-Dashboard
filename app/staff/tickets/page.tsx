@@ -720,9 +720,6 @@ export default function StaffTicketsIndexPage() {
                               </div>
                               <div className={`whitespace-nowrap text-[11px] ${unread ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>
                                 {activityText(t, meId, now)}
-                                {!unread && t.lastActivity?.type === 'leader' && t.seenBy && new Date(t.seenBy.at) >= new Date(t.lastActivity.at) && (
-                                  <span className="text-muted-foreground"> · Seen by {t.seenBy.name} · {formatAgo(t.seenBy.at, now)}</span>
-                                )}
                               </div>
                             </div>
                           </div>
