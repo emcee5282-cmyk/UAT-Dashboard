@@ -24,6 +24,8 @@ import { markTicketReadLocal, refreshTicketRow, useShops, type TicketRow, type T
 import { popLayer, pushLayer } from './backStack';
 import { useAgent } from './AgentShell';
 import { ISSUES, StatusBadge, isClosed, sentAt, timeOf } from './ticketDisplay';
+import { ActionSheet, ImageViewer, ReplyQuote, downloadImage, useBubbleGestures, type ReplyPreview } from './ChatExtras';
+import type { G } from './i18n';
 
 const POLL_MS = 4500; // same as the old leader thread page
 const PAGE = 30;
@@ -39,6 +41,8 @@ type Msg = {
   thumbUrl: string | null;
   imageWidth: number | null;
   imageHeight: number | null;
+  // quoted reply (migration 0057)
+  replyTo: ReplyPreview | null;
   createdAt: string;
 };
 type Ticket = Pick<TicketRow, 'id' | 'title' | 'issueType' | 'requestAmount' | 'requestWallet' | 'priority' | 'createdAt'> & {
@@ -48,7 +52,9 @@ type Ticket = Pick<TicketRow, 'id' | 'title' | 'issueType' | 'requestAmount' | '
   shopCodes: string[];
 };
 type Thread = { messages: Msg[]; hasMore: boolean };
-type Out = { key: number; text?: string; img?: PreparedImage; localUrl?: string; attachmentId?: number; status: 'sending' | 'failed' };
+type Out = { key: number; text?: string; img?: PreparedImage; localUrl?: string; attachmentId?: number; replyTo?: ReplyPreview | null; status: 'sending' | 'failed' };
+
+const previewOf = (m: Msg): ReplyPreview => ({ id: m.id, senderRole: m.senderRole, text: m.message.slice(0, 140), hasImage: !!m.attachmentUrl });
 
 // Per-ticket caches (module-level: live while the app is open).
 const ticketCache = new Map<number, Ticket>();
@@ -73,6 +79,12 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   const [input, setInput] = useState('');
   const [outbox, setOutbox] = useState<Out[]>([]);
   const [sheet, setSheet] = useState(false);
+  // Messenger-style: quoted reply, long-press menu, full-screen photo
+  const [replyingTo, setReplyingTo] = useState<Msg | null>(null);
+  const [menuFor, setMenuFor] = useState<Msg | null>(null);
+  const [viewer, setViewer] = useState<Msg | null>(null);
+  const msgEls = useRef(new Map<number, HTMLElement>());
+  const inputRef = useRef<HTMLInputElement>(null);
   const [now, setNow] = useState(() => Date.now());
   const bodyRef = useRef<HTMLDivElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
@@ -97,9 +109,16 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     setSheet(false);
     setNewPill(false);
     setLoadErr(false);
+    setReplyingTo(null);
+    setMenuFor(null);
+    setViewer(null);
   }
-  // design: closing the chat closes its sheet
-  if (!open && sheet) setSheet(false);
+  // design: closing the chat closes its sheet (and the menu / photo viewer)
+  if (!open && (sheet || menuFor || viewer)) {
+    setSheet(false);
+    setMenuFor(null);
+    setViewer(null);
+  }
 
   useEffect(() => {
     idRef.current = id;
@@ -270,7 +289,10 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
             attachmentId = await uploadTicketImage(ticketId, item.img, () => {});
             item.attachmentId = attachmentId; // a retry reuses the finished upload
           }
-          const res = await postWithTimeout(`/api/tickets/${ticketId}/messages`, item.img ? { attachmentId } : { message: item.text });
+          const res = await postWithTimeout(`/api/tickets/${ticketId}/messages`, {
+            ...(item.img ? { attachmentId } : { message: item.text }),
+            ...(item.replyTo ? { replyToId: item.replyTo.id } : {}),
+          });
           if (!res.ok) throw new Error();
           const d = (await res.json()) as { messages?: Msg[] };
           scrollOnNext.current = true;
@@ -300,8 +322,53 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     const v = input.trim();
     if (!v) return;
     setInput('');
-    enqueue({ text: v });
+    enqueue({ text: v, replyTo: replyingTo ? previewOf(replyingTo) : null });
+    setReplyingTo(null);
   }
+
+  /* ---------- reply / long-press menu / photo viewer ---------- */
+  const startReply = useCallback((m: Msg) => {
+    setReplyingTo(m);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+  const jumpTo = useCallback((mid: number) => {
+    const el = msgEls.current.get(mid);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('jump');
+    void el.offsetWidth;
+    el.classList.add('jump');
+  }, []);
+  const register = useCallback((mid: number, el: HTMLElement | null) => {
+    if (el) msgEls.current.set(mid, el);
+    else msgEls.current.delete(mid);
+  }, []);
+  const closeMenu = useCallback(() => {
+    setMenuFor(null);
+    popLayer('ma');
+  }, []);
+  const openMenu = useCallback((m: Msg) => {
+    setMenuFor(m);
+    pushLayer('ma', () => {
+      setMenuFor(null);
+      return true;
+    });
+  }, []);
+  const closeViewer = useCallback(() => {
+    setViewer(null);
+    popLayer('iv');
+  }, []);
+  const openViewer = useCallback((m: Msg) => {
+    setViewer(m);
+    pushLayer('iv', () => {
+      setViewer(null);
+      return true;
+    });
+  }, []);
+  const download = (m: Msg) => {
+    if (!m.attachmentUrl || id == null) return;
+    downloadImage(m.attachmentUrl, `ticket-${formatTicketId(id).slice(1)}-photo-${m.id}`).catch(() => toast(g('downloadFail')));
+  };
   async function pickImage(f: File | undefined) {
     if (!f) return;
     const err = validateImagePick(f);
@@ -310,7 +377,8 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
       return;
     }
     const img = await prepareImage(f);
-    enqueue({ img, localUrl: URL.createObjectURL(f) });
+    enqueue({ img, localUrl: URL.createObjectURL(f), replyTo: replyingTo ? previewOf(replyingTo) : null });
+    setReplyingTo(null);
   }
 
   /* ---------- derived (ticket object; quick replies / countdown use the newest loaded messages, always present) ---------- */
@@ -325,6 +393,8 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   }, [ticket, shops]);
 
   const closed = ticket ? isClosed(ticket.status) : false;
+  // replies only while the leader can still write in this chat
+  const canReplyHere = !!ticket && canRaise && !closed;
   const lastChat = [...messages].reverse().find((m) => m.senderRole !== 'system');
   const warn = (() => {
     if (!ticket || ticket.status !== 'ongoing') return null;
@@ -360,7 +430,6 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   // button labels follow the app language.
   const quick = (en: string) => enqueue({ text: en });
 
-  const imgStyle = (m: Msg) => (m.imageWidth && m.imageHeight ? { aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, height: 'auto' } : undefined);
 
   return (
     <>
@@ -454,36 +523,28 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
                       </div>
                     );
                   }
-                  const me = m.senderRole === 'leader';
-                  const img = m.attachmentUrl;
                   return (
-                    <div key={m.id} className={`m ${me ? 'me' : 'ad'}${img ? ' img' : ''}`}>
-                      {!me && <span className="who">Admin</span>}
-                      {img && (
-                        <a href={img} target="_blank" rel="noreferrer">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={m.thumbUrl ?? img}
-                            alt=""
-                            loading="lazy"
-                            width={m.imageWidth ?? undefined}
-                            height={m.imageHeight ?? undefined}
-                            style={imgStyle(m)}
-                            // older images have no stored size: stay pinned to the bottom when one loads
-                            onLoad={() => {
-                              const b = bodyRef.current;
-                              if (b && atBottom.current && !m.imageWidth) b.scrollTop = b.scrollHeight;
-                            }}
-                          />
-                        </a>
-                      )}
-                      {m.message}
-                      <span className="mt">{timeOf(m.createdAt)}</span>
-                    </div>
+                    <ChatBubble
+                      key={m.id}
+                      m={m}
+                      g={g}
+                      canReply={canReplyHere}
+                      onReply={startReply}
+                      onMenu={openMenu}
+                      onOpenImage={openViewer}
+                      onJump={jumpTo}
+                      register={register}
+                      onImgLoad={() => {
+                        // older images have no stored size: stay pinned to the bottom when one loads
+                        const b = bodyRef.current;
+                        if (b && atBottom.current && !m.imageWidth) b.scrollTop = b.scrollHeight;
+                      }}
+                    />
                   );
                 })}
                 {outbox.map((o) => (
                   <div key={o.key} className={`m me${o.localUrl ? ' img' : ''} ${o.status === 'failed' ? 'failed' : 'sending'}`}>
+                    {o.replyTo && <ReplyQuote r={o.replyTo} g={g} onJump={jumpTo} />}
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     {o.localUrl && <img src={o.localUrl} alt="" width={o.img?.width ?? undefined} height={o.img?.height ?? undefined} style={o.img?.width && o.img.height ? { aspectRatio: `${o.img.width} / ${o.img.height}`, height: 'auto' } : undefined} />}
                     {o.text}
@@ -542,6 +603,18 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
             ))}
         </div>
 
+        {replyingTo && ticket && canRaise && !closed && (
+          <div className="td-reply">
+            <Svg inner={I.reply} size={18} join />
+            <div>
+              <b>{g('replyingTo', replyingTo.senderRole === 'leader' ? g('you') : 'Admin')}</b>
+              <span>{replyingTo.message || (replyingTo.attachmentUrl ? '📷 ' + g('photo') : '')}</span>
+            </div>
+            <button type="button" aria-label="Cancel reply" onClick={() => setReplyingTo(null)}>
+              <Svg inner={I.x} size={14} sw={2.6} />
+            </button>
+          </div>
+        )}
         {ticket && canRaise && !closed && (
           <footer className="td-comp">
             <label className="td-att" aria-label="Attach image">
@@ -557,6 +630,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
               <Svg inner={I.image} size={22} sw={1.9} join />
             </label>
             <input
+              ref={inputRef}
               autoComplete="off"
               placeholder={g('writeMsg')}
               value={input}
@@ -600,6 +674,104 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
           ))}
         </div>
       </div>
+
+      <ActionSheet
+        open={!!menuFor}
+        onClose={closeMenu}
+        items={
+          menuFor
+            ? [
+                ...(canReplyHere ? [{ key: 'reply', label: g('reply'), icon: I.reply, onClick: () => { const m = menuFor; closeMenu(); startReply(m); } }] : []),
+                ...(menuFor.message ? [{ key: 'copy', label: g('copy'), icon: I.copy, onClick: () => { void navigator.clipboard?.writeText(menuFor.message).then(() => toast(g('copied'))); closeMenu(); } }] : []),
+                ...(menuFor.attachmentUrl ? [{ key: 'dl', label: g('download'), icon: I.download, onClick: () => { download(menuFor); closeMenu(); } }] : []),
+              ]
+            : []
+        }
+      />
+      <ImageViewer
+        open={!!viewer}
+        thumb={viewer?.thumbUrl ?? null}
+        full={viewer?.attachmentUrl ?? null}
+        who={viewer ? (viewer.senderRole === 'leader' ? g('you') : 'Admin') : ''}
+        when={viewer ? sentAt(viewer.createdAt) : ''}
+        onClose={closeViewer}
+        onDownload={() => viewer && download(viewer)}
+        g={g}
+      />
     </>
+  );
+}
+
+// One chat bubble: swipe right to reply, long-press for the menu, tap a
+// photo to open it full screen inside the app (never a new page).
+const imgStyle = (m: Msg) => (m.imageWidth && m.imageHeight ? { aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, height: 'auto' } : undefined);
+
+function ChatBubble({
+  m,
+  g,
+  canReply,
+  onReply,
+  onMenu,
+  onOpenImage,
+  onJump,
+  register,
+  onImgLoad,
+}: {
+  m: Msg;
+  g: G;
+  canReply: boolean;
+  onReply: (m: Msg) => void;
+  onMenu: (m: Msg) => void;
+  onOpenImage: (m: Msg) => void;
+  onJump: (id: number) => void;
+  register: (id: number, el: HTMLElement | null) => void;
+  onImgLoad: () => void;
+}) {
+  const me = m.senderRole === 'leader';
+  const img = m.attachmentUrl;
+  const { dx, handlers, consumeClick } = useBubbleGestures({
+    onReply: canReply ? () => onReply(m) : undefined,
+    onLongPress: () => onMenu(m),
+  });
+  return (
+    <div
+      ref={(el) => register(m.id, el)}
+      className={`m ${me ? 'me' : 'ad'}${img ? ' img' : ''}${dx ? ' dragging' : ''}`}
+      style={dx ? { transform: `translateX(${dx}px)` } : undefined}
+      {...handlers}
+    >
+      {canReply && (
+        <span className="swipe-ic" aria-hidden="true" style={{ opacity: Math.min(1, dx / 56) }}>
+          <Svg inner={I.reply} size={14} join />
+        </span>
+      )}
+      {!me && <span className="who">Admin</span>}
+      {m.replyTo && <ReplyQuote r={m.replyTo} g={g} onJump={onJump} />}
+      {img && (
+        <button
+          type="button"
+          className="img-btn"
+          aria-label={g('photo')}
+          onClick={() => {
+            if (consumeClick()) return;
+            onOpenImage(m);
+          }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={m.thumbUrl ?? img}
+            alt=""
+            loading="lazy"
+            draggable={false}
+            width={m.imageWidth ?? undefined}
+            height={m.imageHeight ?? undefined}
+            style={imgStyle(m)}
+            onLoad={onImgLoad}
+          />
+        </button>
+      )}
+      {m.message}
+      <span className="mt">{timeOf(m.createdAt)}</span>
+    </div>
   );
 }

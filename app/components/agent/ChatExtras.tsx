@@ -1,0 +1,281 @@
+'use client';
+
+// Agent app chat extras (Messenger-style):
+// - ImageViewer: full-screen photo inside the app (never a new page) —
+//   thumbnail first, full image over it; pinch / double-tap zoom, drag to
+//   pan when zoomed, swipe down to close; Download.
+// - ActionSheet: long-press menu (Reply, Download).
+// - useBubbleGestures: swipe a bubble right to reply, long-press for the menu.
+// - ReplyQuote: the quoted message inside a bubble / the composer bar.
+// - downloadImage: saves the full image with a readable file name.
+import { useEffect, useRef, useState } from 'react';
+import { I, Svg } from './icons';
+import type { G } from './i18n';
+
+export type ReplyPreview = { id: number; senderRole: 'leader' | 'staff' | 'system'; text: string; hasImage: boolean };
+
+/* ---------------- download ---------------- */
+export async function downloadImage(url: string, baseName: string): Promise<void> {
+  const res = await fetch(url, { cache: 'force-cache' });
+  if (!res.ok) throw new Error('download');
+  const blob = await res.blob();
+  const ext = ((blob.type.split('/')[1] || 'jpg').split(';')[0] || 'jpg').replace('jpeg', 'jpg');
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = `${baseName}.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 10000);
+}
+
+/* ---------------- quote ---------------- */
+export function ReplyQuote({ r, g, onJump }: { r: ReplyPreview; g: G; onJump?: (id: number) => void }) {
+  const who = r.senderRole === 'leader' ? g('you') : 'Admin';
+  return (
+    <button
+      type="button"
+      className="q"
+      onClick={(e) => {
+        e.stopPropagation();
+        onJump?.(r.id);
+      }}
+    >
+      <b>{who}</b>
+      <span>{r.text || (r.hasImage ? '📷 ' + g('photo') : '')}</span>
+    </button>
+  );
+}
+
+/* ---------------- swipe to reply + long press ---------------- */
+const SWIPE_MAX = 72;
+const SWIPE_TRIGGER = 56;
+const LONG_PRESS_MS = 450;
+
+export function useBubbleGestures({ onReply, onLongPress }: { onReply?: () => void; onLongPress?: () => void }) {
+  const [dx, setDx] = useState(0);
+  const st = useRef<{ x: number; y: number; id: number; horiz: boolean | null; timer: ReturnType<typeof setTimeout> | null; fired: boolean } | null>(null);
+  const suppressClick = useRef(false);
+
+  const end = () => {
+    const s = st.current;
+    if (s?.timer) clearTimeout(s.timer);
+    if (s && s.horiz && dxRef.current >= SWIPE_TRIGGER) onReply?.();
+    st.current = null;
+    setDx(0);
+    dxRef.current = 0;
+  };
+  const dxRef = useRef(0);
+
+  return {
+    dx,
+    // the click after a long press / swipe must not also open the photo
+    consumeClick: () => {
+      const v = suppressClick.current;
+      suppressClick.current = false;
+      return v;
+    },
+    handlers: {
+      onPointerDown: (e: React.PointerEvent) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        const timer = onLongPress
+          ? setTimeout(() => {
+              if (!st.current || st.current.horiz) return;
+              st.current.fired = true;
+              suppressClick.current = true;
+              navigator.vibrate?.(15);
+              onLongPress();
+            }, LONG_PRESS_MS)
+          : null;
+        st.current = { x: e.clientX, y: e.clientY, id: e.pointerId, horiz: null, timer, fired: false };
+      },
+      onPointerMove: (e: React.PointerEvent) => {
+        const s = st.current;
+        if (!s || s.id !== e.pointerId || s.fired) return;
+        const mx = e.clientX - s.x;
+        const my = e.clientY - s.y;
+        if (s.horiz === null && (Math.abs(mx) > 8 || Math.abs(my) > 8)) {
+          s.horiz = Math.abs(mx) > Math.abs(my) && mx > 0 && !!onReply;
+          if (s.timer) clearTimeout(s.timer);
+          if (!s.horiz) {
+            st.current = null; // vertical scroll — let the page have it
+            return;
+          }
+        }
+        if (s.horiz) {
+          suppressClick.current = true;
+          const v = Math.max(0, Math.min(SWIPE_MAX, mx * 0.75));
+          dxRef.current = v;
+          setDx(v);
+        }
+      },
+      onPointerUp: end,
+      onPointerCancel: end,
+      onContextMenu: (e: React.MouseEvent) => e.preventDefault(), // no native "save image" menu
+    },
+  };
+}
+
+/* ---------------- action sheet (long press) ---------------- */
+export function ActionSheet({
+  open,
+  onClose,
+  items,
+}: {
+  open: boolean;
+  onClose: () => void;
+  items: { key: string; label: string; icon: string; onClick: () => void }[];
+}) {
+  return (
+    <>
+      <div className={`bs-bg${open ? ' open' : ''}`} onClick={onClose} />
+      <div className={`bs ma${open ? ' open' : ''}`} role="menu">
+        <div className="bs-grab" />
+        {items.map((it) => (
+          <button key={it.key} type="button" className="ma-row" role="menuitem" onClick={it.onClick}>
+            <Svg inner={it.icon} size={20} join />
+            <span>{it.label}</span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/* ---------------- full-screen image viewer ---------------- */
+const MAX_ZOOM = 4;
+const DOUBLE_TAP_ZOOM = 2.5;
+
+export function ImageViewer({
+  open,
+  thumb,
+  full,
+  who,
+  when,
+  onClose,
+  onDownload,
+  g,
+}: {
+  open: boolean;
+  thumb: string | null;
+  full: string | null;
+  who: string;
+  when: string;
+  onClose: () => void;
+  onDownload: () => void;
+  g: G;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const [view, setView] = useState({ s: 1, x: 0, y: 0 });
+  const [dragY, setDragY] = useState(0);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{ startDist: number; startS: number; startX: number; startY: number; px: number; py: number } | null>(null);
+  const lastTap = useRef(0);
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+  });
+
+  // new photo → reset
+  const [prevFull, setPrevFull] = useState(full);
+  if (full !== prevFull) {
+    setPrevFull(full);
+    setLoaded(false);
+    setView({ s: 1, x: 0, y: 0 });
+    setDragY(0);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', k);
+    return () => document.removeEventListener('keydown', k);
+  }, [open, onClose]);
+
+  const dist = () => {
+    const [a, b] = [...pointers.current.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+
+  const onDown = (e: React.PointerEvent) => {
+    (e.target as Element).setPointerCapture?.(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const v = viewRef.current;
+    gesture.current = { startDist: pointers.current.size === 2 ? dist() : 0, startS: v.s, startX: v.x, startY: v.y, px: e.clientX, py: e.clientY };
+  };
+  const onMove = (e: React.PointerEvent) => {
+    if (!pointers.current.has(e.pointerId) || !gesture.current) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const g0 = gesture.current;
+    if (pointers.current.size === 2 && g0.startDist) {
+      const s = Math.max(1, Math.min(MAX_ZOOM, (g0.startS * dist()) / g0.startDist));
+      setView((v) => ({ ...v, s, ...(s === 1 ? { x: 0, y: 0 } : {}) }));
+    } else if (pointers.current.size === 1) {
+      const mx = e.clientX - g0.px;
+      const my = e.clientY - g0.py;
+      if (viewRef.current.s > 1) setView((v) => ({ ...v, x: g0.startX + mx, y: g0.startY + my }));
+      else setDragY(Math.max(0, my)); // swipe down to close
+    }
+  };
+  const onUp = (e: React.PointerEvent) => {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size > 0) {
+      // one finger left after a pinch: continue as a pan from here
+      const [p] = [...pointers.current.values()];
+      const v = viewRef.current;
+      gesture.current = { startDist: 0, startS: v.s, startX: v.x, startY: v.y, px: p.x, py: p.y };
+      return;
+    }
+    const g0 = gesture.current;
+    gesture.current = null;
+    if (dragY > 110) {
+      setDragY(0);
+      onClose();
+      return;
+    }
+    setDragY(0);
+    // double tap: zoom in at that point / back to fit
+    const moved = g0 ? Math.hypot(e.clientX - g0.px, e.clientY - g0.py) : 99;
+    if (moved < 10) {
+      const now = Date.now();
+      if (now - lastTap.current < 300) {
+        lastTap.current = 0;
+        setView((v) =>
+          v.s > 1
+            ? { s: 1, x: 0, y: 0 }
+            : { s: DOUBLE_TAP_ZOOM, x: (window.innerWidth / 2 - e.clientX) * (DOUBLE_TAP_ZOOM - 1), y: (window.innerHeight / 2 - e.clientY) * (DOUBLE_TAP_ZOOM - 1) }
+        );
+      } else lastTap.current = now;
+    }
+  };
+
+  const transform = `translate(${view.x}px, ${view.y + dragY}px) scale(${view.s})`;
+  return (
+    <div className={`iv${open ? ' open' : ''}`} role="dialog" aria-modal="true" aria-label={g('photo')} style={{ background: `rgba(0,0,0,${dragY ? Math.max(0.35, 1 - dragY / 400) : 1})` }}>
+      <div className="iv-top">
+        <button type="button" className="iv-btn" aria-label="Close" onClick={onClose}>
+          <Svg inner={I.x} size={20} sw={2.4} />
+        </button>
+        <div className="iv-meta">
+          <b>{who}</b>
+          <span>{when}</span>
+        </div>
+        <button type="button" className="iv-btn" aria-label={g('download')} onClick={onDownload}>
+          <Svg inner={I.download} size={20} sw={2.2} join />
+        </button>
+      </div>
+      <div className="iv-stage" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+        {thumb && !loaded && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="iv-img" src={thumb} alt="" style={{ transform }} draggable={false} />
+        )}
+        {full && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className={`iv-img${loaded ? '' : ' loading'}`} src={full} alt="" style={{ transform }} draggable={false} onLoad={() => setLoaded(true)} />
+        )}
+      </div>
+    </div>
+  );
+}
+

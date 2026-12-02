@@ -52,6 +52,7 @@ import {
   AlertCircle,
   ZoomIn,
   ZoomOut,
+  Reply,
 } from 'lucide-react';
 import { formatAmount } from '@/app/lib/leaderRequests';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
@@ -103,8 +104,11 @@ type Message = {
   imageWidth: number | null;
   imageHeight: number | null;
   attachmentName: string | null;
+  // Quoted reply (migration 0057): preview of the message this one answers.
+  replyTo?: ReplyPreview | null;
   createdAt: string;
 };
+type ReplyPreview = { id: number; senderRole: 'leader' | 'staff' | 'system'; senderName?: string | null; text: string; hasImage: boolean };
 
 // System rows for the status history (GET /api/tickets/:id?messages=none
 // sends all of them — the thread itself is paged).
@@ -126,6 +130,7 @@ type OutItem = {
   progress: number | null;
   error: string | null;
   createdAt: string;
+  replyTo: ReplyPreview | null;
 };
 
 type Note = {
@@ -315,7 +320,10 @@ const TKD_CSS = `
 .tkd-viewer .tkd-v{transition:background-color .15s ease,color .15s ease}
 .tkd-viewer .tkd-v:hover{background:rgba(255,255,255,.1);color:#fff}
 .tkd-viewer :focus-visible{outline:2px solid #fff;outline-offset:2px}
-@media (prefers-reduced-motion: reduce){.tkd *,.tkd-viewer *{transition:none!important;transform:none!important}}
+/* jump to a quoted message */
+.tkd-jump{animation:tkdJump 1.4s ease}
+@keyframes tkdJump{0%,45%{background:rgba(51,144,236,.16);border-radius:16px}100%{background:transparent}}
+@media (prefers-reduced-motion: reduce){.tkd *,.tkd-viewer *{transition:none!important;transform:none!important}.tkd-jump{animation:none}}
 `;
 
 const CARD = 'rounded-2xl border border-[#E7E9EE] bg-white shadow-[0_1px_2px_rgba(11,18,32,0.04)] dark:border-[#262B38] dark:bg-[#12151D] dark:shadow-none';
@@ -731,6 +739,20 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     if (el) messageEls.current.set(id, el);
     else messageEls.current.delete(id);
   }, []);
+  // Quoted reply: the message being answered (composer bar) + jump to a
+  // quoted original when it's loaded in the thread.
+  const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+  const startReply = useCallback((m: Message) => {
+    setReplyingTo(m);
+    inputRef.current?.focus();
+  }, []);
+  const jumpTo = useCallback((id: number) => {
+    const el = messageEls.current.get(id);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add('tkd-jump');
+    setTimeout(() => el.classList.remove('tkd-jump'), 1400);
+  }, []);
 
   // Menus / popovers close on outside click.
   useEffect(() => {
@@ -787,7 +809,11 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
           // Kept, so Retry after a failed post doesn't upload again.
           patchOut(key, { attachmentId, progress: 100 });
         }
-        const res = await postWithTimeout(`/api/tickets/${ticketId}/messages`, { message: item.text, ...(attachmentId ? { attachmentId } : {}) }, abortRef.current.signal);
+        const res = await postWithTimeout(
+          `/api/tickets/${ticketId}/messages`,
+          { message: item.text, ...(attachmentId ? { attachmentId } : {}), ...(item.replyTo ? { replyToId: item.replyTo.id } : {}) },
+          abortRef.current.signal
+        );
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Could not send your message.');
         const created = data.message as Message | undefined;
@@ -831,6 +857,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
       progress: pending ? 0 : null,
       error: null,
       createdAt: new Date().toISOString(),
+      replyTo: replyingTo ? previewOf(replyingTo) : null,
     };
     outboxRef.current = [...outboxRef.current, item];
     setOutbox(outboxRef.current);
@@ -838,6 +865,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     stickToBottom.current = true;
     setNewPill(false);
     setDraft('');
+    setReplyingTo(null);
     clearPending();
     enqueueSend(item.key);
   }
@@ -1241,6 +1269,8 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                           leaderName={leaderName}
                           onOpenImage={openImage}
                           register={registerMessage}
+                          onReply={canSettle && !isFinal ? startReply : undefined}
+                          onJump={jumpTo}
                         />
                         {lastSeenStaffMsg?.id === m.id && seenBy.length > 0 && (
                           <div ref={seenRef} className="relative mr-1.5 self-end">
@@ -1313,6 +1343,18 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                   </p>
                 ) : (
                   <>
+                    {replyingTo && (
+                      <div className="mx-1.5 mb-2 flex items-center gap-2.5 rounded-[12px] border border-[#E7E9EE] bg-white py-1.5 pl-3 pr-1.5 dark:border-[#262B38] dark:bg-[#1A1E29]">
+                        <Reply size={16} className="shrink-0 text-[#3390EC]" />
+                        <div className="min-w-0 flex-1 border-l-[3px] border-[#3390EC] pl-2">
+                          <span className="block truncate text-[12px] font-semibold text-[#3390EC]">Replying to {replyWho(previewOf(replyingTo), leaderName)}</span>
+                          <span className="block truncate text-[12.5px] text-[#6B7280] dark:text-[#9AA3B2]">{replyingTo.message || (replyingTo.attachmentUrl ? '📷 Photo' : '')}</span>
+                        </div>
+                        <button type="button" onClick={() => setReplyingTo(null)} aria-label="Cancel reply" className="tkd-b tkd-icon grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg text-[#6B7280]">
+                          <X size={16} />
+                        </button>
+                      </div>
+                    )}
                     {pending && (
                       <div className="mx-1.5 mb-2 flex w-max max-w-full items-center gap-2.5 rounded-[14px] border border-[#E7E9EE] bg-white p-2 dark:border-[#262B38] dark:bg-[#1A1E29]">
                         {/* eslint-disable-next-line @next/next/no-img-element -- local blob: preview of the picked file */}
@@ -1527,6 +1569,8 @@ const MessageRow = memo(function MessageRow({
   leaderName,
   onOpenImage,
   register,
+  onReply,
+  onJump,
 }: {
   m: Message;
   // Our own just-sent image, from the local file (no reload, no blank box).
@@ -1541,6 +1585,10 @@ const MessageRow = memo(function MessageRow({
   leaderName: string;
   onOpenImage: (m: Message) => void;
   register: (id: number, el: HTMLElement | null) => void;
+  // Quoted reply: start one (hover button; omitted when the chat is closed /
+  // view-only) and jump to a quoted original.
+  onReply?: (m: Message) => void;
+  onJump: (id: number) => void;
 }) {
   // Soft shimmer until the image has loaded (older images have no
   // thumbnail and can take a moment).
@@ -1561,13 +1609,25 @@ const MessageRow = memo(function MessageRow({
   const isStaffMsg = m.senderRole === 'staff';
   const timeTitle = receipt ? `${RECEIPT_LABEL[receipt]} · ${formatDateTime(m.createdAt)}` : formatDateTime(m.createdAt);
   const imgSrc = localSrc ?? m.thumbUrl ?? m.attachmentUrl;
+  const replyBtn = onReply ? (
+    <button
+      type="button"
+      onClick={() => onReply(m)}
+      aria-label="Reply"
+      title="Reply"
+      className="tkd-b grid h-7 w-7 shrink-0 place-items-center self-center rounded-full text-[#8A9099] opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+    >
+      <Reply size={15} />
+    </button>
+  ) : null;
 
-  // Image with no caption: no bubble, time pill on the image.
-  if (m.attachmentUrl && !m.message) {
+  // Image with no caption (and not a reply): no bubble, time pill on the image.
+  if (m.attachmentUrl && !m.message && !m.replyTo) {
     return (
       <>
         {day}
-        <div ref={ref} className={`flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+        <div ref={ref} className={`group flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+          {isStaffMsg && replyBtn}
           {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
           <div className="relative">
             <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block cursor-zoom-in overflow-hidden rounded-[14px] bg-[#E7E9EE] dark:bg-[#1E2330] ${shimmer}`}>
@@ -1579,6 +1639,7 @@ const MessageRow = memo(function MessageRow({
               {receipt && <Ticks receipt={receipt} onImage />}
             </span>
           </div>
+          {!isStaffMsg && replyBtn}
         </div>
       </>
     );
@@ -1588,13 +1649,19 @@ const MessageRow = memo(function MessageRow({
   return (
     <>
       {day}
-      <div ref={ref} className={`flex max-w-[78%] items-end gap-2 md:max-w-[62%] ${isStaffMsg ? 'mr-[7px] self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+      <div ref={ref} className={`group flex max-w-[78%] items-end gap-2 md:max-w-[62%] ${isStaffMsg ? 'mr-[7px] self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+        {isStaffMsg && replyBtn}
         {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
         <div
           className={`${bubbleTail} min-w-0 text-[14px] leading-[1.45] text-[#0B1220] dark:text-[#E8EAEE] ${
             isStaffMsg ? 'bg-[#E2F7CF] dark:bg-[#24402E]' : 'bg-[#F1F3F5] dark:bg-[#1E2330]'
           } ${m.attachmentUrl ? 'w-[268px] max-w-full p-1' : 'px-3 pb-1.5 pt-[7px]'} ${isHit ? 'ring-2 ring-amber-300 dark:ring-amber-500/60' : ''}`}
         >
+          {m.replyTo && (
+            <div className={m.attachmentUrl ? 'px-1 pt-1' : ''}>
+              <ReplyQuote r={m.replyTo} leaderName={leaderName} onJump={onJump} />
+            </div>
+          )}
           {m.attachmentUrl && (
             <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block w-full cursor-zoom-in overflow-hidden rounded-[11px_11px_6px_6px] bg-black/5 ${shimmer}`}>
               {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
@@ -1613,6 +1680,7 @@ const MessageRow = memo(function MessageRow({
             </span>
           </div>
         </div>
+        {!isStaffMsg && replyBtn}
       </div>
     </>
   );
@@ -1669,6 +1737,27 @@ function OutboxRow({ item, onRetry, onDiscard }: { item: OutItem; onRetry: () =>
 }
 
 // First-open placeholder (no cache yet) — bubble shapes, both sides.
+// Quoted reply helpers (migration 0057).
+function previewOf(m: Message): ReplyPreview {
+  return { id: m.id, senderRole: m.senderRole, senderName: m.senderName, text: m.message.slice(0, 140), hasImage: !!m.attachmentUrl };
+}
+function replyWho(r: ReplyPreview, leaderName: string): string {
+  return r.senderRole === 'staff' ? (r.senderName ?? 'Staff') : leaderName;
+}
+// The quoted original inside a bubble; click jumps to it when it's loaded.
+function ReplyQuote({ r, leaderName, onJump }: { r: ReplyPreview; leaderName: string; onJump?: (id: number) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onJump?.(r.id)}
+      className="mb-1 block w-full min-w-0 rounded-[8px] border-l-[3px] border-[#3390EC] bg-black/[0.05] px-2 py-1 text-left dark:bg-white/[0.06]"
+    >
+      <span className="block truncate text-[12px] font-semibold text-[#3390EC]">{replyWho(r, leaderName)}</span>
+      <span className="block truncate text-[12.5px] text-[#4B5563] dark:text-[#AEB5C2]">{r.text || (r.hasImage ? '📷 Photo' : '')}</span>
+    </button>
+  );
+}
+
 function ThreadSkeleton() {
   const rows: [boolean, number][] = [
     [false, 220],

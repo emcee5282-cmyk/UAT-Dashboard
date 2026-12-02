@@ -1409,6 +1409,9 @@ export const ticketMessages = pgTable(
     // older messages. FK added in SQL (ticket_attachments references this
     // table too, so it's declared without .references() to avoid a cycle).
     attachmentId: integer('attachment_id'),
+    // Reply to an earlier chat message in the same ticket (migration 0057;
+    // Messenger-style quoted reply). Null for normal messages.
+    replyToId: integer('reply_to_id').references((): AnyPgColumn => ticketMessages.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

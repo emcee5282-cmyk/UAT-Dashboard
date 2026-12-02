@@ -41,3 +41,51 @@
 .agent-app .acc-dd .profile,.agent-app .acc-dd .grp,.agent-app .acc-dd .row{background:transparent}
 .agent-app .acc-dd .grp-lbl{margin:16px 4px 8px}
 .agent-app .acc-dd .logout{margin-top:16px}
+/* ---------- Chat extras (Messenger-style): viewer, swipe/long-press, quoted replies ---------- */
+/* bubbles: horizontal swipe handled in JS, vertical scroll stays native; no native long-press menu */
+.agent-app .td-msgs .m{touch-action:pan-y;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;position:relative;transition:transform .18s ease}
+.agent-app .td-msgs .m.dragging{transition:none}
+.agent-app .td-msgs .m .swipe-ic{position:absolute;top:50%;left:-30px;width:24px;height:24px;margin-top:-12px;border-radius:50%;display:grid;place-items:center;
+  background:var(--fill);color:var(--brand);opacity:0;transition:opacity .12s}
+.agent-app .td-msgs .m.me .swipe-ic{left:-30px}
+.agent-app .td-msgs .m .img-btn{display:block;border:0;padding:0;background:none;cursor:zoom-in}
+.agent-app .td-msgs .m .img-btn img{display:block}
+/* quoted message inside a bubble */
+.agent-app .m .q{display:block;width:100%;min-width:120px;text-align:left;border:0;border-left:3px solid var(--brand);border-radius:8px;
+  padding:4px 8px;margin:0 0 5px;background:rgba(15,23,42,.06);font:inherit;color:inherit;cursor:pointer}
+.agent-app .m .q b{display:block;font-size:11.5px;font-weight:700;color:var(--brand);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-app .m .q span{display:block;font-size:12.5px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-app .m.me .q{background:rgba(255,255,255,.18);border-left-color:#fff}
+.agent-app .m.me .q b{color:#fff}
+[data-theme="dark"] .agent-app .m.ad .q{background:rgba(255,255,255,.06)}
+.agent-app .m.img .q{margin:2px 2px 5px;width:calc(100% - 4px)}
+/* jump to a quoted message */
+.agent-app .m.jump{animation:ag-jump 1.4s ease}
+@keyframes ag-jump{0%,45%{box-shadow:0 0 0 4px rgba(91,75,245,.35)}100%{box-shadow:0 0 0 0 rgba(91,75,245,0)}}
+/* "Replying to …" bar above the composer */
+.agent-app .td-reply{flex:none;display:flex;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-top:1px solid var(--line);background:var(--surface)}
+.agent-app .td-reply > svg{flex:none;color:var(--brand)}
+.agent-app .td-reply div{flex:1;min-width:0;border-left:3px solid var(--brand);padding-left:8px}
+.agent-app .td-reply b{display:block;font-size:12px;font-weight:700;color:var(--brand);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-app .td-reply span{display:block;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-app .td-reply button{flex:none;width:32px;height:32px;border:0;border-radius:50%;background:var(--fill);color:var(--muted);display:grid;place-items:center}
+.agent-app .td-reply + .td-comp{border-top:0}
+/* long-press action sheet (design .bs bottom sheet) */
+.agent-app .bs.ma{z-index:68;padding-bottom:calc(env(safe-area-inset-bottom) + 8px)}
+.agent-app .bs-bg{z-index:67}
+.agent-app .ma-row{display:flex;align-items:center;gap:14px;width:100%;min-height:52px;padding:0 20px;border:0;background:transparent;
+  font:500 15px var(--ag-ff);color:var(--ink);text-align:left}
+.agent-app .ma-row:active{background:var(--fill-2)}
+.agent-app .ma-row svg{color:var(--ink-2)}
+/* full-screen photo viewer */
+.agent-app .iv{position:fixed;inset:0;z-index:96;display:flex;flex-direction:column;opacity:0;pointer-events:none;transition:opacity .18s}
+.agent-app .iv.open{opacity:1;pointer-events:auto}
+.agent-app .iv-top{position:absolute;left:0;right:0;top:0;z-index:2;display:flex;align-items:center;gap:10px;
+  padding:calc(env(safe-area-inset-top) + 10px) 12px 18px;background:linear-gradient(rgba(0,0,0,.55),rgba(0,0,0,0));color:#fff}
+.agent-app .iv-btn{flex:none;width:40px;height:40px;border:0;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;display:grid;place-items:center}
+.agent-app .iv-meta{flex:1;min-width:0}
+.agent-app .iv-meta b{display:block;font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-app .iv-meta span{display:block;font-size:12px;opacity:.75}
+.agent-app .iv-stage{position:relative;flex:1;overflow:hidden;touch-action:none;display:grid;place-items:center}
+.agent-app .iv-img{position:absolute;max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none;transition:transform .12s ease-out;will-change:transform}
+.agent-app .iv-img.loading{opacity:0}
