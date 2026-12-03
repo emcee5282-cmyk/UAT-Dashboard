@@ -9,6 +9,7 @@ import { loadChatMessages, loadSystemEvents } from '@/app/lib/ticketMessagesQuer
 import { listNotes } from '@/app/lib/ticketNotes';
 import { leaderGroupPresence, type Presence } from '@/app/lib/presence';
 import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
+import { getTicketFileMeta } from '@/app/lib/services/ticketFilesService';
 
 // Ticket detail + full message thread. Leaders are scoped to their own
 // ticket only; staff roles can view the ticket titles their role covers
@@ -134,6 +135,15 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         ...ticketForViewer,
         agentCodes: (ticket.agentIds ?? []).map((id) => agentById.get(id) ?? String(id)),
         shopCodes: (ticket.shopIds ?? []).map((id) => agentById.get(id) ?? String(id)),
+        // 6+ shops template (migration 0059): name / count / size / removed only — never the bytes.
+        // Optional extra: a failed lookup must never break the whole ticket.
+        shopsFile:
+          ticket.title === 'adding_new_account'
+            ? await getTicketFileMeta(ticket.id).catch((err) => {
+                console.error('[tickets] shops file lookup failed', ticket.id, err);
+                return null;
+              })
+            : null,
         ...(isStaff ? { leaderName, submittedByUsername, assigneeName, canSettle, leaderPresence } : {}),
       },
       ...(messages ? { messages } : {}),

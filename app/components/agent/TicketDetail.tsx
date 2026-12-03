@@ -55,6 +55,8 @@ type Ticket = Pick<TicketRow, 'id' | 'title' | 'issueType' | 'requestAmount' | '
   dailyLimit: string | null;
   limitDuration: 'day_shift' | '24_hours' | null;
   numShops: number | null;
+  // 6+ shops template the leader uploaded (migration 0059) — name only here.
+  shopsFile?: { name: string; rows: number; deleted: boolean } | null;
   shopCodes: string[];
 };
 type Thread = { messages: Msg[]; hasMore: boolean };
@@ -513,6 +515,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
               [g('dailyLimitL'), 'BDT ' + formatAmount(ticket.dailyLimit)],
               [g('durationL'), ticket.limitDuration === 'day_shift' ? t('dayShift') : ticket.limitDuration === '24_hours' ? t('h24') : '—'],
               [g('numShopsL'), String(ticket.numShops ?? '—')],
+              ...(ticket.shopsFile ? ([[g('fileL'), ticket.shopsFile.name]] as [string, string][]) : []),
             ] as [string, string][])
           : []),
         ...(ticket.requestAmount
@@ -538,6 +541,14 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
   const renderRow = (m: Msg) => {
     if (m.senderRole === 'system') {
       if (m.kind === 'close_warning') return null; // shown as the amber pill below while it applies
+      // What the leader submitted (file rows / replacement shops, no PIN).
+      if (m.kind === 'submitted_data')
+        return (
+          <div key={m.id} className="sys-rec">
+            {m.message}
+            <time>{timeOf(m.createdAt)}</time>
+          </div>
+        );
       const text = m.kind === 'auto_closed' ? g('sysAuto') : m.message;
       return (
         <div key={m.id} className="sys">

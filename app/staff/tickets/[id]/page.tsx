@@ -86,6 +86,8 @@ type TicketDetail = {
   canSettle: boolean;
   // Staff-set "Urgent — leader reply needed" (migration 0058).
   replyUrgentAt: string | null;
+  // Adding new account 6+ shops template (migration 0059) — meta only.
+  shopsFile?: { name: string; rows: number; sizeBytes: number; deleted: boolean } | null;
   staffReadMessageId?: number | null;
   // Submitting leader group's presence (app/lib/presence.ts).
   leaderPresence?: LeaderPresence | null;
@@ -1664,6 +1666,28 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                       <DetailRow label="Daily limit" value={ticket.dailyLimit ? formatAmount(ticket.dailyLimit) : '−'} />
                       <DetailRow label="Limit duration" value={ticket.limitDuration ? DURATION_LABEL[ticket.limitDuration] : '−'} />
                       <DetailRow label="No. of shops" value={ticket.numShops != null ? String(ticket.numShops) : '−'} />
+                      {/* 6+ shops template (migration 0059): settlers download it; wiped once the ticket closes (holds PINs). */}
+                      {ticket.shopsFile && (
+                        <>
+                          <dt className="text-[#6B7280] dark:text-[#9AA3B2]">Shops file</dt>
+                          <dd className="m-0 flex min-w-0 items-center gap-2 font-medium text-[#0B1220] dark:text-[#E8EAEE]">
+                            {ticket.shopsFile.deleted ? (
+                              <span className="text-[12px] font-normal text-[#6B7280] dark:text-[#9AA3B2]">Removed when the ticket closed</span>
+                            ) : canSettle ? (
+                              <a
+                                href={`/api/tickets/${ticket.id}/shops-file`}
+                                className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-[#E7E9EE] px-2.5 py-1 text-[12px] font-semibold hover:bg-[#F7F8FA] dark:border-[#262B38] dark:hover:bg-[#1A1E29]"
+                                title={`Download ${ticket.shopsFile.name}`}
+                              >
+                                <Download size={13} className="shrink-0" />
+                                <span className="truncate">{ticket.shopsFile.name}</span>
+                              </a>
+                            ) : (
+                              <span className="truncate">{ticket.shopsFile.name}</span>
+                            )}
+                          </dd>
+                        </>
+                      )}
                     </>
                   )}
                 </dl>
@@ -1768,6 +1792,22 @@ const MessageRow = memo(function MessageRow({
   const shimmer = imgLoaded ? '' : 'animate-pulse';
   const day = showDay ? <div className={`${PILL} ${firstRow ? '' : 'mt-2'}`}>{dayLabel(m.createdAt)}</div> : null;
   const ref = (el: HTMLElement | null) => register(m.id, el);
+  // What the leader submitted (Adding new account file rows / replacement
+  // shops), no PIN — a multi-line record, kept after the file is wiped.
+  if (m.senderRole === 'system' && m.kind === 'submitted_data') {
+    return (
+      <>
+        {day}
+        <div
+          ref={ref}
+          title={formatDateTime(m.createdAt)}
+          className="mx-auto my-1 w-full max-w-[560px] whitespace-pre-wrap break-words rounded-xl border border-[#E7E9EE] bg-[#F7F8FA] px-3.5 py-2.5 text-[12px] leading-[1.6] text-[#374151] first-line:font-semibold first-line:text-[#0B1220] dark:border-[#262B38] dark:bg-[#1A1E29] dark:text-[#C3C9D4] dark:first-line:text-[#E8EAEE]"
+        >
+          {m.message}
+        </div>
+      </>
+    );
+  }
   if (m.senderRole === 'system') {
     return (
       <>

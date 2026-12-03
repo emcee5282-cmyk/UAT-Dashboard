@@ -23,6 +23,11 @@ export const I = {
   wallet: '<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 14.5h2"/>',
   reconnect: '<path d="M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4M4 13a8 8 0 0 0 14.9 3.5M20 20v-4h-4"/>',
   arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  // New ticket → closed ticket type (open hours, not in the design; reuses `lock` below).
+  wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.1L4 16.7V20h3.3l5.3-5.3a4 4 0 0 0 5.1-5.4l-2.6 2.6-2.3-.6-.6-2.3z"/>',
+  // New ticket → 6+ shops template (not in the design).
+  doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+  upload: '<path d="M12 20V9M7 14l5-5 5 5"/><path d="M5 4h14"/>',
   // Pull-to-refresh (not in the design): one circular arrow.
   refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4h-4"/>',
   // Top-up (not in the design): the design's settlement arrow, mirrored.

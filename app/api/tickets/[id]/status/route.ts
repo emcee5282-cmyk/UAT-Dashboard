@@ -7,6 +7,7 @@ import { canSettleTicket } from '@/app/lib/auth/permissions';
 import { isClosedStatus } from '@/app/lib/ticketKinds';
 import { leaveWaitingFields } from '@/app/lib/services/ticketAutoStatusService';
 import { markTeamRead } from '@/app/lib/ticketReadState';
+import { wipeClosedTicketFiles } from '@/app/lib/services/ticketFilesService';
 
 const VALID_STATUSES = ['pending', 'ongoing', 'settled', 'waiting_on_leader'] as const;
 const STATUS_LABEL: Record<(typeof VALID_STATUSES)[number], string> = {
@@ -114,5 +115,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
   // Acting on the ticket counts as the team having opened it.
   await markTeamRead(ticketId, session.userId);
+  // Settled = done: wipe the uploaded shops template (holds PINs).
+  if (isClosedStatus(status)) await wipeClosedTicketFiles(ticketId);
   return NextResponse.json({ ticket: updated, message: logEntry }, { headers: { 'Cache-Control': 'no-store' } });
 }

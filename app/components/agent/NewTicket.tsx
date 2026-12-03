@@ -4,22 +4,50 @@
 // concern / Shop replacement / Adding new account, discard warning, and
 // the success screen. Submits to the existing POST /api/tickets; the
 // ticket ID shown comes from its response.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatTicketId } from '@/app/lib/ticketId';
 import { I, Svg } from './icons';
 import { useI18n } from './i18n';
 import { loadTickets, useShops } from './store';
 import { popLayer, pushLayer } from './backStack';
 import { useAgent } from './AgentShell';
+import { useSession } from '@/app/lib/auth/useSession';
+import { AGENT_TICKET_TYPES, type AgentTicketCode } from '@/app/lib/agentTicketTypes';
+import { agentWhen, type HoursStatus } from '@/app/lib/ticketHours';
 import ShopPicker, { type PickItem } from './ShopPicker';
 import { ISSUES, REPLACE_REASONS } from './ticketDisplay';
 
 type Type = 'concern' | 'replace' | 'add';
 type Done = { id: number; rows: [string, React.ReactNode][] };
+// Adding new account, 6+ shops: the filled-in template, already checked here
+// (the server checks it again). b64 = the file's bytes for the POST.
+type ShopsFile = { name: string; rows: number; b64: string };
+
+// Template required from this many shops (same constant as the server's,
+// kept here so the form doesn't pull exceljs in until it's needed).
+const TEMPLATE_FROM = 6;
+
+// Each agent ticket type's form + card colors (design). A type added to
+// AGENT_TICKET_TYPES needs an entry here for its form.
+const TYPE_LOOK: Record<AgentTicketCode, { type: Type; bg: string; color: string }> = {
+  agent_concern: { type: 'concern', bg: 'var(--t-purple)', color: '#8B5CF6' },
+  shop_replacement: { type: 'replace', bg: 'var(--t-green)', color: 'var(--tx-green)' },
+  adding_new_account: { type: 'add', bg: 'var(--t-blue)', color: '#3B82F6' },
+};
+
+// Open-hours status refresh while the form is open (server-computed).
+const STATUS_POLL_MS = 60_000;
+
+function toBase64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
 
 export default function NewTicket({ open, onClosed, onViewTicket }: { open: boolean; onClosed: () => void; onViewTicket: (id: number) => void }) {
   const { t } = useI18n();
   const { toast } = useAgent();
+  const session = useSession(); // leader group name → the template's file name
   const shops = useShops();
   const [type, setType] = useState<Type | null>(null);
   const [picked, setPicked] = useState(false); // types collapsed to the selected card
@@ -31,7 +59,37 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
   const [limit, setLimit] = useState('');
   const [duration, setDuration] = useState<'day' | '24h' | null>(null);
   const [count, setCount] = useState(1);
+  const [shopsFile, setShopsFile] = useState<ShopsFile | null>(null);
+  const [fileErr, setFileErr] = useState<string | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [done, setDone] = useState<Done | null>(null);
+  // Open hours per type code, from the server (never the phone's clock).
+  // Unknown / failed → treated as open; the server still checks on submit.
+  const [statuses, setStatuses] = useState<Record<string, HoursStatus>>({});
+  const [serverNow, setServerNow] = useState<Date | null>(null);
+  const loadStatuses = useCallback(
+    () =>
+      fetch('/api/tickets/type-status', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then((d: { serverTime: string; types: { code: string; status: HoursStatus }[] }) => {
+          setStatuses(Object.fromEntries(d.types.map((x) => [x.code, x.status])));
+          setServerNow(new Date(d.serverTime));
+        })
+        .catch(() => {}),
+    []
+  );
+  useEffect(() => {
+    if (!open) return;
+    void loadStatuses();
+    const id = setInterval(() => void loadStatuses(), STATUS_POLL_MS);
+    const onVisible = () => document.visibilityState === 'visible' && void loadStatuses();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [open, loadStatuses]);
   const [dlg, setDlg] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [checkKey, setCheckKey] = useState(0);
@@ -62,6 +120,8 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
     setLimit('');
     setDuration(null);
     setCount(1);
+    setShopsFile(null);
+    setFileErr(null);
     setDone(null);
     setDlg(false);
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
@@ -69,7 +129,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
 
   /* has the user entered anything? (just picking a type doesn't count) */
   const dirty =
-    !done && (!!issue || !!reason || agentPicks.length > 0 || shopPicks.length > 0 || details.trim() !== '' || limit !== '' || !!duration || count !== 1);
+    !done && (!!issue || !!reason || agentPicks.length > 0 || shopPicks.length > 0 || details.trim() !== '' || limit !== '' || !!duration || count !== 1 || !!shopsFile);
   const dirtyRef = useRef(dirty);
   const dlgRef = useRef(dlg);
   useEffect(() => {
@@ -120,8 +180,49 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
       : type === 'replace'
         ? !!reason && shopPicks.length > 0
         : type === 'add'
-          ? limitNum > 0 && !!duration && count >= 1
+          ? limitNum > 0 && !!duration && count >= 1 && (count < TEMPLATE_FROM || !!shopsFile)
           : false;
+  const needsTemplate = type === 'add' && (count >= TEMPLATE_FROM || !!shopsFile);
+
+  // Template: filled in with this form's daily limit + duration.
+  async function downloadTemplate() {
+    try {
+      const { downloadNewAccountTemplate } = await import('@/app/lib/newAccountTemplate');
+      await downloadNewAccountTemplate(
+        {
+          dailyLimit: limit ? `BDT ${limit}` : '—',
+          duration: duration === 'day' ? 'Day shift' : duration === '24h' ? '24 hours' : '—',
+        },
+        session?.leaderName
+      );
+    } catch {
+      toast(t('tplErrRead'));
+    }
+  }
+
+  // Upload: only the header must be intact (same check as the server); the
+  // shop count becomes the file's row count.
+  async function pickFile(f: File | undefined) {
+    if (!f) return;
+    setFileBusy(true);
+    setFileErr(null);
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const { checkNewAccountFile } = await import('@/app/lib/newAccountTemplate');
+      const c = await checkNewAccountFile(f.name, bytes);
+      if (!c.ok) {
+        setFileErr(t({ type: 'tplErrType', size: 'tplErrSize', unreadable: 'tplErrRead', header: 'tplErrHeader', empty: 'tplErrEmpty' }[c.reason]));
+        return;
+      }
+      setShopsFile({ name: f.name, rows: c.rows, b64: toBase64(bytes) });
+      setCount(c.rows);
+    } catch {
+      setFileErr(t('tplErrRead'));
+    } finally {
+      setFileBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
 
   async function submit() {
     if (!valid || submitting || !type) return;
@@ -130,11 +231,23 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
         ? { title: 'agent_concern', issueType: issue, agentIds: agentPicks.map((c) => idByCode.get(c)), details: details.trim() || undefined }
         : type === 'replace'
           ? { title: 'shop_replacement', issueType: reason, shopIds: shopPicks.map((c) => idByCode.get(c)) }
-          : { title: 'adding_new_account', dailyLimit: String(limitNum), limitDuration: duration === 'day' ? 'day_shift' : '24_hours', numShops: count };
+          : {
+              title: 'adding_new_account',
+              dailyLimit: String(limitNum),
+              limitDuration: duration === 'day' ? 'day_shift' : '24_hours',
+              numShops: count,
+              ...(shopsFile ? { shopsFile: { name: shopsFile.name, data: shopsFile.b64 } } : {}),
+            };
     setSubmitting(true);
     try {
       const res = await fetch('/api/tickets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const d = await res.json().catch(() => ({}));
+      if (res.status === 409 && d.code === 'ticket_type_closed') {
+        // Closed since the form opened: show the list again with its status.
+        void loadStatuses();
+        setPicked(false);
+        setType(null);
+      }
       if (!res.ok || !d.ticket?.id) throw new Error(d.error || 'Could not submit the ticket.');
 
       // ---- summary rows (design) ----
@@ -150,7 +263,10 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
         if (details.trim()) rows.push([t('sDetails'), details.trim()]);
       }
       if (type === 'replace') rows.push([t('sReason'), t(REPLACE_REASONS.find((r) => r.v === reason)!.key)], [t('sShops'), shopsList(shopPicks)]);
-      if (type === 'add') rows.push([t('sLimit'), 'BDT ' + limit], [t('sDuration'), t(duration === 'day' ? 'dayShift' : 'h24')], [t('sCount'), count]);
+      if (type === 'add') {
+        rows.push([t('sLimit'), 'BDT ' + limit], [t('sDuration'), t(duration === 'day' ? 'dayShift' : 'h24')], [t('sCount'), d.ticket.numShops ?? count]);
+        if (shopsFile) rows.push([t('sFile'), shopsFile.name]);
+      }
       rows.push(
         [
           t('sStatus'),
@@ -171,33 +287,75 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
     }
   }
 
-  const typeCard = (k: Type, icon: string, bg: string, color: string) => (
-    <button
-      type="button"
-      className={`type${type === k ? ' sel' : ''}`}
-      onClick={() => {
-        if (picked) {
-          setPicked(false); // tap selected card = show all types again
-          return;
-        }
-        setType(k);
-        setPicked(true);
-      }}
-    >
-      <span className="ti" style={{ background: bg, color }}>
-        <Svg inner={icon} size={20} />
-      </span>
-      <span>
-        <b>{t(k)}</b>
-        <small>{t(k + 'D')}</small>
-      </span>
-      <span className="radio" />
-      <span className="chg">
-        <span>{t('change')}</span>
-        <Svg inner={I.chevDown} size={12} sw={2.6} />
-      </span>
-    </button>
-  );
+  // "Will open today, 10:00 AM" / "tomorrow" / "on Monday" — from the
+  // server's next-open (Manila time), only formatted here.
+  // "Will open today, 8:00 AM" / "tomorrow" / "on Monday" — agents' time
+  // (GMT+6), from the server's reopen instant and the server's clock (the
+  // phone's clock is never used).
+  const reopenText = (st: HoursStatus): string | null => {
+    if (st.state !== 'closed' || !st.next || !serverNow) return null;
+    const w = agentWhen(st.next.at, serverNow);
+    if (w.rel === 'today') return t('openToday').replace('{t}', w.time);
+    if (w.rel === 'tomorrow') return t('openTomorrow').replace('{t}', w.time);
+    return t('openOn').replace('{d}', t('wd' + w.dow)).replace('{t}', w.time);
+  };
+
+  const typeCard = (k: Type, code: string, icon: string, bg: string, color: string) => {
+    const st = statuses[code];
+    // Closed (outside hours or switched off): greyed, lock, not selectable —
+    // unless it's the type already picked (the submit is then refused by
+    // the server with the reopen message).
+    const closed = !!st && st.state !== 'open' && type !== k;
+    if (closed) {
+      const when = reopenText(st);
+      return (
+        <div key={code} className="type closed" aria-disabled="true">
+          <span className="ti" style={{ background: bg, color }}>
+            <Svg inner={icon} size={20} />
+          </span>
+          <span>
+            <b>{t(k)}</b>
+            <small className="maint">
+              <Svg inner={I.wrench} size={12} sw={2.2} />
+              {t('maint')}
+            </small>
+            {when && <small>{when}</small>}
+          </span>
+          <span className="lock" aria-hidden>
+            <Svg inner={I.lock} size={16} sw={2.2} />
+          </span>
+        </div>
+      );
+    }
+    return (
+      <button
+        key={code}
+        type="button"
+        className={`type${type === k ? ' sel' : ''}`}
+        onClick={() => {
+          if (picked) {
+            setPicked(false); // tap selected card = show all types again
+            return;
+          }
+          setType(k);
+          setPicked(true);
+        }}
+      >
+        <span className="ti" style={{ background: bg, color }}>
+          <Svg inner={icon} size={20} />
+        </span>
+        <span>
+          <b>{t(k)}</b>
+          <small>{t(k + 'D')}</small>
+        </span>
+        <span className="radio" />
+        <span className="chg">
+          <span>{t('change')}</span>
+          <Svg inner={I.chevDown} size={12} sw={2.6} />
+        </span>
+      </button>
+    );
+  };
 
   const othersReq = issue === 'Others';
 
@@ -219,9 +377,11 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
             <span className="req">*</span>
           </div>
           <div className={`types${picked ? ' picked' : ''}`}>
-            {typeCard('concern', I.headset, 'var(--t-purple)', '#8B5CF6')}
-            {typeCard('replace', I.shop, 'var(--t-green)', 'var(--tx-green)')}
-            {typeCard('add', I.addUser, 'var(--t-blue)', '#3B82F6')}
+            {/* One list (app/lib/agentTicketTypes.ts) — a type added there appears here. */}
+            {AGENT_TICKET_TYPES.map((tt) => {
+              const look = TYPE_LOOK[tt.code];
+              return typeCard(look.type, tt.code, I[tt.icon], look.bg, look.color);
+            })}
           </div>
 
           {type === 'concern' && (
@@ -336,21 +496,66 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
                   <span>{t('howMany')}</span>
                   <span className="req">*</span>
                 </div>
-                <div className="stepper">
-                  <button type="button" aria-label="Less" disabled={count <= 1} onClick={() => setCount((c) => Math.max(1, c - 1))}>
+                {/* With a file, the count is the file's (remove the file to change it). */}
+                <div className={`stepper${needsTemplate ? ' on' : ''}`}>
+                  <button type="button" aria-label="Less" disabled={count <= 1 || !!shopsFile} onClick={() => setCount((c) => Math.max(1, c - 1))}>
                     −
                   </button>
                   <output>{count}</output>
-                  <button type="button" aria-label="More" onClick={() => setCount((c) => Math.min(99, c + 1))}>
+                  <button type="button" aria-label="More" disabled={!!shopsFile} onClick={() => setCount((c) => Math.min(99, c + 1))}>
                     +
                   </button>
                 </div>
+                {!needsTemplate && <div className="hint">{t('tplHint')}</div>}
               </div>
+
+              {needsTemplate && (
+                <div className="tpl">
+                  <div className="tpl-head">
+                    <Svg inner={I.doc} size={18} />
+                    <div>
+                      <b>{t('tplTitle')}</b>
+                      <p>{t('tplDesc')}</p>
+                    </div>
+                  </div>
+                  {shopsFile && (
+                    <div className="tpl-file">
+                      <Svg inner={I.doc} size={16} />
+                      <div>
+                        <b>{shopsFile.name}</b>
+                        <span>{t('tplRows').replace('{n}', String(shopsFile.rows))}</span>
+                      </div>
+                      <button type="button" aria-label={t('tplRemove')} title={t('tplRemove')} onClick={() => setShopsFile(null)}>
+                        <Svg inner={I.x} size={14} sw={2.4} />
+                      </button>
+                    </div>
+                  )}
+                  <div className="tpl-btns">
+                    <button type="button" className="tpl-dl" onClick={downloadTemplate}>
+                      <Svg inner={I.download} size={15} sw={2.2} />
+                      {t('tplDownload')}
+                    </button>
+                    <button type="button" className="tpl-up" disabled={fileBusy} onClick={() => fileInputRef.current?.click()}>
+                      <Svg inner={I.upload} size={15} sw={2.2} />
+                      {shopsFile ? t('tplReplace') : t('tplUpload')}
+                    </button>
+                  </div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    hidden
+                    accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+                    onChange={(e) => pickFile(e.target.files?.[0])}
+                  />
+                  {fileErr ? <div className="tpl-err">{fileErr}</div> : <div className="tpl-sub">{t('tplSub')}</div>}
+                </div>
+              )}
             </section>
           )}
         </div>
 
         <footer className="nt-foot">
+          {needsTemplate && !shopsFile && <div className="nt-need">{t('tplNeed')}</div>}
           <button className="submit" disabled={!valid || submitting} onClick={submit}>
             {t('submit')}
           </button>

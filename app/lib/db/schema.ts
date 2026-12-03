@@ -1460,6 +1460,42 @@ export const ticketAttachments = pgTable(
   (t) => [index('ticket_attachments_ticket_id_idx').on(t.ticketId)]
 );
 
+// Settings → Agent App → "Ticket open hours" (migration 0060): one schedule
+// per agent ticket type code (app/lib/agentTicketTypes.ts). No row = open
+// 24/7 ("New"). days: 0 Sun … 6 Sat; times "HH:MM" Manila. Rules:
+// app/lib/ticketHours.ts; service: ticketHoursService.ts.
+export const ticketTypeHours = pgTable('ticket_type_hours', {
+  ticketType: text('ticket_type').primaryKey(),
+  days: integer('days').array().notNull(),
+  openTime: text('open_time').notNull(),
+  closeTime: text('close_time').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: integer('updated_by').references(() => users.id, { onDelete: 'set null' }),
+});
+
+// "Adding new account" 6+ shops template the leader uploaded (migration
+// 0059), one per ticket (kind). Holds ACCOUNT NUMBER + PIN: settlers only,
+// and `data` is wiped (deletedAt set) once the ticket is settled / rejected
+// / closed — see app/lib/newAccountTemplate.ts and ticketFilesService.ts.
+export const ticketFiles = pgTable(
+  'ticket_files',
+  {
+    id: serial('id').primaryKey(),
+    ticketId: integer('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().default('new_accounts'),
+    fileName: text('file_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    rowCount: integer('row_count').notNull(),
+    data: bytea('data'),
+    uploadedBy: integer('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('ticket_files_ticket_kind_uq').on(t.ticketId, t.kind)]
+);
+
 // Per-person read receipts (migration 0053). A message is delivered/seen for
 // a reader when that timestamp >= the message's createdAt. side = the
 // reader's side of the conversation ('leader' | 'staff').
