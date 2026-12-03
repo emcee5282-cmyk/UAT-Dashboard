@@ -7,6 +7,7 @@
 // /staff/tickets/[id] (a sibling route under the same layout, see
 // layout.tsx) — this table IS the entry point.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { formatTicketId, parseTicketNumber } from '@/app/lib/ticketId';
 import { getCachedQueue, setCachedQueue, consumeReturningFromThread, getListScroll, isFreshListEntry, markListMounted, setListQuery, setListScroll, setOpenedFromList } from './queueCache';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronDown, Loader2, Moon, RefreshCw, Search, Sun } from 'lucide-react';
@@ -212,8 +213,7 @@ function matchesSearch(t: StaffTicketRow, q: string, messageMatches: Set<number>
   if (messageMatches.has(t.id)) return true;
   const haystack = [
     t.leaderName ?? '',
-    `tck-${t.id}`,
-    `tck ${t.id}`,
+    formatTicketId(t.id), // "#0045" (partial typing like "#004" matches too)
     TYPE_LABEL[t.title],
     t.issueType ?? '',
     t.requestShopCode ?? '',
@@ -221,7 +221,8 @@ function matchesSearch(t: StaffTicketRow, q: string, messageMatches: Set<number>
   ]
     .join('\n')
     .toLowerCase();
-  return haystack.includes(q) || String(t.id) === q.replace(/^#/, '');
+  // 45 / 0045 / #0045 all find ticket 45.
+  return haystack.includes(q) || parseTicketNumber(q) === t.id;
 }
 
 // Shared pill shape for the white-outline badges (priority, assignee, status).
@@ -432,7 +433,7 @@ export default function StaffTicketsIndexPage() {
     }
     return {
       unassigned: unassigned.length,
-      oldestText: oldest ? `Oldest: ${formatAge(ageMinutes(oldest.createdAt, now))} (TCK-${oldest.id})` : 'Nothing waiting',
+      oldestText: oldest ? `Oldest: ${formatAge(ageMinutes(oldest.createdAt, now))} (${formatTicketId(oldest.id)})` : 'Nothing waiting',
       ongoing: ongoing.length,
       ongoingText:
         byAssignee.size > 0
@@ -534,7 +535,7 @@ export default function StaffTicketsIndexPage() {
         prev ? prev.map((x) => (x.id === t.id ? { ...x, status: data.ticket.status, assignedTo: data.ticket.assignedTo, assigneeName: data.ticket.assigneeName } : x)) : prev
       );
     } catch (err) {
-      setActionError(`TCK-${t.id}: ${err instanceof Error ? err.message : 'Could not claim this ticket.'}`);
+      setActionError(`${formatTicketId(t.id)}: ${err instanceof Error ? err.message : 'Could not claim this ticket.'}`);
       load();
     } finally {
       setClaimingId(null);
@@ -649,7 +650,8 @@ export default function StaffTicketsIndexPage() {
                 setSearch(e.target.value);
                 clearKpi();
               }}
-              placeholder="Search leader, ticket, agent ID or TXN ID"
+              placeholder="Search"
+              aria-label="Search leader, ticket, agent ID or TXN ID"
               className="w-full rounded-lg border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] py-2 pl-9 pr-3 text-[12.5px] text-foreground placeholder:text-muted-foreground/70 focus:border-foreground focus:outline-none"
             />
           </div>
@@ -820,7 +822,7 @@ export default function StaffTicketsIndexPage() {
                         <td className="px-4 py-4" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
-                            aria-label={`Select TCK-${t.id}`}
+                            aria-label={`Select ${formatTicketId(t.id)}`}
                             checked={selected.has(t.id)}
                             onChange={() =>
                               setSelected((prev) => {
@@ -841,7 +843,7 @@ export default function StaffTicketsIndexPage() {
                             <div className="min-w-0">
                               <div className="truncate text-[12.5px] font-semibold text-foreground">{t.leaderName ?? '−'}</div>
                               <div className="whitespace-nowrap text-[11px] text-muted-foreground">
-                                TCK-{t.id} · {TEAM_LABEL[teamOf(t)]}
+                                {formatTicketId(t.id)} · {TEAM_LABEL[teamOf(t)]}
                               </div>
                             </div>
                           </div>

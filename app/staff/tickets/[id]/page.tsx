@@ -15,6 +15,7 @@
 // Settled / Rejected / Closed – No response are final — enforced here
 // (actions disabled) and server-side. Nobody can delete a message.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { formatTicketId } from '@/app/lib/ticketId';
 import { getListQuery, markLeftThread, setOpenedFromList, setThreadMounted, wasOpenedFromList } from '../queueCache';
 import { getCachedThread, setCachedThread } from '../threadCache';
 import { prepareImage, postWithTimeout, uploadTicketImage, validateImagePick } from '@/app/lib/ticketImageUpload';
@@ -1167,7 +1168,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
             <h1 className="truncate text-[14px] font-bold leading-tight">
               <span className="font-medium text-muted-foreground">Tickets</span>
               <span className="font-medium text-muted-foreground"> / </span>
-              <span className="text-foreground">{ticket ? `TCK-${ticket.id}` : ''}</span>
+              <span className="text-foreground">{ticket ? formatTicketId(ticket.id) : ''}</span>
             </h1>
           </div>
           <div className="flex shrink-0 items-center gap-3">
@@ -1585,7 +1586,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                     <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dot}`} aria-hidden />
                     {statusMeta.label}
                   </span>
-                  <span className="text-[12px] font-medium tabular-nums text-[#6B7280] dark:text-[#9AA3B2]">#TCK-{ticket.id}</span>
+                  <span className="text-[12px] font-medium tabular-nums text-[#6B7280] dark:text-[#9AA3B2]">{formatTicketId(ticket.id)}</span>
                 </div>
                 {canSettle && (
                   <>
