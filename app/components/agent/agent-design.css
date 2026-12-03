@@ -159,6 +159,10 @@
 .agent-app .dd-btn svg{color:var(--muted);transition:transform .15s}
 .agent-app .dd.open .dd-btn svg{transform:rotate(180deg)}
 .agent-app .dd-btn.on{border-color:var(--brand);color:var(--brand)}
+/* Balance → Export: icon-only square, same height/border as the Status button, after it */
+.agent-app .exp-btn{flex:none;width:30px;padding:0;justify-content:center}
+.agent-app .exp-btn svg{color:var(--muted)}
+.agent-app .exp-btn:disabled{opacity:.55}
 .agent-app .dd-menu{position:absolute;right:0;top:calc(100% + 4px);min-width:150px;z-index:50;background:var(--surface);
     border:1px solid var(--border);border-radius:6px;padding:2px 0;box-shadow:0 10px 24px -8px rgba(15,23,42,.25);display:none}
 .agent-app .dd.open .dd-menu{display:block}

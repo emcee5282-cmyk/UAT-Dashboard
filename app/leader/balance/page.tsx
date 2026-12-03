@@ -14,7 +14,7 @@
 //   the last row appends the next 30 in one commit. Rows are memoized, so
 //   rows already on screen never re-render.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import AgentShell from '@/app/components/agent/AgentShell';
+import AgentShell, { useAgent } from '@/app/components/agent/AgentShell';
 import { I, Svg } from '@/app/components/agent/icons';
 import { useI18n } from '@/app/components/agent/i18n';
 import { popLayer, pushLayer } from '@/app/components/agent/backStack';
@@ -216,6 +216,7 @@ export default function LeaderBalancePage() {
             ))}
           </div>
         </div>
+        <ExportButton items={matched} line={line} disabled={!data} />
       </div>
     </>
   );
@@ -259,6 +260,37 @@ export default function LeaderBalancePage() {
         )}
       </div>
     </AgentShell>
+  );
+}
+
+// Excel export of what's on screen: Status + search filters applied, page
+// order; Cashout and Send Money as separate sheets (line chip All → both,
+// otherwise just that one). exceljs loads only when tapped. Rendered inside
+// the shell's header, so it can use the shell's toast.
+function ExportButton({ items, line, disabled }: { items: Item[]; line: Line; disabled: boolean }) {
+  const { g } = useI18n();
+  const { toast } = useAgent();
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const { downloadLeaderBalanceExport } = await import('@/app/lib/leaderBalanceExport');
+      const lines: ('cashout' | 'sendmoney')[] = line === 'all' ? ['cashout', 'sendmoney'] : [line === 'cashout' ? 'cashout' : 'sendmoney'];
+      await downloadLeaderBalanceExport(
+        items.map((it) => it.row),
+        lines
+      );
+    } catch {
+      toast(g('exportFail'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button className="dd-btn exp-btn" onClick={run} disabled={disabled || busy} aria-busy={busy} aria-label={g('export')} title={g('export')}>
+      <Svg inner={I.download} size={15} sw={2.2} />
+    </button>
   );
 }
 

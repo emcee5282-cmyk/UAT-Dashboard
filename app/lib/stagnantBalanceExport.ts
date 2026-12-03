@@ -11,12 +11,12 @@
 import ExcelJS from 'exceljs';
 import type { StagnantAllViews, StagnantViewResult } from './stagnantBalanceAggregate';
 
-const WHITE = 'FFFFFFFF';
-const BLACK = 'FF000000';
-const NAVY = 'FF1F4E78';
-const GRAY = 'FFE7E6E6';
+export const WHITE = 'FFFFFFFF';
+export const BLACK = 'FF000000';
+export const NAVY = 'FF1F4E78';
+export const GRAY = 'FFE7E6E6';
 const BORDER_COLOR = 'FFBFBFBF';
-const NUMBER_FORMAT = '#,##0';
+export const NUMBER_FORMAT = '#,##0';
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = (() => {
   const side: ExcelJS.Border = { style: 'thin', color: { argb: BORDER_COLOR } };
@@ -24,7 +24,8 @@ const THIN_BORDER: Partial<ExcelJS.Borders> = (() => {
 })();
 const CENTER_ALIGN: Partial<ExcelJS.Alignment> = { horizontal: 'center', vertical: 'middle' };
 
-function styleUniformRow(row: ExcelJS.Row, opts: { bold: boolean; color: string; fill: string; numericCols: number[] }) {
+// Exported: the leader Balance export (leaderBalanceExport.ts) reuses the same look.
+export function styleUniformRow(row: ExcelJS.Row, opts: { bold: boolean; color: string; fill: string; numericCols: number[] }) {
   row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
     cell.font = { name: 'Calibri', size: 10, bold: opts.bold, color: { argb: opts.color } };
     cell.alignment = CENTER_ALIGN;
@@ -34,7 +35,7 @@ function styleUniformRow(row: ExcelJS.Row, opts: { bold: boolean; color: string;
   });
 }
 
-function styleShopRow(row: ExcelJS.Row, leaderColIndex: number, numericCols: number[]) {
+export function styleShopRow(row: ExcelJS.Row, leaderColIndex: number, numericCols: number[]) {
   row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
     cell.font = { name: 'Calibri', size: 10, bold: colNumber === leaderColIndex, color: { argb: BLACK } };
     cell.alignment = CENTER_ALIGN;
