@@ -10,7 +10,7 @@ import { formatTicketId } from '@/app/lib/ticketId';
 import AgentShell, { useAgent } from './AgentShell';
 import { I, Svg } from './icons';
 import { useI18n } from './i18n';
-import { loadFirstPage, loadNextPage, useTicketList, useTicketMeta, type ListStatus } from './store';
+import { loadFirstPage, loadNextPage, loadShops, useTicketList, useTicketMeta, type ListStatus } from './store';
 import { LastLine, StatusBadge, TicketIcon, listTime, ticketTitle } from './ticketDisplay';
 
 const SEARCH_DEBOUNCE_MS = 250;
@@ -53,7 +53,15 @@ export default function TicketsView({ initialTicketId, initialNew }: { initialTi
   );
 
   return (
-    <AgentShell tab="tickets" title={g('tickets')} headerExtra={header} initialTicketId={initialTicketId} initialNew={initialNew}>
+    <AgentShell
+      tab="tickets"
+      title={g('tickets')}
+      headerExtra={header}
+      initialTicketId={initialTicketId}
+      initialNew={initialNew}
+      // Pull-to-refresh: this filter/search's first page again + the shop list
+      onRefresh={() => Promise.all([loadFirstPage(filter, q), loadShops(true)])}
+    >
       <List filter={filter} q={q} />
     </AgentShell>
   );

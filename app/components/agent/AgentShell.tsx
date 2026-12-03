@@ -23,6 +23,7 @@ import AccountDropdown from './AccountDropdown';
 import { useSession } from '@/app/lib/auth/useSession';
 import TicketDetail from './TicketDetail';
 import NewTicket from './NewTicket';
+import { usePullToRefresh } from './usePullToRefresh';
 
 export type AgentTab = 'tickets' | 'balance' | 'reports' | 'missing';
 
@@ -53,6 +54,7 @@ export default function AgentShell({
   children,
   initialTicketId,
   initialNew,
+  onRefresh,
 }: {
   tab: AgentTab;
   title: string;
@@ -60,6 +62,8 @@ export default function AgentShell({
   children: React.ReactNode;
   initialTicketId?: number;
   initialNew?: boolean;
+  // Pull-to-refresh: what this tab reloads (the bell badge is always refreshed too).
+  onRefresh?: () => Promise<unknown>;
 }) {
   const router = useRouter();
   const { g } = useI18n();
@@ -193,6 +197,9 @@ export default function AgentShell({
     return () => el.removeEventListener('scroll', upd);
   }, []);
 
+  /* ---- pull to refresh (off while a chat / new ticket / dropdown is open) ---- */
+  const { indicatorRef: ptrIndicatorRef, bodyRef: ptrBodyRef } = usePullToRefresh(scrollRef, () => Promise.all([onRefresh?.(), loadTickets()]), tdOpen || ntOpen || dd !== null);
+
   const ctx = useMemo<Ctx>(() => ({ tab, openTicket, openNew, toast, flashId }), [tab, openTicket, openNew, toast, flashId]);
   // Server total of tickets with an unread reply (paged list: not all rows are loaded).
   const badge = useTicketMeta().unread;
@@ -220,7 +227,16 @@ export default function AgentShell({
             </div>
             {headerExtra}
           </header>
-          {children}
+          {/* Pull-to-refresh, Messenger style: the content below the header
+              slides down and the icon shows in the gap (usePullToRefresh). */}
+          <div className="ptr-zone" aria-hidden>
+            <div ref={ptrIndicatorRef} className="ptr">
+              <Svg inner={I.refresh} size={20} sw={2.4} />
+            </div>
+          </div>
+          <div ref={ptrBodyRef} className="ptr-body">
+            {children}
+          </div>
         </div>
 
         {canRaise && (

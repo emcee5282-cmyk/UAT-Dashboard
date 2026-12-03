@@ -254,7 +254,9 @@ export function markTicketReadLocal(ids: number[]) {
 const shopsStore = createStore<Shop[] | null>(null);
 export const useShops = () => useStore(shopsStore, null);
 let shopsPromise: Promise<void> | null = null;
-export function loadShops(): Promise<void> {
+// force: refetch even if loaded already (pull-to-refresh).
+export function loadShops(force = false): Promise<void> {
+  if (force) shopsPromise = null;
   shopsPromise ??= fetch('/api/agents/search', { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : Promise.reject()))
     .then((d) => shopsStore.set((d.agents ?? []) as Shop[]))

@@ -10,6 +10,15 @@
   -webkit-font-smoothing:antialiased;
 }
 .agent-app.locked{overflow:hidden}
+/* Our own pull-to-refresh (usePullToRefresh) — stop the browser's from also firing */
+.agent-app{overscroll-behavior-y:contain}
+/* Messenger style: zero-height slot under the header; the icon sits in the gap the content leaves when pulled */
+.agent-app .ptr-zone{position:relative;height:0}
+.agent-app .ptr{position:absolute;top:0;left:50%;width:24px;height:24px;margin-left:-12px;display:grid;place-items:center;color:var(--faint);opacity:0;pointer-events:none;will-change:transform,opacity}
+.agent-app .ptr.ready,.agent-app .ptr.spin{color:var(--brand)}
+.agent-app .ptr.spin svg{animation:ag-spin .8s linear infinite}
+.agent-app .ptr-body.anim,.agent-app .ptr.anim{transition:transform .22s cubic-bezier(.2,.8,.2,1),opacity .22s}
+@media (prefers-reduced-motion:reduce){.agent-app .ptr-body.anim,.agent-app .ptr.anim{transition:none}.agent-app .ptr.spin svg{animation-duration:2s}}
 .agent-app .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .agent-app .ag-loading,.agent-app .ag-error{padding:32px 16px;text-align:center;font-size:13px;color:var(--faint)}
 .agent-app .ag-error{color:var(--tx-red)}

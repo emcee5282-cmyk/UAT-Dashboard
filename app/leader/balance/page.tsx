@@ -13,7 +13,7 @@
 // - only 30 rows render at first; an IntersectionObserver sentinel after
 //   the last row appends the next 30 in one commit. Rows are memoized, so
 //   rows already on screen never re-render.
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AgentShell from '@/app/components/agent/AgentShell';
 import { I, Svg } from '@/app/components/agent/icons';
 import { useI18n } from '@/app/components/agent/i18n';
@@ -96,20 +96,31 @@ export default function LeaderBalancePage() {
   const [q, setQ] = useState('');
   const [ddOpen, setDdOpen] = useState(false);
 
-  // Fetch on open; with a cache this is a background refresh.
+  // Fetch on open (with a cache this is a background refresh) and on
+  // pull-to-refresh. A failed refresh keeps the list already shown.
+  const alive = useRef(true);
+  const reload = useCallback(
+    () =>
+      fetch('/api/leader/balances', { cache: 'no-store' })
+        .then((r) => (r.ok ? (r.json() as Promise<Data>) : Promise.reject()))
+        .then((d) => {
+          cache = derive(d);
+          if (!alive.current) return;
+          setData(cache);
+          setError(false);
+        })
+        .catch(() => {
+          if (alive.current) setError(true);
+        }),
+    []
+  );
   useEffect(() => {
-    let alive = true;
-    fetch('/api/leader/balances', { cache: 'no-store' })
-      .then((r) => (r.ok ? (r.json() as Promise<Data>) : Promise.reject()))
-      .then((d) => {
-        cache = derive(d);
-        if (alive) setData(cache);
-      })
-      .catch(() => alive && setError(true));
+    alive.current = true;
+    void reload();
     return () => {
-      alive = false;
+      alive.current = false;
     };
-  }, []);
+  }, [reload]);
 
   useEffect(() => {
     const t = setTimeout(() => setQ(qInput.trim().toLowerCase()), SEARCH_DEBOUNCE_MS);
@@ -210,7 +221,7 @@ export default function LeaderBalancePage() {
   );
 
   return (
-    <AgentShell tab="balance" title={g('balance')} headerExtra={header}>
+    <AgentShell tab="balance" title={g('balance')} headerExtra={header} onRefresh={reload}>
       <div className="summary">
         <div className="tiles">
           <div className="tile red">

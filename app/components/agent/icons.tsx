@@ -23,6 +23,8 @@ export const I = {
   wallet: '<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 14.5h2"/>',
   reconnect: '<path d="M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4M4 13a8 8 0 0 0 14.9 3.5M20 20v-4h-4"/>',
   arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  // Pull-to-refresh (not in the design): one circular arrow.
+  refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4h-4"/>',
   // Top-up (not in the design): the design's settlement arrow, mirrored.
   arrowDown: '<path d="M12 5v14M6 13l6 6 6-6"/>',
   shop: '<path d="M4 9l1.5-5h13L20 9M4 9v10h16V9M4 9h16M9 19v-5h6v5"/>',
