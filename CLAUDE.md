@@ -106,6 +106,12 @@
 - SDP VS Balance excluded leaders: AFF JAR, AIMAN, ALADDIN, JISAN, MIR, MR LEE, MUNIM, NIHJUM, NURNOBY, ONEMEN, OSMAN, MOTIN, ROSE, SAM, XYZ, SHAKIL, SHARIF, SVEN, TANVIR, ZUBAIR
 - Wallet Status priority: DP+WD > (DP Only & WD Only)→DP+WD > DP Only > WD Only > Top Up (any variant)→"Top Up Acc." > Wallet With Issue > Disconnected/X Group→Disconnected > Check Account Problem→Account Problem > zero rows→No Record > else→Disconnected
 
+## Access control (since 2026-12-03)
+- The office-IP allowlist is in the APP, not nginx: app/lib/auth/ipAccess.ts + proxy.ts + /api/auth/login. Staff/admin only from `STAFF_ALLOWED_IPS` (VPS release/.env.local, comma list; edit + `pm2 restart dashboard --update-env` to change); leaders (tickets.raise) from any IP. Refused staff see "Your IP address is not allowed to access the Operations Panel. Please contact your administrator." (red, /login?blocked=ip; APIs 403). Production with the var unset fails closed.
+- Visitor IP = `X-Real-IP` set by nginx from $remote_addr. No header = server calling itself (INTERNAL_BASE_URL renderers) = allowed; port 3000 is closed by ufw.
+- Leaders are confined to agent app pages by role permissions (only `tickets.raise`); staff pages redirect to /tickets, staff APIs 403.
+- nginx (/etc/nginx/sites-available/dashboard): no allow/deny anymore; per-IP rate limits — login 10/min burst 5 (429), /api/ 30/s burst 100; security headers (nosniff, SAMEORIGIN, HSTS, Referrer-Policy, X-Robots-Tag noindex); server_tokens off. Pre-change backup: dashboard.bak-20261203073935-before-ip-move. App also locks an account for 15 min after 5 wrong passwords.
+
 ## Important Rules (ALWAYS FOLLOW)
 - Show summary before applying changes. Never change data logic when fixing UI. Never add auto-refresh (fetch on open + manual refresh only). Always Inter, never font-mono. Shared formatting in app/lib/format.ts. Test locally before git push. One concern at a time. Never expose phone numbers or sensitive agent data. Skeleton loader must match exact td padding (px-3 py-1) and row height.
 - Phased work (plan → go → implement → verify → one commit): each new phase's plan opens with current `git status` and any unanswered questions carried from the previous phase.
