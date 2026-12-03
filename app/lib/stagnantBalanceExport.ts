@@ -15,7 +15,6 @@ const WHITE = 'FFFFFFFF';
 const BLACK = 'FF000000';
 const NAVY = 'FF1F4E78';
 const GRAY = 'FFE7E6E6';
-const RED = 'FFC00000';
 const BORDER_COLOR = 'FFBFBFBF';
 const NUMBER_FORMAT = '#,##0';
 
@@ -52,7 +51,6 @@ function buildSheet(workbook: ExcelJS.Workbook, name: string, view: StagnantView
     : ['Leader', 'Shop Name', 'Company Balance', 'Balance Inside', 'SDP', 'Settlement', 'Shops / Days', 'Recovered', 'Remarks'];
   const numericCols = hasLine ? [4, 5, 6, 7, 8, 9] : [3, 4, 5, 6, 7, 8];
   const leaderColIndex = hasLine ? 2 : 1;
-  const shopNameColIndex = leaderColIndex + 1;
   const remarksColIndex = headers.length;
 
   // Remarks last and wider — free text, left-aligned and wrapped.
@@ -73,8 +71,6 @@ function buildSheet(workbook: ExcelJS.Workbook, name: string, view: StagnantView
       const row = worksheet.addRow(shopValues);
       styleShopRow(row, leaderColIndex, numericCols);
       row.getCell(remarksColIndex).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
-      // Same red flag as the page: Main Reason "Locked Wallet - Reported by Member".
-      if (shop.lockedByMember) row.getCell(shopNameColIndex).font = { name: 'Calibri', size: 10, bold: true, color: { argb: RED } };
     }
   }
 

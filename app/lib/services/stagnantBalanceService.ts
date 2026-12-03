@@ -59,8 +59,6 @@ export type StagnantBalanceRow = {
   // Wallet Status note(s) for this shop/wallet line as "<Main Reason>:
   // <remark>" — '' when none. Excel export only.
   remarks: string;
-  // Main Reason is "Locked Wallet - Reported by Member" — name shows red.
-  lockedByMember: boolean;
 };
 
 // One shop/wallet line's month-to-date Settlement since it was first
@@ -76,7 +74,7 @@ export type StagnantRecoveredEntry = {
 
 // Internal: a page row plus the keys needed to match it against
 // settlements/postings — stripped before leaving this file.
-type KeyedStagnantRow = Omit<StagnantBalanceRow, 'settlementToday' | 'recovered' | 'remarks' | 'lockedByMember'> & {
+type KeyedStagnantRow = Omit<StagnantBalanceRow, 'settlementToday' | 'recovered' | 'remarks'> & {
   agentId: number;
   walletSuffix: string;
   // Cutoff date the streak was last evaluated against ('YYYY-MM-DD').
@@ -355,8 +353,13 @@ export async function getStagnantBalanceRows(options?: { force?: boolean; asOfDa
         lte(schema.walletTransactions.occurredOn, today)
       )),
   ]);
-  const keyedRows = [...cashoutRows, ...sendMoneyRows];
-  const notesByKey = await getWalletStatusNotes([...new Set(keyedRows.map((r) => r.agentId))]);
+  const allRows = [...cashoutRows, ...sendMoneyRows];
+  const notesByKey = await getWalletStatusNotes([...new Set(allRows.map((r) => r.agentId))]);
+  // Main Reason "Locked Wallet - Reported by Member" (Edit Wallet Settings) →
+  // left out entirely — page, export and Telegram — like Monthly Limit Reach.
+  // An unsplit Cashout line takes all its wallets' notes (notesFor), so one
+  // such wallet removes the whole line.
+  const keyedRows = allRows.filter((r) => !notesFor(notesByKey, r.agentId, r.walletSuffix).some((n) => n.mainReason === LOCKED_BY_MEMBER_REASON));
 
   const settlementsByAgent = new Map<number, SettlementTx[]>();
   for (const t of settlementRows) {
@@ -436,7 +439,6 @@ export async function getStagnantBalanceRows(options?: { force?: boolean; asOfDa
       settlementToday: sumSettlement(r.agentId, r.walletSuffix, today),
       recovered: recoveredByKey.get(`${r.agentId}|${r.walletSuffix}`) ?? 0,
       remarks: formatNotes(notes),
-      lockedByMember: notes.some((n) => n.mainReason === LOCKED_BY_MEMBER_REASON),
     };
   });
   return { rows, recovered };
