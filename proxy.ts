@@ -20,6 +20,7 @@ import {
   homePathFor,
   isWriteMethod,
 } from '@/app/lib/auth/permissions';
+import { IP_BLOCKED_MESSAGE, ipExempt, staffIpAllowed } from '@/app/lib/auth/ipAccess';
 
 function json(status: number, error: string) {
   return NextResponse.json({ error }, { status });
@@ -63,6 +64,20 @@ export async function proxy(request: NextRequest) {
   const session = await verifySessionToken(request.cookies.get(SESSION_COOKIE_NAME)?.value, {
     countAsActivity: request.headers.get(BACKGROUND_REQUEST_HEADER) !== '1',
   });
+
+  // Office-IP rule (app/lib/auth/ipAccess.ts — was nginx allow/deny): a
+  // staff/admin session from a non-office IP is treated as signed out:
+  // APIs 403 with the message, pages go to the login page showing it.
+  // Leaders (agent app) are exempt.
+  if (session && !ipExempt(session.permissions) && !staffIpAllowed(request)) {
+    const response = isApi
+      ? json(403, IP_BLOCKED_MESSAGE)
+      : PUBLIC_PAGES.includes(pathname)
+        ? NextResponse.next()
+        : NextResponse.redirect(new URL('/login?blocked=ip', request.url));
+    response.cookies.delete(SESSION_COOKIE_NAME);
+    return response;
+  }
 
   if (PUBLIC_PAGES.includes(pathname)) {
     if (session) {

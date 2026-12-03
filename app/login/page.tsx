@@ -1,7 +1,8 @@
 'use client';
 
-import { useRef, useState, type FormEvent } from 'react';
+import { use, useRef, useState, type FormEvent } from 'react';
 import Image from 'next/image';
+import { IP_BLOCKED_MESSAGE } from '@/app/lib/auth/ipAccess';
 import {
   User,
   Lock,
@@ -23,13 +24,16 @@ const BENEFITS = [
 
 type FieldErrors = { username?: string; password?: string };
 
-export default function LoginPage() {
+export default function LoginPage({ searchParams }: { searchParams: Promise<{ blocked?: string }> }) {
+  // Sent here by the office-IP rule (proxy.ts): a staff/admin session used
+  // from a non-office IP. Shown in the same red box as a refused login.
+  const blockedByIp = use(searchParams).blocked === 'ip';
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [formError, setFormError] = useState('');
+  const [formError, setFormError] = useState(blockedByIp ? IP_BLOCKED_MESSAGE : '');
   // A ref, not just the `loading` state, guards against duplicate submits —
   // state updates are batched/async, so a second click firing in the same
   // tick (before React re-renders `loading: true`) would otherwise still
