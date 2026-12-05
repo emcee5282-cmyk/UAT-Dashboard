@@ -172,8 +172,6 @@ export const authAuditLog = pgTable(
     usernameAttempted: text('username_attempted'),
     ip: text('ip'),
     userAgent: text('user_agent'),
-    // Idle timeout for this session; null = SESSION_IDLE_MS (migration 0061).
-    idleMs: integer('idle_ms'),
     details: jsonb('details'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
