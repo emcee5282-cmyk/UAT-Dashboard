@@ -50,10 +50,23 @@ Bump `appVersion` in `gradle.properties` (for example `1.0.1`). `versionCode` co
 - Swiped from recents → the next start is a new process, which wipes cookies and WebView
   storage before loading anything (`NotesApp.freshProcess`). `LogoutOnRemoveService` also ends
   the server session at the moment of the swipe (best effort).
+- The fresh-start wipe keeps two things: the agent app's theme and language (localStorage `theme`, `lang`),
+  stored in the app's own prefs (`PagePrefs`) and written back before the first page loads.
 - A Back-button exit keeps the process, so the 5-minute rule covers it.
 - Status and navigation bars take the page's own colour (light icons on dark bars).
 - No service workers: their requests lose the `NotesApp/` User-Agent in a WebView, so the app
   unregisters the site's `/sw.js` (it only provides an offline page; the app has its own).
+
+## Attaching images
+
+- An image file input opens the app's attach sheet: Camera and Gallery (plus Files when the
+  input also takes other types). It's light or dark like the page, in the page's language.
+- Gallery: the system Photo Picker (Android 13+, and 11-12 with the updated picker), else
+  Google Play services' Photo Picker, else the system documents picker.
+- Camera: the phone's camera app writes into `CaptureProvider` (a minimal FileProvider; no
+  CAMERA permission needed).
+- Other inputs (the 6+ shops .xlsx/.csv template) open the files picker directly.
+- The page always gets an answer (the file, or "cancelled"), so its button keeps working.
 
 ## Testing on an emulator against a local site
 

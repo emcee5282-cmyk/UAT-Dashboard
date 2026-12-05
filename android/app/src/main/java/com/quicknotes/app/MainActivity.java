@@ -44,7 +44,6 @@ import java.util.List;
  * process (swiped from recents), and bars coloured like the page.
  */
 public class MainActivity extends Activity {
-    private static final int REQ_FILE = 41;
     private static final String LOGIN_EXPIRED_PATH = "/login?expired=1";
 
     private WebView web;
@@ -56,6 +55,9 @@ public class MainActivity extends Activity {
     private boolean holdForLogin;
     /** onResume right after onCreate: onCreate already judged the session. */
     private boolean justCreated;
+
+    /** The page's colour at the bottom edge (from the bars sampling): the attach sheet matches it. */
+    private int pageBottom = Color.WHITE;
 
     private Downloads downloads;
     private ValueCallback<Uri[]> fileCallback;
@@ -144,8 +146,8 @@ public class MainActivity extends Activity {
 
     /**
      * Ends the server session (best effort, with the current cookie), clears
-     * cookies — and with wipeStorage also localStorage / IndexedDB / cache —
-     * then loads url. The WebView stays hidden until a /login page is shown,
+     * cookies — and with wipeStorage also localStorage / IndexedDB / cache,
+     * except the kept theme + language (PagePrefs) — then loads url. The WebView stays hidden until a /login page is shown,
      * so the old page is never visible.
      */
     private void wipeSessionThenLoad(String url, boolean wipeStorage) {
@@ -187,9 +189,11 @@ public class MainActivity extends Activity {
         web.loadUrl(AppSession.siteOrigin() + "/offline.html");
     }
 
-    private static String swCleanupThenGo(String next) {
+    // Also writes the kept theme + language back (PagePrefs) before the
+    // real page loads, so its first paint already uses them.
+    private String swCleanupThenGo(String next) {
         String n = org.json.JSONObject.quote(next);
-        return "(function(){var go=function(){location.replace(" + n + ")};var s=navigator.serviceWorker;"
+        return "(function(){" + PagePrefs.restoreJs(this) + "var go=function(){location.replace(" + n + ")};var s=navigator.serviceWorker;"
                 + "if(!s){go();return;}var done=false;var once=function(){if(!done){done=true;go();}};setTimeout(once,1500);"
                 + "s.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))})"
                 + ".then(once,once);})()";
@@ -276,6 +280,7 @@ public class MainActivity extends Activity {
             w.setStatusBarContrastEnforced(false);
             w.setNavigationBarContrastEnforced(false);
         }
+        pageBottom = c[1];
         root.setBackgroundColor(c[2]);
         web.setBackgroundColor(c[2]);
         boolean lightTop = BarColors.isLight(c[0]);
@@ -358,6 +363,7 @@ public class MainActivity extends Activity {
                 return;
             }
             view.evaluateJavascript(NO_SW_JS, null);
+            view.evaluateJavascript(PagePrefs.WATCH_JS, null);
             if (holdForLogin) {
                 // Logging out: only a login page may become visible.
                 String path = url == null ? null : Uri.parse(url).getPath();
@@ -413,6 +419,18 @@ public class MainActivity extends Activity {
                 Uri u = current == null ? null : Uri.parse(current);
                 if (u == null || !BuildConfig.SITE_SCHEME.equalsIgnoreCase(u.getScheme()) || !isOwnHost(u)) return;
                 downloads.saveBase64(base64, fileName, mimeType);
+            });
+        }
+
+        // Called by PagePrefs.WATCH_JS: the page saved its theme or language.
+        @JavascriptInterface
+        public void pagePref(String key, String value) {
+            if (!PagePrefs.valid(key, value)) return;
+            runOnUiThread(() -> {
+                String current = web.getUrl();
+                Uri u = current == null ? null : Uri.parse(current);
+                if (u == null || !BuildConfig.SITE_SCHEME.equalsIgnoreCase(u.getScheme()) || !isOwnHost(u)) return;
+                PagePrefs.save(MainActivity.this, key, value);
             });
         }
 
@@ -500,55 +518,182 @@ public class MainActivity extends Activity {
         return path.equals("/tickets") || path.equals("/login");
     }
 
-    // ---------- file upload (gallery or camera) ----------
+    // ---------- file upload: attach sheet → camera / Photo Picker / files ----------
+    // Every onShowFileChooser is answered exactly once (a file, or null =
+    // cancelled): otherwise the page's <input type=file> never fires again.
+
+    private static final int REQ_CAMERA = 42;
+    private static final int REQ_GALLERY = 43;
+    private static final int REQ_FILES = 44;
+    /** Google Play services' Photo Picker for phones before Android 11-13. */
+    private static final String GMS_PICK_IMAGES = "com.google.android.gms.provider.action.PICK_IMAGES";
+    private static final int MAX_PICK = 10;
+
+    private android.app.Dialog attachSheet;
+    private boolean pickMultiple;
+    private AttachRules.Accept pickAccept;
 
     private class Chrome extends WebChromeClient {
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-            if (fileCallback != null) fileCallback.onReceiveValue(null); // never leave an old chooser hanging
+            if (attachSheet != null) attachSheet.dismiss();
+            answerFileChooser(null); // never leave an old chooser hanging
             fileCallback = callback;
-            boolean multiple = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            final ValueCallback<Uri[]> mine = callback;
+            pickMultiple = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            pickAccept = AttachRules.parse(params.getAcceptTypes());
 
-            String[] accept = params.getAcceptTypes();
-            List<String> mimes = new ArrayList<>();
-            boolean images = false;
-            if (accept != null) {
-                for (String a : accept) {
-                    if (a == null) continue;
-                    for (String part : a.split(",")) {
-                        String t = part.trim();
-                        if (t.isEmpty()) continue;
-                        if (t.startsWith("image/")) images = true;
-                        if (t.contains("/")) mimes.add(t);
-                    }
-                }
-            }
-            if (mimes.isEmpty()) images = true; // unspecified: allow photos too
-
-            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
-            pick.addCategory(Intent.CATEGORY_OPENABLE);
-            if (mimes.size() == 1) {
-                pick.setType(mimes.get(0));
+            boolean camera = pickAccept.images && hasCamera();
+            if (!pickAccept.images) {
+                openPicker(AttachSheet.Choice.FILES); // e.g. the .xlsx template: no sheet
+            } else if (params.isCaptureEnabled() && camera) {
+                openPicker(AttachSheet.Choice.CAMERA); // <input capture>
             } else {
-                pick.setType("*/*");
-                if (!mimes.isEmpty()) pick.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
+                List<AttachSheet.Choice> choices = AttachSheet.list(camera, true, pickAccept.others);
+                // Read the page colour now (not the last sample), so the sheet matches it.
+                web.evaluateJavascript(BARS_JS, value -> {
+                    int[] c = parseBars(value);
+                    if (c != null) pageBottom = c[1];
+                    if (fileCallback == mine) showAttachSheet(choices, mine);
+                });
             }
-            pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+            return true;
+        }
+    }
 
-            Intent chooser = Intent.createChooser(pick, getString(R.string.choose_image));
-            Intent camera = images ? cameraIntent() : null;
-            if (camera != null) chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] {camera});
+    private void showAttachSheet(List<AttachSheet.Choice> choices, ValueCallback<Uri[]> mine) {
+        if (isFinishing() || isDestroyed()) {
+            answerFileChooser(null);
+            return;
+        }
+        attachSheet = AttachSheet.show(this, choices, !BarColors.isLight(pageBottom), "bn".equals(PagePrefs.get(this, "lang")),
+                navBarHeight(), new AttachSheet.Listener() {
+                    @Override
+                    public void onPick(AttachSheet.Choice c) {
+                        if (fileCallback != mine) return; // a newer chooser took over
+                        attachSheet = null;
+                        openPicker(c);
+                    }
 
+                    @Override
+                    public void onCancel() {
+                        // Dismiss is reported later: answer only our own request.
+                        if (fileCallback != mine) return;
+                        attachSheet = null;
+                        answerFileChooser(null);
+                    }
+                });
+    }
+
+    @SuppressWarnings("deprecation")
+    private int navBarHeight() {
+        android.view.WindowInsets wi = getWindow().getDecorView().getRootWindowInsets();
+        return wi == null ? 0 : wi.getSystemWindowInsetBottom();
+    }
+
+    /** Hands the result (null = cancelled) to the page, once. */
+    private void answerFileChooser(Uri[] result) {
+        ValueCallback<Uri[]> cb = fileCallback;
+        fileCallback = null;
+        if (cb != null) {
             try {
-                startActivityForResult(chooser, REQ_FILE);
-                return true;
-            } catch (ActivityNotFoundException e) {
-                fileCallback = null;
-                return false;
+                cb.onReceiveValue(result);
+            } catch (RuntimeException ignored) {
+                // The page is gone; nothing to answer.
             }
         }
     }
 
+    private boolean hasCamera() {
+        return new Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(getPackageManager()) != null;
+    }
+
+    private void openPicker(AttachSheet.Choice c) {
+        Intent i;
+        int req;
+        switch (c) {
+            case CAMERA:
+                i = cameraIntent();
+                req = REQ_CAMERA;
+                break;
+            case GALLERY:
+                i = galleryIntent();
+                req = REQ_GALLERY;
+                break;
+            default:
+                i = filesIntent();
+                req = REQ_FILES;
+                break;
+        }
+        if (i == null) {
+            answerFileChooser(null);
+            return;
+        }
+        try {
+            startActivityForResult(i, req);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            if (req == REQ_GALLERY) { // the picker vanished: fall back to the documents picker
+                try {
+                    startActivityForResult(documentsImageIntent(), REQ_GALLERY);
+                    return;
+                } catch (ActivityNotFoundException | SecurityException ignored) {
+                    // fall through
+                }
+            }
+            Toast.makeText(this, R.string.no_app, Toast.LENGTH_SHORT).show();
+            answerFileChooser(null);
+        }
+    }
+
+    private Intent galleryIntent() {
+        int ext = 0;
+        if (Build.VERSION.SDK_INT >= 30) ext = android.os.ext.SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R);
+        boolean gms = new Intent(GMS_PICK_IMAGES).resolveActivity(getPackageManager()) != null;
+        AttachRules.Gallery kind = AttachRules.gallery(Build.VERSION.SDK_INT, ext, gms);
+        if (kind == AttachRules.Gallery.DOCUMENTS) return documentsImageIntent();
+
+        Intent i = new Intent(kind == AttachRules.Gallery.SYSTEM_PHOTO_PICKER ? MediaStore.ACTION_PICK_IMAGES : GMS_PICK_IMAGES);
+        // One specific image type (e.g. image/png) narrows the picker; image/* = all photos.
+        String type = "image/*";
+        if (pickAccept != null && pickAccept.mimes.size() == 1 && pickAccept.mimes.get(0).startsWith("image/")
+                && !pickAccept.mimes.get(0).equals("image/*")) {
+            type = pickAccept.mimes.get(0);
+        }
+        i.setType(type);
+        if (pickMultiple) {
+            int max = MAX_PICK;
+            if (kind == AttachRules.Gallery.SYSTEM_PHOTO_PICKER) max = Math.min(max, MediaStore.getPickImagesMaxLimit());
+            i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, max);
+        }
+        return i;
+    }
+
+    private Intent documentsImageIntent() {
+        Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType("image/*");
+        pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, pickMultiple);
+        return pick;
+    }
+
+    private Intent filesIntent() {
+        List<String> mimes = pickAccept == null ? new ArrayList<>() : pickAccept.mimes;
+        Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        // Extensions (.xlsx) can't be passed as types: show everything then,
+        // and the page checks the file it gets (it always does).
+        boolean onlyMimes = pickAccept != null && !pickAccept.mimes.isEmpty();
+        if (onlyMimes && mimes.size() == 1) {
+            pick.setType(mimes.get(0));
+        } else {
+            pick.setType("*/*");
+            if (onlyMimes) pick.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
+        }
+        pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, pickMultiple);
+        return pick;
+    }
+
+    /** The system camera app, writing into our CaptureProvider file. No CAMERA permission needed. */
     private Intent cameraIntent() {
         Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
         if (cam.resolveActivity(getPackageManager()) == null) return null;
@@ -567,25 +712,24 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQ_FILE) {
+        if (requestCode != REQ_CAMERA && requestCode != REQ_GALLERY && requestCode != REQ_FILES) {
             super.onActivityResult(requestCode, resultCode, data);
             return;
         }
         Uri[] result = null;
         if (resultCode == RESULT_OK) {
-            if (data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0
-                    && !(cameraUri != null && cameraUri.equals(data.getClipData().getItemAt(0).getUri()))) {
+            if (requestCode == REQ_CAMERA) {
+                if (cameraFile != null && cameraFile.length() > 0) result = new Uri[] {cameraUri};
+            } else if (data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
                 ClipData clip = data.getClipData();
-                result = new Uri[clip.getItemCount()];
-                for (int i = 0; i < clip.getItemCount(); i++) result[i] = clip.getItemAt(i).getUri();
+                int n = pickMultiple ? clip.getItemCount() : 1;
+                result = new Uri[n];
+                for (int i = 0; i < n; i++) result[i] = clip.getItemAt(i).getUri();
             } else if (data != null && data.getData() != null) {
                 result = new Uri[] {data.getData()};
-            } else if (cameraFile != null && cameraFile.length() > 0) {
-                result = new Uri[] {cameraUri};
             }
         }
-        if (fileCallback != null) fileCallback.onReceiveValue(result); // null = cancelled
-        fileCallback = null;
+        answerFileChooser(result); // null = cancelled
     }
 
     // ---------- lifecycle ----------
@@ -628,7 +772,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (fileCallback != null) fileCallback.onReceiveValue(null);
+        if (attachSheet != null) attachSheet.dismiss(); // answers the page (cancelled)
+        answerFileChooser(null);
         web.destroy();
         super.onDestroy();
     }

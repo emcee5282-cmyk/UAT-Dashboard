@@ -14,10 +14,14 @@
          declaring it would make that intent require a runtime grant. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
-    <!-- The camera app must be visible to the file chooser on Android 11+. -->
+    <!-- Visible to the attach sheet on Android 11+: the camera app, and Google
+         Play services' Photo Picker (phones without the built-in one). -->
     <queries>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="com.google.android.gms.provider.action.PICK_IMAGES" />
         </intent>
     </queries>
 
