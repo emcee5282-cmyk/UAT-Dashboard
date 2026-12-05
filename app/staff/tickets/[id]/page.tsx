@@ -348,6 +348,7 @@ const isAbort = (err: unknown) => err instanceof DOMException && err.name === 'A
 // settles (a tab throttled/asleep while idle, a dropped connection) would
 // otherwise hold its in-flight lock forever and silently stop new messages.
 const FETCH_TIMEOUT_MS = 10_000;
+const META_FAILS_BEFORE_ERROR = 3;
 // focus / visible / online can fire together — one fresh sync covers them.
 const WAKE_SYNC_MIN_GAP_MS = 2_000;
 
@@ -398,6 +399,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   const [meId, setMeId] = useState<number | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const metaFailsRef = useRef(0); // ticket-meta loads failed in a row
   // Set when a request comes back 401 (2h idle / 12h session ended) — shown
   // as a banner instead of failing silently; polling stops.
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -528,6 +530,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     return getJson(`/api/tickets/${ticketId}?messages=none`)
       .then((data) => {
         if (!data) return;
+        metaFailsRef.current = 0;
         setLoadError(null);
         const same = <T,>(prev: T, next: T) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
         setTicket((prev) => same(prev, data.ticket as TicketDetail));
@@ -540,7 +543,12 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
         setReadSnap((prev) => prev ?? (Number(data.myReadId) || Number(data.ticket?.staffReadMessageId) || 0));
       })
       .catch((err) => {
-        if (!isAbort(err)) setLoadError('Could not load this ticket. Try refreshing the page.');
+        if (isAbort(err)) return;
+        // One failed poll (a network blip, a request stuck behind other tabs)
+        // fixes itself on the next one 4s later: only say so after
+        // META_FAILS_BEFORE_ERROR failures in a row.
+        metaFailsRef.current += 1;
+        if (metaFailsRef.current >= META_FAILS_BEFORE_ERROR) setLoadError('Could not load this ticket. Try refreshing the page.');
       });
   }, [getJson, ticketId]);
 
