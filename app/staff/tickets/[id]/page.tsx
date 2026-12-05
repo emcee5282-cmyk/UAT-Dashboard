@@ -56,6 +56,7 @@ import {
   Reply,
 } from 'lucide-react';
 import { formatAmount } from '@/app/lib/leaderRequests';
+import { clampScale, fitScale, VIEWER_MARGIN, zoomRange } from '@/app/lib/imageFit';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { useTheme } from '@/app/components/ThemeProvider';
@@ -1724,7 +1725,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
           }}
         />
       )}
-      {viewer && <ImageViewer viewer={viewer} onClose={() => setViewer(null)} onToast={setToast} />}
+      {viewer && <ImageViewer key={viewer.url} viewer={viewer} onClose={() => setViewer(null)} onToast={setToast} />}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
@@ -2297,9 +2298,21 @@ function NotesCard({ ticketId, notes, meId, onNotes }: { ticketId: number; notes
 
 // Full-screen image viewer. No delete anywhere — messages are a permanent
 // record (the API rejects deletes too).
+// Opens at "fit": the whole image visible, centred, never above 100% (small
+// images stay actual size). Zoom goes from fit to 300% (buttons, slider,
+// Ctrl/⌘ + wheel or trackpad pinch, anchored at the pointer); when the image
+// is bigger than the screen it scrolls / drags to pan. "Fit" button or a
+// double-click goes back to fit (double-click at fit → 100%).
 function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClose: () => void; onToast: (t: ToastState) => void }) {
-  const [zoom, setZoom] = useState(100);
   const [rotation, setRotation] = useState(0);
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [box, setBox] = useState<{ w: number; h: number } | null>(null);
+  const [scale, setScale] = useState<number | null>(null); // null = fit (follows window size / rotation)
+  const stageRef = useRef<HTMLDivElement>(null);
+  // Where to keep still while zooming: a point of the content (as a fraction of
+  // its size) that should stay under the same spot of the stage.
+  const anchorRef = useRef<{ fx: number; fy: number; sx: number; sy: number } | null>(null);
+  const dragRef = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2308,6 +2321,72 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => setBox({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const turned = rotation % 180 !== 0;
+  const fit = natural && box ? fitScale(natural, box, turned) : 1;
+  const { min: minScale, max: maxScale } = zoomRange(fit);
+  const s = scale == null ? fit : clampScale(scale, fit);
+  const atFit = Math.abs(s - fit) < 0.0005;
+
+  // On-screen sizes: the image itself, its rotated bounding box, and the
+  // scrollable content (at least the stage, plus a margin around the image).
+  const dw = natural ? natural.w * s : 0;
+  const dh = natural ? natural.h * s : 0;
+  const bw = turned ? dh : dw;
+  const bh = turned ? dw : dh;
+  const cw = Math.max(bw + VIEWER_MARGIN * 2, box?.w ?? 0);
+  const ch = Math.max(bh + VIEWER_MARGIN * 2, box?.h ?? 0);
+
+  function zoomTo(next: number | null, at?: { x: number; y: number }) {
+    const el = stageRef.current;
+    if (el) {
+      const r = el.getBoundingClientRect();
+      const sx = at ? at.x - r.left : el.clientWidth / 2;
+      const sy = at ? at.y - r.top : el.clientHeight / 2;
+      anchorRef.current = { fx: (el.scrollLeft + sx) / el.scrollWidth, fy: (el.scrollTop + sy) / el.scrollHeight, sx, sy };
+    }
+    if (next != null && next <= fit * 1.001) next = null; // reaching fit = back to following fit
+    setScale(next == null ? null : Math.min(maxScale, next));
+  }
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    const a = anchorRef.current;
+    if (!el || !a) return;
+    anchorRef.current = null;
+    el.scrollLeft = a.fx * el.scrollWidth - a.sx;
+    el.scrollTop = a.fy * el.scrollHeight - a.sy;
+  }, [s]);
+
+  // Ctrl/⌘ + wheel (and trackpad pinch, which arrives as one) zooms; a plain
+  // wheel scrolls. Non-passive so the page itself doesn't zoom.
+  const zoomRef = useRef(zoomTo);
+  const sRef = useRef(s);
+  useLayoutEffect(() => {
+    zoomRef.current = zoomTo;
+    sRef.current = s;
+  });
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      zoomRef.current(sRef.current * Math.exp(-e.deltaY * 0.0025), { x: e.clientX, y: e.clientY });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   async function copyImage() {
     try {
@@ -2329,7 +2408,9 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
     }
   }
 
-  const btn = 'tkd-v grid h-10 w-10 place-items-center rounded-[10px] text-[#E5E7EB]';
+  const canPan = bw > (box?.w ?? 0) || bh > (box?.h ?? 0);
+  const btn = 'tkd-v grid h-10 w-10 place-items-center rounded-[10px] text-[#E5E7EB] disabled:opacity-40';
+  const pct = (v: number) => Math.round(v * 100);
   if (typeof document === 'undefined') return null;
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label="Image viewer" className="tkd-viewer fixed inset-0 z-[100] flex flex-col bg-[rgba(8,10,14,0.88)]" onClick={onClose}>
@@ -2350,28 +2431,57 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
         <a href={viewer.url} download aria-label="Download" title="Download" className={btn}>
           <Download size={18} />
         </a>
-        <button type="button" onClick={() => setRotation((r) => (r + 90) % 360)} aria-label="Rotate" title="Rotate" className={btn}>
+        <button
+          type="button"
+          onClick={() => {
+            setRotation((r) => (r + 90) % 360);
+            setScale(null); // a turned image gets its own fit
+          }}
+          aria-label="Rotate"
+          title="Rotate"
+          className={btn}
+        >
           <RotateCw size={18} />
         </button>
-        <button type="button" onClick={() => setZoom((z) => Math.max(100, z - 25))} aria-label="Zoom out" title="Zoom out" className={btn}>
+        <button type="button" onClick={() => zoomTo(s / 1.25)} disabled={atFit} aria-label="Zoom out" title="Zoom out" className={btn}>
           <ZoomOut size={18} />
         </button>
-        <button type="button" onClick={() => setZoom((z) => Math.min(300, z + 25))} aria-label="Zoom in" title="Zoom in" className={btn}>
+        <button type="button" onClick={() => zoomTo(s * 1.25)} disabled={s >= maxScale - 0.0005} aria-label="Zoom in" title="Zoom in" className={btn}>
           <ZoomIn size={18} />
         </button>
         <button type="button" onClick={onClose} aria-label="Close" title="Close" className={btn}>
           <X size={20} />
         </button>
       </div>
-      <div className="grid min-h-0 flex-1 place-items-center overflow-hidden p-3">
-        {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image */}
-        <img
-          src={viewer.url}
-          alt={viewer.caption || 'Image'}
-          onClick={(e) => e.stopPropagation()}
-          className="max-h-full max-w-full object-contain transition-transform duration-150"
-          style={{ transform: `rotate(${rotation}deg) scale(${zoom / 100})` }}
-        />
+      <div ref={stageRef} className="tkd-stage min-h-0 flex-1 overflow-auto">
+        <div className="relative" style={{ width: cw, height: ch }}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image */}
+          <img
+            src={viewer.url}
+            alt={viewer.caption || 'Image'}
+            draggable={false}
+            onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => (atFit ? zoomTo(Math.max(1, fit * 1.0001), { x: e.clientX, y: e.clientY }) : zoomTo(null))}
+            onPointerDown={(e) => {
+              const el = stageRef.current;
+              if (!el || !canPan || e.button !== 0) return;
+              dragRef.current = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const d = dragRef.current;
+              const el = stageRef.current;
+              if (!d || !el) return;
+              el.scrollLeft = d.left - (e.clientX - d.x);
+              el.scrollTop = d.top - (e.clientY - d.y);
+            }}
+            onPointerUp={() => (dragRef.current = null)}
+            onPointerCancel={() => (dragRef.current = null)}
+            className={`absolute left-1/2 top-1/2 max-w-none select-none ${natural ? '' : 'invisible'} ${canPan ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            style={natural ? { width: dw, height: dh, transform: `translate(-50%, -50%) rotate(${rotation}deg)` } : undefined}
+          />
+        </div>
       </div>
       <div className="flex shrink-0 flex-col items-center gap-3 px-4 pb-[22px] pt-2" onClick={(e) => e.stopPropagation()}>
         {viewer.caption && <div className="max-w-[640px] whitespace-pre-wrap text-center text-[14px] text-[#E5E7EB]">{viewer.caption}</div>}
@@ -2380,9 +2490,21 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
           <label htmlFor="tkd-zoom" className="sr-only">
             Zoom
           </label>
-          <input id="tkd-zoom" type="range" min={100} max={300} step={10} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} className="w-40 accent-white" />
+          <input
+            id="tkd-zoom"
+            type="range"
+            min={pct(minScale)}
+            max={pct(maxScale)}
+            step={1}
+            value={pct(s)}
+            onChange={(e) => zoomTo(Number(e.target.value) / 100)}
+            className="w-40 accent-white"
+          />
           <ZoomIn size={16} aria-hidden />
-          <span className="min-w-[38px] text-right text-[12px] tabular-nums">{zoom}%</span>
+          <span className="min-w-[38px] text-right text-[12px] tabular-nums">{pct(s)}%</span>
+          <button type="button" onClick={() => zoomTo(null)} disabled={atFit} title="Fit to screen (or double-click the image)" className="rounded-[8px] px-2 py-1 text-[12px] font-semibold text-[#E5E7EB] hover:bg-white/10 disabled:opacity-40">
+            Fit
+          </button>
         </div>
       </div>
     </div>,

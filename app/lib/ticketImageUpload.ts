@@ -11,7 +11,7 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 // server's 5MB cap applies to what is actually uploaded.
 const MAX_PICK_BYTES = 25 * 1024 * 1024;
 
-const COMPRESS_MAX_PX = 1600;
+const COMPRESS_MAX_PX = 1920;
 const COMPRESS_QUALITY = 0.8;
 const THUMB_MAX_PX = 600;
 
