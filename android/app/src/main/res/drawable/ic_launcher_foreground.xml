@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 108dp adaptive foreground; artwork kept inside the 66dp safe zone so
+     circle/squircle masks never clip it. Same notepad as the login page. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- page -->
+    <path
+        android:fillColor="#FCD34D"
+        android:pathData="M39,29 H69 A5,5 0 0 1 74,34 V74 A5,5 0 0 1 69,79 H39 A5,5 0 0 1 34,74 V34 A5,5 0 0 1 39,29 Z" />
+    <!-- top band -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M39,29 H69 A5,5 0 0 1 74,34 V39 H34 V34 A5,5 0 0 1 39,29 Z" />
+    <!-- ruled lines -->
+    <path
+        android:strokeColor="#B45309"
+        android:strokeAlpha="0.55"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:pathData="M41,49 H67 M41,58 H67 M41,67 H59" />
+</vector>
