@@ -22,6 +22,7 @@
     </queries>
 
     <application
+        android:name=".NotesApp"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
@@ -43,6 +44,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Swiped from recents → end the server session at once (best effort). -->
+        <service
+            android:name=".LogoutOnRemoveService"
+            android:exported="false"
+            android:stopWithTask="false" />
 
         <!-- Hands the camera app a file to write the photo into (plain Java
              stand-in for androidx FileProvider; no extra libraries). -->

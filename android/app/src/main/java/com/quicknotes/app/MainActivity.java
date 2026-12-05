@@ -5,10 +5,16 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
@@ -17,10 +23,14 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.net.http.SslError;
 import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONTokener;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -28,16 +38,24 @@ import java.util.List;
 
 /**
  * "Notes": a full-screen WebView on the leader agent app (BuildConfig.APP_URL,
- * /tickets). The site owns login and sessions (1h hard / 10 min idle for
- * this app, enforced server-side); the app only keeps its cookie jar.
+ * /tickets). The site owns login and sessions (1h hard / 5 min idle for
+ * this app, enforced server-side). The app adds: no JavaScript while in the
+ * background, logout after 5 minutes away, a wiped cookie jar on every new
+ * process (swiped from recents), and bars coloured like the page.
  */
 public class MainActivity extends Activity {
     private static final int REQ_FILE = 41;
+    private static final String LOGIN_EXPIRED_PATH = "/login?expired=1";
 
     private WebView web;
+    private View root;
     private View offline;
     private boolean loadFailed;
     private String failedUrl;
+    /** Keep the WebView hidden until a /login page has loaded (logout in progress). */
+    private boolean holdForLogin;
+    /** onResume right after onCreate: onCreate already judged the session. */
+    private boolean justCreated;
 
     private Downloads downloads;
     private ValueCallback<Uri[]> fileCallback;
@@ -49,9 +67,12 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        root = findViewById(R.id.root);
         web = findViewById(R.id.web);
+        applyBars(lastBarColors()); // the page's colours from last time, until it reports again
         offline = findViewById(R.id.offline);
         findViewById(R.id.retry).setOnClickListener(v -> retry());
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true); // debug builds only (emulator tests)
 
         // No Android autofill / password saving anywhere in the app.
         getWindow().getDecorView().setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
@@ -70,6 +91,7 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(true);
         // How the site recognises the app (Notes login page, app session rules).
         s.setUserAgentString(s.getUserAgentString() + " NotesApp/" + BuildConfig.VERSION_NAME);
+        NotesApp.userAgent = s.getUserAgentString();
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -85,7 +107,7 @@ public class MainActivity extends Activity {
         web.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) -> {
             Uri u = Uri.parse(url);
             String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
-            if (scheme.equals("https") && isOwnHost(u)) {
+            if (scheme.equals(BuildConfig.SITE_SCHEME) && isOwnHost(u)) {
                 downloads.enqueue(url, s.getUserAgentString(), contentDisposition, mimeType, length);
             } else if (scheme.equals("blob") || scheme.equals("data")) {
                 // A blob: URL carries no real name (guessFileName gives "….bin",
@@ -97,8 +119,208 @@ public class MainActivity extends Activity {
             }
         });
 
-        if (savedInstanceState != null) web.restoreState(savedInstanceState);
-        if (web.getUrl() == null) web.loadUrl(BuildConfig.APP_URL);
+        justCreated = true;
+        if (NotesApp.freshProcess) {
+            // New process = swiped from recents (or killed): never reuse the
+            // old login. Saved page state is dropped too.
+            NotesApp.freshProcess = false;
+            AppSession.clearStopped(this);
+            wipeSessionThenLoad(BuildConfig.APP_URL, true);
+        } else if (AppSession.consumeBackgroundTooLong(this)) {
+            // Back-button exit (process kept) and away for more than 5 minutes.
+            logoutToLogin();
+        } else {
+            if (savedInstanceState != null) web.restoreState(savedInstanceState);
+            if (web.getUrl() == null) web.loadUrl(BuildConfig.APP_URL);
+        }
+    }
+
+    // ---------- app session rules (see AppSession) ----------
+
+    /** Away too long: end the session, show only the login page. */
+    private void logoutToLogin() {
+        wipeSessionThenLoad(AppSession.siteOrigin() + LOGIN_EXPIRED_PATH, false);
+    }
+
+    /**
+     * Ends the server session (best effort, with the current cookie), clears
+     * cookies — and with wipeStorage also localStorage / IndexedDB / cache —
+     * then loads url. The WebView stays hidden until a /login page is shown,
+     * so the old page is never visible.
+     */
+    private void wipeSessionThenLoad(String url, boolean wipeStorage) {
+        holdForLogin = true;
+        web.stopLoading();
+        web.setVisibility(View.INVISIBLE);
+        AppSession.serverLogoutAsync(AppSession.currentCookie(), null);
+        if (wipeStorage) {
+            WebStorage.getInstance().deleteAllData();
+            web.clearCache(true);
+        }
+        CookieManager cm = CookieManager.getInstance();
+        cm.removeAllCookies(removed -> {
+            cm.flush();
+            web.clearHistory();
+            loadWithoutServiceWorker(url);
+        });
+    }
+
+    // ---------- no service workers in the app ----------
+    // The site registers /sw.js (agent pages) for browsers' offline page. In
+    // the WebView a service worker's own requests go out WITHOUT the app's
+    // "NotesApp/<version>" User-Agent, so a page loaded through it is the
+    // browser version (e.g. the standard login instead of the Notes one).
+    // The app has its own offline screen, so it simply keeps them off: on
+    // every page it unregisters them and makes register() a no-op, and a
+    // load after a wipe first visits the static /offline.html to drop any
+    // left from before, then navigates on.
+
+    private static final String NO_SW_JS = "(function(){var s=navigator.serviceWorker;if(!s)return;"
+            + "try{if(!s.__notesNoSw){s.__notesNoSw=1;s.register=function(){return Promise.reject(new Error('no service workers in the app'))};}}catch(e){}"
+            + "s.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister()})}).catch(function(){});})()";
+
+    /** Set while the /offline.html bootstrap is loading: where to go next. */
+    private String afterSwCleanup;
+
+    private void loadWithoutServiceWorker(String url) {
+        afterSwCleanup = url;
+        web.loadUrl(AppSession.siteOrigin() + "/offline.html");
+    }
+
+    private static String swCleanupThenGo(String next) {
+        String n = org.json.JSONObject.quote(next);
+        return "(function(){var go=function(){location.replace(" + n + ")};var s=navigator.serviceWorker;"
+                + "if(!s){go();return;}var done=false;var once=function(){if(!done){done=true;go();}};setTimeout(once,1500);"
+                + "s.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister()}))})"
+                + ".then(once,once);})()";
+    }
+
+    private void startLogoutService() {
+        try {
+            startService(new Intent(this, LogoutOnRemoveService.class));
+        } catch (RuntimeException ignored) {
+            // Background start refused: the fresh-process wipe still covers a swipe.
+        }
+    }
+
+    // ---------- status / navigation bars follow the page ----------
+    // The page's own colour at the top and bottom edge (first non-transparent
+    // background walking up from the element there), body as the fallback.
+    // Also installs a watcher once per page that reports theme changes
+    // (data-theme / class / style on <html> or <body>, prefers-color-scheme).
+
+    private static final String BARS_JS = "(function(){"
+            + "function bg(e){while(e&&e.nodeType===1){var c=getComputedStyle(e).backgroundColor;"
+            + "var m=/rgba?\\(([^)]*)\\)/.exec(c||'');if(m){var p=m[1].split(/[\\s,\\/]+/);"
+            + "if(p.length<4||parseFloat(p[3])>=0.5)return c;}e=e.parentElement;}return '';}"
+            + "var w=window.innerWidth,h=window.innerHeight,d=document;"
+            + "var b=bg(d.body)||bg(d.documentElement);"
+            + "var t=bg(d.elementFromPoint(w/2,1))||b;var n=bg(d.elementFromPoint(w/2,h-2))||b;"
+            // Flags live on the watched elements: React can swap <html>/<body>
+            // during a navigation, and the new ones need their own watcher.
+            + "if(window.NotesAppBridge){var f=function(){try{window.NotesAppBridge.barsChanged()}catch(x){}};"
+            + "var o={attributes:true,attributeFilter:['data-theme','class','style']};"
+            + "[d.documentElement,d.body].forEach(function(el){if(el&&!el.__notesBars){el.__notesBars=1;new MutationObserver(f).observe(el,o);}});"
+            + "if(!d.__notesBars){d.__notesBars=1;new MutationObserver(f).observe(d,{childList:true});}" // <html> swapped
+            + "var de=d.documentElement;if(de&&!de.__notesBarsKids){de.__notesBarsKids=1;new MutationObserver(f).observe(de,{childList:true});}" // <body> swapped
+            + "if(!window.__notesBarsMq){window.__notesBarsMq=1;"
+            + "try{window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',f)}catch(x){}}}"
+            + "return JSON.stringify([t,n,b]);})()";
+
+    private final Runnable sampleBars = this::sampleBarsNow;
+    // Again a little later: catches colour transitions and late theme scripts.
+    private final Runnable sampleBarsLate = this::sampleBarsNow;
+
+    private void sampleBarsSoon() {
+        if (web == null) return;
+        web.removeCallbacks(sampleBars);
+        web.removeCallbacks(sampleBarsLate);
+        web.postDelayed(sampleBars, 60);
+        web.postDelayed(sampleBarsLate, 500);
+    }
+
+    private void sampleBarsNow() {
+        if (web == null || holdForLogin || offline.getVisibility() == View.VISIBLE) return;
+        web.evaluateJavascript(BARS_JS, value -> {
+            int[] c = parseBars(value);
+            if (c == null) return;
+            applyBars(c);
+            rememberBarColors(c);
+        });
+    }
+
+    /** evaluateJavascript result (a JSON string holding [top, bottom, body]) → colours. */
+    private static int[] parseBars(String value) {
+        try {
+            Object o = new JSONTokener(value).nextValue();
+            if (!(o instanceof String)) return null;
+            JSONArray a = new JSONArray((String) o);
+            Integer body = BarColors.parse(a.optString(2));
+            Integer top = BarColors.parse(a.optString(0));
+            Integer bottom = BarColors.parse(a.optString(1));
+            if (body == null) body = top != null ? top : bottom;
+            if (body == null) return null;
+            return new int[] {top != null ? top : body, bottom != null ? bottom : body, body};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** [status bar, navigation bar, background behind the page]. */
+    @SuppressWarnings("deprecation")
+    private void applyBars(int[] c) {
+        Window w = getWindow();
+        w.setStatusBarColor(c[0]);
+        w.setNavigationBarColor(c[1]);
+        if (Build.VERSION.SDK_INT >= 29) {
+            w.setStatusBarContrastEnforced(false);
+            w.setNavigationBarContrastEnforced(false);
+        }
+        root.setBackgroundColor(c[2]);
+        web.setBackgroundColor(c[2]);
+        boolean lightTop = BarColors.isLight(c[0]);
+        boolean lightBottom = BarColors.isLight(c[1]);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController ic = w.getInsetsController();
+            if (ic != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                int look = (lightTop ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0)
+                        | (lightBottom ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0);
+                ic.setSystemBarsAppearance(look, mask);
+            }
+        } else {
+            View decor = w.getDecorView();
+            int flags = decor.getSystemUiVisibility()
+                    & ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            if (lightTop) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (lightBottom) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    private SharedPreferences barPrefs() {
+        return getSharedPreferences("bars", MODE_PRIVATE);
+    }
+
+    private int[] lastBarColors() {
+        SharedPreferences p = barPrefs();
+        if (!p.contains("body")) {
+            // First run: follow the phone until the page reports its colours.
+            boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            int c = night ? Color.rgb(0x0E, 0x10, 0x15) : Color.WHITE;
+            return new int[] {c, c, c};
+        }
+        return new int[] {p.getInt("top", Color.WHITE), p.getInt("bottom", Color.WHITE), p.getInt("body", Color.WHITE)};
+    }
+
+    private void rememberBarColors(int[] c) {
+        barPrefs().edit().putInt("top", c[0]).putInt("bottom", c[1]).putInt("body", c[2]).apply();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        sampleBarsSoon(); // light/dark switched (uiMode is in configChanges), rotation, etc.
     }
 
     // ---------- links: our host stays in the app, the rest go to the browser ----------
@@ -114,7 +336,7 @@ public class MainActivity extends Activity {
             Uri u = request.getUrl();
             String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
             if (isOwnHost(u)) {
-                if (scheme.equals("https")) return false; // stay in the app
+                if (scheme.equals(BuildConfig.SITE_SCHEME)) return false; // stay in the app
                 if (scheme.equals("http")) { // HTTPS only: upgrade, never load plain http
                     view.loadUrl(u.buildUpon().scheme("https").build().toString());
                     return true;
@@ -127,8 +349,29 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
-            if (!loadFailed) showWeb();
             CookieManager.getInstance().flush(); // keep the login across app restarts
+            if (afterSwCleanup != null && isOwnHost(Uri.parse(url == null ? "" : url))) {
+                // The bootstrap page: drop service workers, then go on (see loadWithoutServiceWorker).
+                String next = afterSwCleanup;
+                afterSwCleanup = null;
+                view.evaluateJavascript(swCleanupThenGo(next), null);
+                return;
+            }
+            view.evaluateJavascript(NO_SW_JS, null);
+            if (holdForLogin) {
+                // Logging out: only a login page may become visible.
+                String path = url == null ? null : Uri.parse(url).getPath();
+                if (path == null || !path.startsWith("/login")) return;
+                holdForLogin = false;
+                view.clearHistory(); // Back can't return to the old pages
+            }
+            if (!loadFailed) showWeb();
+            sampleBarsSoon();
+        }
+
+        @Override
+        public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+            sampleBarsSoon(); // in-page navigation and overlays (pushState)
         }
 
         @Override
@@ -168,9 +411,15 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 String current = web.getUrl();
                 Uri u = current == null ? null : Uri.parse(current);
-                if (u == null || !"https".equalsIgnoreCase(u.getScheme()) || !isOwnHost(u)) return;
+                if (u == null || !BuildConfig.SITE_SCHEME.equalsIgnoreCase(u.getScheme()) || !isOwnHost(u)) return;
                 downloads.saveBase64(base64, fileName, mimeType);
             });
+        }
+
+        // Called by the watcher BARS_JS installs: the page's theme may have changed.
+        @JavascriptInterface
+        public void barsChanged() {
+            runOnUiThread(MainActivity.this::sampleBarsSoon);
         }
     }
 
@@ -197,6 +446,7 @@ public class MainActivity extends Activity {
         failedUrl = url;
         web.setVisibility(View.INVISIBLE);
         offline.setVisibility(View.VISIBLE);
+        applyBars(new int[] {Color.WHITE, Color.WHITE, Color.WHITE}); // the offline screen is white
     }
 
     private void showWeb() {
@@ -207,7 +457,7 @@ public class MainActivity extends Activity {
     private void retry() {
         loadFailed = false;
         String url = failedUrl != null ? failedUrl : BuildConfig.APP_URL;
-        if (!url.startsWith("https://")) url = BuildConfig.APP_URL;
+        if (!url.startsWith(BuildConfig.SITE_SCHEME + "://")) url = BuildConfig.APP_URL;
         web.loadUrl(url);
     }
 
@@ -346,17 +596,34 @@ public class MainActivity extends Activity {
         web.saveState(out);
     }
 
+    // In the background no JavaScript runs at all (no polls, no presence
+    // pings): onPause pauses this page and every WebView timer.
+
     @Override
     protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush();
         web.onPause();
+        web.pauseTimers();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        AppSession.markStopped(this);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (justCreated) {
+            justCreated = false; // onCreate already judged this start
+        } else if (AppSession.consumeBackgroundTooLong(this)) {
+            logoutToLogin(); // hides the page before it's drawn again
+        }
+        web.resumeTimers();
         web.onResume();
+        startLogoutService();
     }
 
     @Override

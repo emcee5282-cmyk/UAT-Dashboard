@@ -36,7 +36,27 @@ Bump `appVersion` in `gradle.properties` (for example `1.0.1`). `versionCode` co
 ## What the site relies on
 
 - User-Agent ends with `NotesApp/<version>`. The site uses it to show the Notes login
-  page and to give app logins their limits (1h hard, 10 min idle, enforced on the
+  page and to give app logins their limits (1h hard, 5 min idle, enforced on the
   server). See CLAUDE.md, "Notes Android app".
 - Back button: an open overlay in the agent app (`history.state.ag`) closes first. The
   app exits only from `/tickets` or `/login`; on other pages it goes back.
+
+## Session rules in the app
+
+- In the background no JavaScript runs (`onPause`: `webView.onPause()` + `pauseTimers()`),
+  so no polls or pings keep the session alive.
+- Away for more than 5 minutes (time saved in `onStop`) → on return the app calls
+  `/api/auth/logout`, clears cookies and shows `/login?expired=1`; the old page is never shown.
+- Swiped from recents → the next start is a new process, which wipes cookies and WebView
+  storage before loading anything (`NotesApp.freshProcess`). `LogoutOnRemoveService` also ends
+  the server session at the moment of the swipe (best effort).
+- A Back-button exit keeps the process, so the 5-minute rule covers it.
+- Status and navigation bars take the page's own colour (light icons on dark bars).
+- No service workers: their requests lose the `NotesApp/` User-Agent in a WebView, so the app
+  unregisters the site's `/sw.js` (it only provides an offline page; the app has its own).
+
+## Testing on an emulator against a local site
+
+Debug builds only: `./gradlew assembleDebug -PnotesTestUrl=http://localhost:3001`, then
+`adb reverse tcp:3001 tcp:3001`. Plain http is allowed for localhost only (`src/debug`).
+Release builds always use the https site.

@@ -22,17 +22,17 @@ export const SESSION_COOKIE_NAME = 'dashboard_session';
 export const SESSION_ABSOLUTE_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const SESSION_IDLE_MS = 2 * 60 * 60 * 1000; // 2 hours
 // Logins from the "Notes" Android app (android/): 1-hour hard limit and
-// 10 minutes idle, stored on the session row at login (expires_at /
+// 5 minutes idle, stored on the session row at login (expires_at /
 // idle_ms) so the server enforces them — nothing the app reports later can
 // change them. Everyone else keeps the 12h / 2h rules above.
 export const APP_SESSION_ABSOLUTE_MS = 60 * 60 * 1000; // 1 hour
-export const APP_SESSION_IDLE_MS = 10 * 60 * 1000; // 10 minutes
+export const APP_SESSION_IDLE_MS = 5 * 60 * 1000; // 5 minutes (was 10 before 1.0.1)
 // The app's WebView appends "NotesApp/<version>" to its User-Agent.
 // Client-safe twin: app/lib/notesApp.ts.
 export { isNotesAppUserAgent } from '../notesApp';
 // lastActiveAt is only written when it's at least this stale — one UPDATE
 // per minute per session at most, not one per request. Short-idle sessions
-// use a twentieth of their idle limit (30s for the app's 10 minutes) so the
+// use a twentieth of their idle limit (15s for the app's 5 minutes) so the
 // throttle can't cut a session noticeably short.
 const TOUCH_THROTTLE_MS = 60 * 1000;
 

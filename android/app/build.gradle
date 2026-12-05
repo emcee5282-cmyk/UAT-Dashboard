@@ -38,6 +38,8 @@ android {
         // is never shown in the app.
         buildConfigField 'String', 'APP_URL', '"https://mcwpay062026.com/tickets"'
         buildConfigField 'String', 'APP_HOST', '"mcwpay062026.com"'
+        buildConfigField 'String', 'APP_ORIGIN', '"https://mcwpay062026.com"'
+        buildConfigField 'String', 'SITE_SCHEME', '"https"'
     }
 
     buildFeatures {
@@ -56,6 +58,24 @@ android {
     }
 
     buildTypes {
+        // Emulator tests against a local site: debug builds only, e.g.
+        // ./gradlew assembleDebug -PnotesTestUrl=http://localhost:3001
+        // (with `adb reverse tcp:3001 tcp:3001`). Plain http is allowed for
+        // localhost only, by src/debug's network config. Release builds
+        // always use the https site above.
+        debug {
+            def testUrl = (project.findProperty('notesTestUrl') ?: '').toString().trim()
+            if (testUrl) {
+                if (!(testUrl ==~ /https?:\/\/localhost(:\d+)?/)) {
+                    throw new GradleException("notesTestUrl must be http(s)://localhost[:port], got '${testUrl}'")
+                }
+                def u = new URI(testUrl)
+                buildConfigField 'String', 'APP_URL', "\"${testUrl}/tickets\""
+                buildConfigField 'String', 'APP_HOST', "\"${u.host}\""
+                buildConfigField 'String', 'APP_ORIGIN', "\"${testUrl}\""
+                buildConfigField 'String', 'SITE_SCHEME', "\"${u.scheme}\""
+            }
+        }
         release {
             minifyEnabled false
             signingConfig hasSigning ? signingConfigs.release : null

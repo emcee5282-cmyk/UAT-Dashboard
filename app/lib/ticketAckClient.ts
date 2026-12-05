@@ -5,7 +5,7 @@ import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 
 // Client side of POST /api/tickets/ack (see app/lib/ticketReadState.ts).
 // Receipts come only from the recipient's own client, after it rendered.
-// `background`: the agent app (leaders, incl. the Notes app's 10-minute
+// `background`: the agent app (leaders, incl. the Notes app's 5-minute
 // idle sessions) sends receipts as background requests — they fire on their
 // own whenever polling brings new messages on screen, so they must not keep
 // a session alive. Staff pages leave it off: their receipts count as

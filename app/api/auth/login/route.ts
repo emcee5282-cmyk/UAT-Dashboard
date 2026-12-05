@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
   }
 
   // Logins from the Notes Android app get its shorter limits (1h hard,
-  // 10 min idle); everyone else the site defaults (12h / 2h).
+  // 5 min idle); everyone else the site defaults (12h / 2h).
   const fromApp = isNotesAppUserAgent(request.headers.get('user-agent'));
   const { token, maxAge } = await createSession(
     user.id,
