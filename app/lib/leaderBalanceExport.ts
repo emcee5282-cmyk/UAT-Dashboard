@@ -8,6 +8,7 @@
 // on-screen order (Agent WD, highest first), plus which line(s) to include —
 // line chip All → both sheets, Cashout / Send Money → just that one.
 // Loaded on demand (dynamic import) so exceljs never weighs on the app.
+import { saveBlob } from './saveBlob';
 import ExcelJS from 'exceljs';
 import { NAVY, WHITE, styleShopRow, styleUniformRow } from './stagnantBalanceExport';
 
@@ -73,12 +74,5 @@ export function leaderBalanceExportFilename(date: Date = new Date()): string {
 export async function downloadLeaderBalanceExport(rows: BalanceExportRow[], lines: ('cashout' | 'sendmoney')[]): Promise<void> {
   const buffer = await buildLeaderBalanceWorkbook(rows, lines).xlsx.writeBuffer();
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = leaderBalanceExportFilename();
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await saveBlob(blob, leaderBalanceExportFilename());
 }

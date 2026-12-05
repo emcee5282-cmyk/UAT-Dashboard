@@ -11,23 +11,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { I, Svg } from './icons';
 import type { G } from './i18n';
+import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
+import { saveBlob } from '@/app/lib/saveBlob';
 
 export type ReplyPreview = { id: number; senderRole: 'leader' | 'staff' | 'system'; text: string; hasImage: boolean };
 
 /* ---------------- download ---------------- */
+// Downloads never count as session activity (same as polls).
 export async function downloadImage(url: string, baseName: string): Promise<void> {
-  const res = await fetch(url, { cache: 'force-cache' });
+  const res = await fetch(url, { cache: 'force-cache', headers: BACKGROUND_POLL_HEADERS });
   if (!res.ok) throw new Error('download');
   const blob = await res.blob();
   const ext = ((blob.type.split('/')[1] || 'jpg').split(';')[0] || 'jpg').replace('jpeg', 'jpg');
-  const href = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = href;
-  a.download = `${baseName}.${ext}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 10000);
+  await saveBlob(blob, `${baseName}.${ext}`);
 }
 
 /* ---------------- quote ---------------- */

@@ -3,6 +3,12 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Downloads: Android 8–9 need storage access to write to Downloads
+         (10+ use MediaStore, no permission); 13+ ask before notifying. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- No CAMERA permission on purpose: the camera is used through the
          system camera app (ACTION_IMAGE_CAPTURE), which needs none — and
          declaring it would make that intent require a runtime grant. -->

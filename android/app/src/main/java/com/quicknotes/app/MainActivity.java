@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -38,6 +39,7 @@ public class MainActivity extends Activity {
     private boolean loadFailed;
     private String failedUrl;
 
+    private Downloads downloads;
     private ValueCallback<Uri[]> fileCallback;
     private Uri cameraUri;
     private File cameraFile;
@@ -75,6 +77,23 @@ public class MainActivity extends Activity {
 
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
+
+        // Downloads (see Downloads.java): https → DownloadManager with the
+        // session cookie; files built in the page (blob:/data:) → the bridge.
+        downloads = new Downloads(this);
+        web.addJavascriptInterface(new Bridge(), "NotesAppBridge");
+        web.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) -> {
+            Uri u = Uri.parse(url);
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+            if (scheme.equals("https") && isOwnHost(u)) {
+                downloads.enqueue(url, s.getUserAgentString(), contentDisposition, mimeType);
+            } else if (scheme.equals("blob") || scheme.equals("data")) {
+                String name = Downloads.cleanName(android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType));
+                web.evaluateJavascript(blobToBridgeJs(url, name), null);
+            } else {
+                openExternally(u);
+            }
+        });
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         if (web.getUrl() == null) web.loadUrl(BuildConfig.APP_URL);
@@ -130,6 +149,40 @@ public class MainActivity extends Activity {
         } catch (ActivityNotFoundException e) {
             Toast.makeText(this, R.string.no_app, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    // ---------- downloads: JavaScript bridge ----------
+    // window.NotesAppBridge.saveFile(base64, fileName, mimeType) — called by
+    // the site's saveBlob() (app/lib/saveBlob.ts) for files it builds in the
+    // page. Honoured only while the WebView shows our own https site.
+
+    private class Bridge {
+        @JavascriptInterface
+        public void saveFile(String base64, String fileName, String mimeType) {
+            if (base64 == null || base64.length() > Downloads.MAX_BYTES / 3 * 4 + 8) return;
+            runOnUiThread(() -> {
+                String current = web.getUrl();
+                Uri u = current == null ? null : Uri.parse(current);
+                if (u == null || !"https".equalsIgnoreCase(u.getScheme()) || !isOwnHost(u)) return;
+                downloads.saveBase64(base64, fileName, mimeType);
+            });
+        }
+    }
+
+    // Fallback for a blob:/data: link the site didn't route through saveBlob():
+    // read it in the page and hand the bytes to the bridge.
+    private static String blobToBridgeJs(String url, String name) {
+        String u = org.json.JSONObject.quote(url);
+        String n = org.json.JSONObject.quote(name);
+        return "(function(){fetch(" + u + ").then(function(r){return r.blob();}).then(function(b){"
+                + "var f=new FileReader();f.onload=function(){var s=String(f.result);"
+                + "window.NotesAppBridge.saveFile(s.slice(s.indexOf(',')+1)," + n + ",b.type||'application/octet-stream');};"
+                + "f.readAsDataURL(b);});})()";
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        if (!downloads.onPermissionResult(requestCode, results)) super.onRequestPermissionsResult(requestCode, permissions, results);
     }
 
     // ---------- offline screen ----------

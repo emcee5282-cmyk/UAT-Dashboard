@@ -11,6 +11,7 @@
 // The template's own sample row (SHOP001 / 09123123132) and blank rows are
 // not counted as shops. .xlsx: every sheet with something in A–F must have
 // the header (extra info cells right of F are ignored). .csv: first line.
+import { saveBlob } from './saveBlob';
 import ExcelJS from 'exceljs';
 import { NAVY, WHITE, styleShopRow, styleUniformRow } from './stagnantBalanceExport';
 
@@ -90,14 +91,7 @@ export function newShopFileName(leaderName: string | null | undefined, at: Date 
 export async function downloadNewAccountTemplate(info: TemplateInfo, leaderName: string | null | undefined): Promise<void> {
   const buffer = await buildNewAccountTemplate(info).xlsx.writeBuffer();
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = newShopFileName(leaderName);
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await saveBlob(blob, newShopFileName(leaderName));
 }
 
 /* -------------------------------------------------------------------- check */
