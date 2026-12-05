@@ -74,10 +74,15 @@ android {
     }
 }
 
+dependencies {
+    // Unit tests only (./gradlew test) — nothing is added to the APK.
+    testImplementation 'junit:junit:4.13.2'
+}
+
 // A release build without the keystore would be unsigned (won't install,
 // can't update the old app) — stop with a clear message instead.
 tasks.configureEach { task ->
-    if (task.name == 'preReleaseBuild') {
+    if (task.name == 'packageRelease') { // the APK step only — tests still run without a keystore
         task.doFirst {
             if (!hasSigning) {
                 throw new GradleException('Release signing is not set up: copy android/keystore.properties.example to ' +

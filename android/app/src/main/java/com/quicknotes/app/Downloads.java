@@ -103,12 +103,10 @@ final class Downloads {
             toast("Download failed");
             return;
         }
-        if (bytes.length == 0 || bytes.length > MAX_BYTES) {
-            toast(bytes.length > MAX_BYTES ? "File is too large (max 25 MB)" : "Download failed");
-            return;
-        }
-        if (!contentMatches(extOf(name), bytes)) {
-            toast("This file type can't be saved");
+        String problem = validate(name, bytes);
+        if (problem != null) {
+            toast(problem.equals(TOO_LARGE) ? "File is too large (max 25 MB)"
+                    : problem.equals(BAD_TYPE) ? "This file type can't be saved" : "Download failed");
             return;
         }
         withStorage(() -> {
@@ -230,6 +228,29 @@ final class Downloads {
     }
 
     // ---------- names ----------
+
+    // ---------- checks (pure Java, unit-tested in DownloadsRulesTest) ----------
+
+    static final String EMPTY = "empty";
+    static final String TOO_LARGE = "too_large";
+    static final String BAD_TYPE = "bad_type";
+
+    /** Base64 text the bridge accepts at all: no more than MAX_BYTES once decoded. */
+    static boolean base64WithinLimit(String base64) {
+        return base64 != null && base64.length() <= MAX_BYTES / 3 * 4 + 8;
+    }
+
+    /**
+     * Why a decoded file can't be saved (EMPTY / TOO_LARGE / BAD_TYPE), or
+     * null when it can. typedName is typedName()'s result (null = bad type).
+     */
+    static String validate(String typedName, byte[] bytes) {
+        if (typedName == null) return BAD_TYPE;
+        if (bytes == null || bytes.length == 0) return EMPTY;
+        if (bytes.length > MAX_BYTES) return TOO_LARGE;
+        if (!contentMatches(extOf(typedName), bytes)) return BAD_TYPE;
+        return null;
+    }
 
     // ---------- names and types ----------
 

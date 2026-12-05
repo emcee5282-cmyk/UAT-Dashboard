@@ -161,7 +161,10 @@ public class MainActivity extends Activity {
     private class Bridge {
         @JavascriptInterface
         public void saveFile(String base64, String fileName, String mimeType) {
-            if (base64 == null || base64.length() > Downloads.MAX_BYTES / 3 * 4 + 8) return;
+            if (!Downloads.base64WithinLimit(base64)) {
+                runOnUiThread(() -> android.widget.Toast.makeText(MainActivity.this, "File is too large (max 25 MB)", android.widget.Toast.LENGTH_SHORT).show());
+                return;
+            }
             runOnUiThread(() -> {
                 String current = web.getUrl();
                 Uri u = current == null ? null : Uri.parse(current);
