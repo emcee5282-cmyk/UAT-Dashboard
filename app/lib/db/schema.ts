@@ -122,6 +122,8 @@ export const sessions = pgTable(
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     ip: text('ip'),
     userAgent: text('user_agent'),
+    // Idle timeout for this session; null = SESSION_IDLE_MS (migration 0061).
+    idleMs: integer('idle_ms'),
   },
   (t) => [index('sessions_user_id_idx').on(t.userId), uniqueIndex('sessions_token_hash_uq').on(t.tokenHash)]
 );
@@ -170,6 +172,8 @@ export const authAuditLog = pgTable(
     usernameAttempted: text('username_attempted'),
     ip: text('ip'),
     userAgent: text('user_agent'),
+    // Idle timeout for this session; null = SESSION_IDLE_MS (migration 0061).
+    idleMs: integer('idle_ms'),
     details: jsonb('details'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },

@@ -88,9 +88,15 @@ export async function proxy(request: NextRequest) {
   }
 
   if (!session) {
-    const response = isApi ? json(401, 'Unauthorized') : NextResponse.redirect(new URL('/login', request.url));
-    // Drop a dead (expired/idle/revoked) cookie so the browser stops sending it.
-    if (request.cookies.has(SESSION_COOKIE_NAME)) response.cookies.delete(SESSION_COOKIE_NAME);
+    // A cookie that no longer maps to a live session (idle / hard limit /
+    // revoked) gets the "Session expired" note on the login page; no
+    // cookie at all is a plain sign-in.
+    const hadCookie = request.cookies.has(SESSION_COOKIE_NAME);
+    const response = isApi
+      ? json(401, 'Unauthorized')
+      : NextResponse.redirect(new URL(hadCookie ? '/login?expired=1' : '/login', request.url));
+    // Drop the dead cookie so the browser stops sending it.
+    if (hadCookie) response.cookies.delete(SESSION_COOKIE_NAME);
     return response;
   }
 

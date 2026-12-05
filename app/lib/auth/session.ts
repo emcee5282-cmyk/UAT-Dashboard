@@ -21,8 +21,19 @@ export const SESSION_COOKIE_NAME = 'dashboard_session';
 
 export const SESSION_ABSOLUTE_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const SESSION_IDLE_MS = 2 * 60 * 60 * 1000; // 2 hours
+// Logins from the "Notes" Android app (android/): 1-hour hard limit and
+// 10 minutes idle, stored on the session row at login (expires_at /
+// idle_ms) so the server enforces them — nothing the app reports later can
+// change them. Everyone else keeps the 12h / 2h rules above.
+export const APP_SESSION_ABSOLUTE_MS = 60 * 60 * 1000; // 1 hour
+export const APP_SESSION_IDLE_MS = 10 * 60 * 1000; // 10 minutes
+// The app's WebView appends "NotesApp/<version>" to its User-Agent.
+// Client-safe twin: app/lib/notesApp.ts.
+export { isNotesAppUserAgent } from '../notesApp';
 // lastActiveAt is only written when it's at least this stale — one UPDATE
-// per minute per session at most, not one per request.
+// per minute per session at most, not one per request. Short-idle sessions
+// use a twentieth of their idle limit (30s for the app's 10 minutes) so the
+// throttle can't cut a session noticeably short.
 const TOUCH_THROTTLE_MS = 60 * 1000;
 
 // Background polls don't count as activity (see backgroundPoll.ts).
@@ -61,20 +72,26 @@ export function sessionCookieOptions(maxAgeSeconds = SESSION_ABSOLUTE_MS / 1000)
 
 export async function createSession(
   userId: number,
-  meta: { ip: string | null; userAgent: string | null }
+  meta: { ip: string | null; userAgent: string | null },
+  limits: { absoluteMs?: number; idleMs?: number } = {}
 ): Promise<{ token: string; maxAge: number }> {
   const token = randomBytes(32).toString('base64url');
   const now = Date.now();
+  const absoluteMs = limits.absoluteMs ?? SESSION_ABSOLUTE_MS;
   await getDb()
     .insert(sessions)
     .values({
       userId,
       tokenHash: hashToken(token),
-      expiresAt: new Date(now + SESSION_ABSOLUTE_MS),
+      expiresAt: new Date(now + absoluteMs),
       lastActiveAt: new Date(now),
       ip: meta.ip,
       userAgent: meta.userAgent?.slice(0, 300) ?? null,
+      idleMs: limits.idleMs ?? null,
     });
+  // The cookie itself always lives the site-wide 12h: the server ends a
+  // shorter session first, and a dead cookie still being sent is what lets
+  // the proxy say "Session expired" instead of showing a plain login page.
   return { token, maxAge: SESSION_ABSOLUTE_MS / 1000 };
 }
 
@@ -92,6 +109,7 @@ export async function verifySessionToken(
       sessionId: sessions.id,
       expiresAt: sessions.expiresAt,
       lastActiveAt: sessions.lastActiveAt,
+      idleMs: sessions.idleMs,
       userId: users.id,
       username: users.username,
       name: users.name,
@@ -110,13 +128,14 @@ export async function verifySessionToken(
 
   const now = Date.now();
   const expired = row.expiresAt.getTime() <= now;
-  const idle = now - row.lastActiveAt.getTime() >= SESSION_IDLE_MS;
+  const idleLimit = row.idleMs ?? SESSION_IDLE_MS;
+  const idle = now - row.lastActiveAt.getTime() >= idleLimit;
   if (expired || idle || row.status !== 'active') {
     await db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.id, row.sessionId));
     return null;
   }
 
-  if (opts.countAsActivity !== false && now - row.lastActiveAt.getTime() >= TOUCH_THROTTLE_MS) {
+  if (opts.countAsActivity !== false && now - row.lastActiveAt.getTime() >= Math.min(TOUCH_THROTTLE_MS, idleLimit / 20)) {
     await db.update(sessions).set({ lastActiveAt: new Date(now) }).where(eq(sessions.id, row.sessionId));
   }
 

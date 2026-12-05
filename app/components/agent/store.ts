@@ -7,6 +7,7 @@
 // ticket form after switching to the Tickets tab).
 import { useSyncExternalStore } from 'react';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
+import { redirectIfSessionExpired } from '@/app/lib/notesApp';
 import type { AgentShopStatus } from '@/app/lib/agentShopStatus';
 
 export type TicketStatus = 'pending' | 'ongoing' | 'settled' | 'rejected' | 'closed_no_response';
@@ -136,6 +137,7 @@ export function loadFirstPage(status: ListStatus, q: string, signal?: AbortSigna
   const key = listKey(status, q);
   if (!signal && inflight.has(key)) return inflight.get(key)!;
   const p = fetch(`/api/tickets?${qs({ limit: PAGE_SIZE, status, q })}`, { headers: BACKGROUND_POLL_HEADERS, cache: 'no-store', signal })
+    .then(redirectIfSessionExpired)
     .then((r) => (r.ok ? (r.json() as Promise<PageResp>) : Promise.reject(new Error('http'))))
     .then((raw) => {
       const d = raw.serverTime ? raw : fromUnpaged(raw, status, q);
@@ -157,6 +159,7 @@ export function loadNextPage(status: ListStatus, q: string): Promise<void> {
   if (!cur?.rows || !cur.next || cur.loadingMore) return Promise.resolve();
   setLists((l) => l.set(key, { ...cur, loadingMore: true }));
   return fetch(`/api/tickets?${qs({ limit: PAGE_SIZE, status, q, cursor: cur.next })}`, { headers: BACKGROUND_POLL_HEADERS, cache: 'no-store' })
+    .then(redirectIfSessionExpired)
     .then((r) => (r.ok ? (r.json() as Promise<PageResp>) : Promise.reject()))
     .then((d) =>
       setLists((l) => {
@@ -179,6 +182,7 @@ export function pollTicketChanges(): Promise<void> {
   if (polling) return Promise.resolve();
   polling = true;
   return fetch(`/api/tickets?${qs({ since, limit: 100 })}`, { headers: BACKGROUND_POLL_HEADERS, cache: 'no-store' })
+    .then(redirectIfSessionExpired)
     .then((r) => (r.ok ? (r.json() as Promise<PageResp>) : Promise.reject()))
     .then((d) => {
       since = d.serverTime;

@@ -1,6 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyCredentials } from '@/app/lib/auth/credentials';
-import { createSession, revokeSessionToken, sessionCookieOptions, verifySessionToken, SESSION_COOKIE_NAME } from '@/app/lib/auth/session';
+import {
+  APP_SESSION_ABSOLUTE_MS,
+  APP_SESSION_IDLE_MS,
+  createSession,
+  isNotesAppUserAgent,
+  revokeSessionToken,
+  sessionCookieOptions,
+  verifySessionToken,
+  SESSION_COOKIE_NAME,
+} from '@/app/lib/auth/session';
 import { IP_BLOCKED_MESSAGE, ipExempt, staffIpAllowed, visitorIp } from '@/app/lib/auth/ipAccess';
 import { logAudit, requestMeta } from '@/app/lib/auth/audit';
 import { homePathFor } from '@/app/lib/auth/permissions';
@@ -33,7 +42,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: GENERIC_ERROR }, { status: 401 });
   }
 
-  const { token, maxAge } = await createSession(user.id, meta);
+  // Logins from the Notes Android app get its shorter limits (1h hard,
+  // 10 min idle); everyone else the site defaults (12h / 2h).
+  const fromApp = isNotesAppUserAgent(request.headers.get('user-agent'));
+  const { token, maxAge } = await createSession(
+    user.id,
+    meta,
+    fromApp ? { absoluteMs: APP_SESSION_ABSOLUTE_MS, idleMs: APP_SESSION_IDLE_MS } : {}
+  );
   // Landing page = first page this role can view (role permissions live in the DB).
   const fresh = await verifySessionToken(token);
 

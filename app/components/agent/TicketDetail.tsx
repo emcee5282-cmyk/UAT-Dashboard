@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatTicketId } from '@/app/lib/ticketId';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
+import { redirectIfSessionExpired } from '@/app/lib/notesApp';
 import { useCan } from '@/app/lib/auth/useSession';
 import { sendTicketAcks } from '@/app/lib/ticketAckClient';
 import { postWithTimeout, prepareImage, uploadTicketImage, validateImagePick, type PreparedImage } from '@/app/lib/ticketImageUpload';
@@ -163,9 +164,12 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     if (idRef.current === tid) setThreadState(next);
   }, []);
 
+  // `userAction`: opening the ticket is a real action and counts toward the
+  // session's idle timer; every poll / catch-up is sent as background.
   const loadTicket = useCallback(
-    (tid: number, signal?: AbortSignal) =>
-      fetch(`/api/tickets/${tid}?messages=none`, { headers: BACKGROUND_POLL_HEADERS, cache: 'no-store', signal })
+    (tid: number, signal?: AbortSignal, userAction = false) =>
+      fetch(`/api/tickets/${tid}?messages=none`, { headers: userAction ? undefined : BACKGROUND_POLL_HEADERS, cache: 'no-store', signal })
+        .then(redirectIfSessionExpired)
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((d) => {
           setTicket(tid, d.ticket as Ticket);
@@ -180,6 +184,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
       const newest = have?.messages.length ? have.messages[have.messages.length - 1].id : null;
       const url = newest != null ? `/api/tickets/${tid}/messages?after_id=${newest}` : `/api/tickets/${tid}/messages?limit=${PAGE}`;
       return fetch(url, { headers: BACKGROUND_POLL_HEADERS, cache: 'no-store', signal })
+        .then(redirectIfSessionExpired)
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((d: { messages: Msg[]; has_more: boolean }) => {
           if (newest == null) setThread(tid, () => ({ messages: d.messages, hasMore: d.has_more }));
@@ -195,7 +200,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     const ctrl = new AbortController();
     acked.current = 0;
     scrollOnNext.current = true;
-    Promise.all([loadTicket(id, ctrl.signal), loadNewer(id, ctrl.signal)]).catch((e) => {
+    Promise.all([loadTicket(id, ctrl.signal, true), loadNewer(id, ctrl.signal)]).catch((e) => {
       if ((e as Error)?.name !== 'AbortError') setLoadErr(true);
     });
     const c = setInterval(() => setNow(Date.now()), 30000);

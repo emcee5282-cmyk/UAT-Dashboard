@@ -1,9 +1,12 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 
 // Client side of POST /api/tickets/ack (see app/lib/ticketReadState.ts).
 // Receipts come only from the recipient's own client, after it rendered.
+// Sent as background requests: they fire on their own whenever polling
+// brings new messages on screen, so they must not keep a session alive.
 
 export type TicketAck = { ticketId: number; delivered?: number; read?: number; opened?: number };
 
@@ -11,7 +14,7 @@ export function sendTicketAcks(acks: TicketAck[]) {
   if (acks.length === 0) return Promise.resolve();
   return fetch('/api/tickets/ack', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...BACKGROUND_POLL_HEADERS },
     body: JSON.stringify({ acks }),
     keepalive: true,
   })
