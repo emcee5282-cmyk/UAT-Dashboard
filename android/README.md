@@ -19,6 +19,15 @@ Needs JDK 17 and the Android SDK (platform 34). Point the build at the SDK with
 
 A release build without signing stops with an error and doesn't produce an unsigned APK.
 
+## Signing key
+
+- Keystore: `android/notes.jks`, alias `notes`, RSA 2048, valid until 2054 (created 2026-12-05).
+  The password is only in `android/keystore.properties`. Both files are git-ignored.
+- Certificate SHA-256: `7e:c5:12:94:b2:f5:d9:94:18:e8:15:0d:d0:70:f6:80:26:0f:7f:05:9d:8e:d2:96:e1:75:0b:1c:6d:a1:6e:2e`
+  (check a build with `apksigner verify --print-certs`).
+- **Back up `notes.jks` and `keystore.properties` somewhere safe outside this PC.** If they're lost,
+  no update can ever install over the existing app. Every leader would have to uninstall and reinstall.
+
 ## New version
 
 Bump `appVersion` in `gradle.properties` (for example `1.0.1`). `versionCode` comes from it
