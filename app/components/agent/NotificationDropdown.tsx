@@ -39,7 +39,7 @@ export function buildFeed(rows: TicketRow[] | null, now = Date.now()): Item[] {
 function markRead(items: Item[]) {
   const unread = items.filter((n) => n.unread && n.ticket.lastMessageId);
   if (!unread.length) return;
-  void sendTicketAcks(unread.map((n) => ({ ticketId: n.ticket.id, delivered: n.ticket.lastMessageId!, read: n.ticket.lastMessageId! })));
+  void sendTicketAcks(unread.map((n) => ({ ticketId: n.ticket.id, delivered: n.ticket.lastMessageId!, read: n.ticket.lastMessageId! })), { background: true });
   markTicketReadLocal(unread.map((n) => n.ticket.id));
 }
 

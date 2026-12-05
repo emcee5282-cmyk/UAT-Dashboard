@@ -86,10 +86,12 @@ public class MainActivity extends Activity {
             Uri u = Uri.parse(url);
             String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
             if (scheme.equals("https") && isOwnHost(u)) {
-                downloads.enqueue(url, s.getUserAgentString(), contentDisposition, mimeType);
+                downloads.enqueue(url, s.getUserAgentString(), contentDisposition, mimeType, length);
             } else if (scheme.equals("blob") || scheme.equals("data")) {
-                String name = Downloads.cleanName(android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType));
-                web.evaluateJavascript(blobToBridgeJs(url, name), null);
+                // A blob: URL carries no real name (guessFileName gives "….bin",
+                // which the type allowlist refuses) — send a bare name and let
+                // the blob's checked MIME type supply the extension.
+                web.evaluateJavascript(blobToBridgeJs(url, "download"), null);
             } else {
                 openExternally(u);
             }

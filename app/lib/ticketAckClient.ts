@@ -5,16 +5,19 @@ import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 
 // Client side of POST /api/tickets/ack (see app/lib/ticketReadState.ts).
 // Receipts come only from the recipient's own client, after it rendered.
-// Sent as background requests: they fire on their own whenever polling
-// brings new messages on screen, so they must not keep a session alive.
+// `background`: the agent app (leaders, incl. the Notes app's 10-minute
+// idle sessions) sends receipts as background requests — they fire on their
+// own whenever polling brings new messages on screen, so they must not keep
+// a session alive. Staff pages leave it off: their receipts count as
+// activity, as they always have.
 
 export type TicketAck = { ticketId: number; delivered?: number; read?: number; opened?: number };
 
-export function sendTicketAcks(acks: TicketAck[]) {
+export function sendTicketAcks(acks: TicketAck[], opts: { background?: boolean } = {}) {
   if (acks.length === 0) return Promise.resolve();
   return fetch('/api/tickets/ack', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...BACKGROUND_POLL_HEADERS },
+    headers: { 'Content-Type': 'application/json', ...(opts.background ? BACKGROUND_POLL_HEADERS : {}) },
     body: JSON.stringify({ acks }),
     keepalive: true,
   })
@@ -38,7 +41,7 @@ export function useListDeliveredAck(rows: { id: number; lastMessageId?: number |
           acks.push({ ticketId: r.id, delivered: id });
         }
       }
-      void sendTicketAcks(acks);
+      void sendTicketAcks(acks, { background: true }); // agent app only
     };
     // After paint — "rendered", not just fetched.
     const raf = requestAnimationFrame(send);

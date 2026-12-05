@@ -18,13 +18,16 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.CookieManager;
-import android.webkit.MimeTypeMap;
+
 import android.webkit.URLUtil;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Everything that lands a file in Downloads.
@@ -57,15 +60,23 @@ final class Downloads {
 
     // ---------- 1. server downloads ----------
 
-    void enqueue(String url, String userAgent, String contentDisposition, String mimeType) {
+    void enqueue(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
+        final String name = typedName(URLUtil.guessFileName(url, contentDisposition, mimeType), mimeType);
+        if (name == null) {
+            toast("This file type can't be saved");
+            return;
+        }
+        if (contentLength > MAX_BYTES) {
+            toast("File is too large (max 25 MB)");
+            return;
+        }
         withStorage(() -> {
-            String name = cleanName(URLUtil.guessFileName(url, contentDisposition, mimeType));
             DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
             String cookie = CookieManager.getInstance().getCookie(url);
             if (cookie != null) r.addRequestHeader("Cookie", cookie);
             r.addRequestHeader("User-Agent", userAgent);
             r.addRequestHeader("x-background-poll", "1");
-            if (mimeType != null && !mimeType.isEmpty()) r.setMimeType(mimeType);
+            r.setMimeType(ALLOWED.get(extOf(name)));
             r.setTitle(name);
             r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
@@ -78,6 +89,13 @@ final class Downloads {
     // ---------- 2. files built in the page ----------
 
     void saveBase64(String base64, String fileName, String mimeType) {
+        // Type first (cheap): only .xlsx, .csv and images are ever saved.
+        final String name = typedName(fileName, mimeType);
+        if (name == null) {
+            toast("This file type can't be saved");
+            return;
+        }
+        final String mime = ALLOWED.get(extOf(name)); // from our list, never the page's claim
         final byte[] bytes;
         try {
             bytes = Base64.decode(base64, Base64.DEFAULT);
@@ -86,11 +104,13 @@ final class Downloads {
             return;
         }
         if (bytes.length == 0 || bytes.length > MAX_BYTES) {
-            toast("Download failed");
+            toast(bytes.length > MAX_BYTES ? "File is too large (max 25 MB)" : "Download failed");
             return;
         }
-        final String mime = mimeType == null || mimeType.isEmpty() ? "application/octet-stream" : mimeType;
-        final String name = withExtension(cleanName(fileName), mime);
+        if (!contentMatches(extOf(name), bytes)) {
+            toast("This file type can't be saved");
+            return;
+        }
         withStorage(() -> {
             try {
                 Uri saved = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? saveMediaStore(name, mime, bytes) : saveLegacy(name, mime, bytes);
@@ -211,17 +231,103 @@ final class Downloads {
 
     // ---------- names ----------
 
-    static String cleanName(String name) {
-        String n = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
-        while (n.startsWith(".")) n = n.substring(1);
-        if (n.isEmpty()) n = "download";
-        return n.length() > 120 ? n.substring(n.length() - 120) : n;
+    // ---------- names and types ----------
+
+    /** The only files the app saves: extension → the MIME type it's saved as. */
+    static final Map<String, String> ALLOWED = new HashMap<>();
+    static {
+        ALLOWED.put("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        ALLOWED.put("csv", "text/csv");
+        ALLOWED.put("jpg", "image/jpeg");
+        ALLOWED.put("jpeg", "image/jpeg");
+        ALLOWED.put("png", "image/png");
+        ALLOWED.put("webp", "image/webp");
+        ALLOWED.put("gif", "image/gif");
+    }
+    private static final Map<String, String> EXT_FOR_MIME = new HashMap<>();
+    static {
+        EXT_FOR_MIME.put("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx");
+        EXT_FOR_MIME.put("text/csv", "csv");
+        EXT_FOR_MIME.put("image/jpeg", "jpg");
+        EXT_FOR_MIME.put("image/png", "png");
+        EXT_FOR_MIME.put("image/webp", "webp");
+        EXT_FOR_MIME.put("image/gif", "gif");
     }
 
-    private static String withExtension(String name, String mime) {
-        if (name.lastIndexOf('.') > 0) return name;
-        String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
-        return ext == null ? name : name + "." + ext;
+    /**
+     * Makes a file name safe: no folders ('/', '\'), no "..", no control
+     * characters or characters Android/Windows reject, no leading dots or
+     * spaces, at most 120 characters — and the extension always survives
+     * (only the part before it is shortened).
+     */
+    static String cleanName(String name) {
+        String n = name == null ? "" : name;
+        n = n.replaceAll("[\\p{Cntrl}\\u2028\\u2029\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]", ""); // incl. bidi tricks
+        n = n.replaceAll("[\\\\/:*?\"<>|]", "_");
+        n = n.replaceAll("\\.{2,}", ".");
+        n = n.trim().replaceAll("^[.\\s]+", "").replaceAll("[.\\s]+$", "");
+        if (n.isEmpty()) n = "download";
+        int dot = n.lastIndexOf('.');
+        String base = dot > 0 ? n.substring(0, dot) : n;
+        String ext = dot > 0 ? n.substring(dot) : "";
+        if (ext.length() > 10) { // not a real extension
+            base = n;
+            ext = "";
+        }
+        int room = 120 - ext.length();
+        if (base.length() > room) base = base.substring(0, room).trim();
+        if (base.isEmpty()) base = "download";
+        return base + ext;
+    }
+
+    static String extOf(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+    }
+
+    /**
+     * Cleaned name with an allowed extension, or null when the file isn't one
+     * of the allowed types. A name without an extension gets one from an
+     * allowed MIME type; any other extension is refused.
+     */
+    static String typedName(String rawName, String mimeType) {
+        String n = cleanName(rawName);
+        String ext = extOf(n);
+        if (ext.isEmpty() || !ALLOWED.containsKey(ext)) {
+            String mime = mimeType == null ? "" : mimeType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+            String fromMime = EXT_FOR_MIME.get(mime);
+            if (fromMime == null || !ext.isEmpty()) return null; // unknown type, or a disallowed extension
+            n = cleanName(n + "." + fromMime);
+        }
+        return n;
+    }
+
+    /** The bytes must really be what the extension says (file signatures). */
+    static boolean contentMatches(String ext, byte[] b) {
+        switch (ext) {
+            case "xlsx": // zip container
+                return starts(b, 0x50, 0x4B, 0x03, 0x04);
+            case "png":
+                return starts(b, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A);
+            case "jpg":
+            case "jpeg":
+                return starts(b, 0xFF, 0xD8, 0xFF);
+            case "gif":
+                return starts(b, 'G', 'I', 'F', '8');
+            case "webp":
+                return b.length >= 12 && starts(b, 'R', 'I', 'F', 'F') && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P';
+            case "csv": // plain text: no NUL bytes
+                for (int i = 0, end = Math.min(b.length, 64 * 1024); i < end; i++) if (b[i] == 0) return false;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean starts(byte[] b, int... sig) {
+        if (b.length < sig.length) return false;
+        for (int i = 0; i < sig.length; i++) if ((b[i] & 0xFF) != sig[i]) return false;
+        return true;
     }
 
     private void toast(String msg) {

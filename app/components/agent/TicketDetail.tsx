@@ -332,7 +332,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     const t = setTimeout(() => {
       if (document.visibilityState !== 'visible') return;
       acked.current = newestId;
-      void sendTicketAcks([{ ticketId: id, delivered: newestId, read: newestId }]);
+      void sendTicketAcks([{ ticketId: id, delivered: newestId, read: newestId }], { background: true });
       markTicketReadLocal([id]);
     }, 1000);
     return () => clearTimeout(t);
