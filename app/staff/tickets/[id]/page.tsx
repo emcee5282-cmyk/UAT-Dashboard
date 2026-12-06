@@ -57,6 +57,7 @@ import {
 } from 'lucide-react';
 import { formatAmount } from '@/app/lib/leaderRequests';
 import { clampScale, fitScale, VIEWER_MARGIN, zoomRange } from '@/app/lib/imageFit';
+import { albumLayout, CHAT_IMG_MAX_H, CHAT_IMG_MAX_W, groupAlbums, singleImageSize } from '@/app/lib/chatAlbum';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { useTheme } from '@/app/components/ThemeProvider';
@@ -329,7 +330,14 @@ const TKD_CSS = `
 /* jump to a quoted message */
 .tkd-jump{animation:tkdJump 1.4s ease}
 @keyframes tkdJump{0%,45%{background:rgba(51,144,236,.16);border-radius:16px}100%{background:transparent}}
-@media (prefers-reduced-motion: reduce){.tkd *,.tkd-viewer *{transition:none!important;transform:none!important}.tkd-jump{animation:none}}
+/* image viewer: native modal <dialog>, full screen, nothing behind it scrolls */
+dialog.tkd-viewer{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;color:#E5E7EB;background:rgba(8,10,14,.96);overflow:hidden;overscroll-behavior:contain}
+dialog.tkd-viewer[open]{display:flex;flex-direction:column}
+dialog.tkd-viewer::backdrop{background:transparent;overflow:hidden;overscroll-behavior:contain}
+dialog.tkd-viewer .tkd-stage{overscroll-behavior:contain}
+/* reduced motion: no transitions and no hover lift. Transforms that place things
+   (centring, rotation) stay — switching them off moved the viewer image off-centre. */
+@media (prefers-reduced-motion: reduce){.tkd *,.tkd-viewer *{transition:none!important}.tkd .tkd-img:hover{transform:none}.tkd-jump{animation:none}}
 `;
 
 const CARD = 'rounded-2xl border border-[#E7E9EE] bg-white shadow-[0_1px_2px_rgba(11,18,32,0.04)] dark:border-[#262B38] dark:bg-[#12151D] dark:shadow-none';
@@ -1168,6 +1176,13 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
         .filter((r) => r.readId >= lastSeenStaffMsg!.id)
         .sort((a, b) => new Date(a.seenAt!).getTime() - new Date(b.seenAt!).getTime())
     : [];
+  // Image-only messages sent close together → one album (never across the
+  // unread divider or the "Seen by" line).
+  const albums = groupAlbums(
+    messages,
+    (id) => divider?.id === id,
+    (id) => lastSeenStaffMsg?.id === id
+  );
 
   return (
     <div className="tkd flex h-full min-w-0 flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8">
@@ -1394,11 +1409,44 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                   {!threadLoaded && <ThreadSkeleton />}
                   {threadLoaded && messages.length === 0 && <p className="py-6 text-center text-[13px] text-muted-foreground">No messages yet. Send one below.</p>}
                   {messages.map((m, i) => {
+                    const album = albums.get(m.id);
+                    if (album === null) return null; // drawn by its album's first message
+                    const last = album ? album[album.length - 1] : m;
                     const prev = messages[i - 1];
-                    const next = messages[i + 1];
+                    const next = messages[i + (album ? album.length : 1)];
                     const showDay = !prev || dayKey(prev.createdAt) !== dayKey(m.createdAt);
-                    const sameAsNext = !!next && next.senderRole === m.senderRole && next.senderId === m.senderId && dayKey(next.createdAt) === dayKey(m.createdAt);
+                    const sameAsNext = !!next && next.senderRole === m.senderRole && next.senderId === m.senderId && dayKey(next.createdAt) === dayKey(last.createdAt);
                     const sameAsPrev = !showDay && !!prev && prev.senderRole === m.senderRole && prev.senderId === m.senderId;
+                    if (album)
+                      return (
+                        <Fragment key={m.id}>
+                          {divider?.id === m.id && (
+                            <div ref={dividerElRef} className="my-1.5 flex shrink-0 items-center gap-3" role="separator">
+                              <span className="h-px flex-1 bg-[#3390EC]/30" />
+                              <span className="rounded-full bg-[#3390EC]/10 px-3 py-1 text-[12px] font-semibold text-[#1E6FC4] dark:text-[#7DB8F2]">
+                                {divider.count === 1 ? '1 unread message' : `${divider.count} unread messages`}
+                              </span>
+                              <span className="h-px flex-1 bg-[#3390EC]/30" />
+                            </div>
+                          )}
+                          <AlbumRow
+                            members={album}
+                            localImages={localImages}
+                            showDay={showDay}
+                            firstRow={i === 0}
+                            sameAsPrev={sameAsPrev}
+                            groupEnd={!sameAsNext}
+                            receipt={last.senderRole === 'staff' ? receiptOf(last, readers) : null}
+                            leaderName={leaderName}
+                            onOpenImage={openImage}
+                            register={registerMessage}
+                            onReply={canSettle && !isFinal ? startReply : undefined}
+                          />
+                          {lastSeenStaffMsg?.id === last.id && seenBy.length > 0 && (
+                            <SeenByLine seenBy={seenBy} seenRef={seenRef} open={seenOpen} onToggle={() => setSeenOpen((v) => !v)} />
+                          )}
+                        </Fragment>
+                      );
                     return (
                       <Fragment key={m.id}>
                         {divider?.id === m.id && (
@@ -1427,42 +1475,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                           onJump={jumpTo}
                         />
                         {lastSeenStaffMsg?.id === m.id && seenBy.length > 0 && (
-                          <div ref={seenRef} className="relative mr-1.5 self-end">
-                            <button
-                              type="button"
-                              onClick={() => setSeenOpen((v) => !v)}
-                              aria-expanded={seenOpen}
-                              className="tkd-b tkd-icon flex items-center gap-1.5 rounded-full px-1.5 py-[3px] text-[11px] text-[#6B7280] dark:text-[#9AA3B2]"
-                            >
-                              Seen by {seenBy[0].name}
-                              {seenBy.length > 1 ? ` +${seenBy.length - 1}` : ''}
-                              <span className="flex">
-                                {seenBy.slice(0, 3).map((r, k) => (
-                                  <span
-                                    key={r.userId}
-                                    className={`grid h-4 w-4 place-items-center rounded-full border border-white bg-[#FFB86B] text-[7px] font-bold text-white dark:border-[#12151D] ${k ? '-ml-1' : ''}`}
-                                    aria-hidden
-                                  >
-                                    {initials(r.name)}
-                                  </span>
-                                ))}
-                              </span>
-                            </button>
-                            {seenOpen && (
-                              <div className="absolute bottom-[30px] right-0 z-20 w-[230px] rounded-xl border border-[#E7E9EE] bg-white p-1.5 shadow-[0_20px_40px_-16px_rgba(11,18,32,0.3)] dark:border-[#262B38] dark:bg-[#12151D]">
-                                <div className={`${LABEL} px-2 py-1.5`}>Seen by {seenBy.length}</div>
-                                {seenBy.map((r) => (
-                                  <div key={r.userId} className="flex items-center gap-2.5 rounded-lg px-2 py-[7px]">
-                                    <span className="grid h-7 w-7 place-items-center rounded-full bg-[#FFB86B] text-[11px] font-bold text-white" aria-hidden>
-                                      {initials(r.name)}
-                                    </span>
-                                    <span className="flex-1 truncate text-[13px] font-medium text-foreground">{r.name}</span>
-                                    <span className="text-[11px] text-[#6B7280] dark:text-[#9AA3B2]">{r.seenAt ? formatDateTime(r.seenAt) : ''}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
+                          <SeenByLine seenBy={seenBy} seenRef={seenRef} open={seenOpen} onToggle={() => setSeenOpen((v) => !v)} />
                         )}
                       </Fragment>
                     );
@@ -1742,20 +1755,154 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
 // Image box sizes. With the original's pixel size known (newer uploads) the
 // box is reserved up front via aspect-ratio, so nothing shifts as the lazy
 // thumbnail arrives; older images get a fixed box (object-cover).
-const IMG_ONLY_MAX_W = 300;
-const IMG_ONLY_MAX_H = 320;
-
+// Telegram style: the whole image inside a 260 × 320 box (app/lib/chatAlbum.ts).
 function imageOnlyStyle(m: Message): React.CSSProperties {
-  if (m.imageWidth && m.imageHeight) {
-    const scale = Math.min(1, IMG_ONLY_MAX_W / m.imageWidth, IMG_ONLY_MAX_H / m.imageHeight);
-    return { width: Math.round(m.imageWidth * scale), aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxWidth: '60vw' };
-  }
-  return { width: 240, height: 180, maxWidth: '60vw' };
+  const { w, h } = singleImageSize(m.imageWidth, m.imageHeight);
+  if (m.imageWidth && m.imageHeight) return { width: w, aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxWidth: '60vw' };
+  return { width: w, height: h, maxWidth: '60vw' };
 }
 
 function captionImageStyle(m: Message): React.CSSProperties {
-  if (m.imageWidth && m.imageHeight) return { aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxHeight: IMG_ONLY_MAX_H };
+  if (m.imageWidth && m.imageHeight) return { aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxHeight: CHAT_IMG_MAX_H };
   return { height: 180 };
+}
+
+// "Seen by <name> +n" under our latest seen message, with the reader list.
+function SeenByLine({ seenBy, seenRef, open, onToggle }: { seenBy: Reader[]; seenRef: React.RefObject<HTMLDivElement | null>; open: boolean; onToggle: () => void }) {
+  return (
+    <div ref={seenRef} className="relative mr-1.5 self-end">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="tkd-b tkd-icon flex items-center gap-1.5 rounded-full px-1.5 py-[3px] text-[11px] text-[#6B7280] dark:text-[#9AA3B2]"
+      >
+        Seen by {seenBy[0].name}
+        {seenBy.length > 1 ? ` +${seenBy.length - 1}` : ''}
+        <span className="flex">
+          {seenBy.slice(0, 3).map((r, k) => (
+            <span
+              key={r.userId}
+              className={`grid h-4 w-4 place-items-center rounded-full border border-white bg-[#FFB86B] text-[7px] font-bold text-white dark:border-[#12151D] ${k ? '-ml-1' : ''}`}
+              aria-hidden
+            >
+              {initials(r.name)}
+            </span>
+          ))}
+        </span>
+      </button>
+      {open && (
+        <div className="absolute bottom-[30px] right-0 z-20 w-[230px] rounded-xl border border-[#E7E9EE] bg-white p-1.5 shadow-[0_20px_40px_-16px_rgba(11,18,32,0.3)] dark:border-[#262B38] dark:bg-[#12151D]">
+          <div className={`${LABEL} px-2 py-1.5`}>Seen by {seenBy.length}</div>
+          {seenBy.map((r) => (
+            <div key={r.userId} className="flex items-center gap-2.5 rounded-lg px-2 py-[7px]">
+              <span className="grid h-7 w-7 place-items-center rounded-full bg-[#FFB86B] text-[11px] font-bold text-white" aria-hidden>
+                {initials(r.name)}
+              </span>
+              <span className="flex-1 truncate text-[13px] font-medium text-foreground">{r.name}</span>
+              <span className="text-[11px] text-[#6B7280] dark:text-[#9AA3B2]">{r.seenAt ? formatDateTime(r.seenAt) : ''}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Several image-only messages sent together: one Telegram-style album
+// (justified rows, 2px gaps, 12px outer corners), the last one's time and
+// ticks on the bottom-right image. Each image is still its own message
+// (registered for read receipts / jump-to), and opens the viewer.
+function AlbumRow({
+  members,
+  localImages,
+  showDay,
+  firstRow,
+  sameAsPrev,
+  groupEnd,
+  receipt,
+  leaderName,
+  onOpenImage,
+  register,
+  onReply,
+}: {
+  members: Message[];
+  localImages: ReadonlyMap<number, string>;
+  showDay: boolean;
+  firstRow: boolean;
+  sameAsPrev: boolean;
+  groupEnd: boolean;
+  receipt: Receipt | null;
+  leaderName: string;
+  onOpenImage: (m: Message) => void;
+  register: (id: number, el: HTMLElement | null) => void;
+  onReply?: (m: Message) => void;
+}) {
+  const first = members[0];
+  const last = members[members.length - 1];
+  const isStaffMsg = first.senderRole === 'staff';
+  const rows = albumLayout(members.map((m) => ({ w: m.imageWidth, h: m.imageHeight })));
+  const [loaded, setLoaded] = useState<Set<number>>(() => new Set(members.filter((m) => localImages.has(m.id)).map((m) => m.id)));
+  const timeTitle = receipt ? `${RECEIPT_LABEL[receipt]} · ${formatDateTime(last.createdAt)}` : formatDateTime(last.createdAt);
+  const replyBtn = onReply ? (
+    <button
+      type="button"
+      onClick={() => onReply(last)}
+      aria-label="Reply"
+      title="Reply"
+      className="tkd-b grid h-7 w-7 shrink-0 place-items-center self-center rounded-full text-[#8A9099] opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+    >
+      <Reply size={15} />
+    </button>
+  ) : null;
+  let k = 0;
+  return (
+    <>
+      {showDay && <div className={`${PILL} ${firstRow ? '' : 'mt-2'}`}>{dayLabel(first.createdAt)}</div>}
+      <div className={`group flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+        {isStaffMsg && replyBtn}
+        {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
+        <div className="relative flex max-w-[60vw] flex-col gap-[2px] overflow-hidden rounded-[12px]" style={{ width: CHAT_IMG_MAX_W }} role="group" aria-label={`${members.length} images`}>
+          {rows.map((row, r) => (
+            <div key={r} className="flex gap-[2px]" style={{ height: row.h }}>
+              {row.cells.map((cell) => {
+                const m = members[k++];
+                const src = localImages.get(m.id) ?? m.thumbUrl ?? m.attachmentUrl ?? undefined;
+                const ok = loaded.has(m.id);
+                return (
+                  <button
+                    key={m.id}
+                    ref={(el) => register(m.id, el)}
+                    type="button"
+                    onClick={() => onOpenImage(m)}
+                    aria-label="Open image"
+                    title={formatDateTime(m.createdAt)}
+                    className={`block h-full min-w-0 cursor-zoom-in overflow-hidden bg-[#E7E9EE] dark:bg-[#1E2330] ${ok ? '' : 'animate-pulse'}`}
+                    style={{ flex: `${cell.w} 1 0` }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
+                    <img
+                      src={src}
+                      alt={m.attachmentName ?? 'Image'}
+                      loading="lazy"
+                      decoding="async"
+                      onLoad={() => setLoaded((s) => new Set(s).add(m.id))}
+                      className={`block h-full w-full object-cover transition-opacity duration-200 ${ok ? 'opacity-100' : 'opacity-0'}`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+          <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-[3px] rounded-full bg-black/50 px-[7px] py-0.5 text-[11px] text-white" title={timeTitle}>
+            {formatTime(last.createdAt)}
+            {receipt && <Ticks receipt={receipt} onImage />}
+          </span>
+        </div>
+        {!isStaffMsg && replyBtn}
+      </div>
+    </>
+  );
 }
 
 // One chat row. Memoized: props are the message object (identity kept by
@@ -1851,9 +1998,9 @@ const MessageRow = memo(function MessageRow({
           {isStaffMsg && replyBtn}
           {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
           <div className="relative">
-            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block cursor-zoom-in overflow-hidden rounded-[14px] bg-[#E7E9EE] dark:bg-[#1E2330] ${shimmer}`}>
+            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block cursor-zoom-in overflow-hidden rounded-[12px] bg-[#E7E9EE] dark:bg-[#1E2330] ${shimmer}`}>
               {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
-              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" onLoad={() => setImgLoaded(true)} style={imageOnlyStyle(m)} className={`block rounded-[14px] object-cover transition-opacity duration-200 ${imgLoaded ? 'opacity-100' : 'opacity-0'}`} />
+              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" onLoad={() => setImgLoaded(true)} style={imageOnlyStyle(m)} className={`block rounded-[12px] object-cover transition-opacity duration-200 ${imgLoaded ? 'opacity-100' : 'opacity-0'}`} />
             </button>
             <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-[3px] rounded-full bg-black/50 px-[7px] py-0.5 text-[11px] text-white" title={timeTitle}>
               {formatTime(m.createdAt)}
@@ -2321,14 +2468,14 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
   // its size) that should stay under the same spot of the stage.
   const anchorRef = useRef<{ fx: number; fy: number; sx: number; sy: number } | null>(null);
   const dragRef = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  // Native modal <dialog>: top layer, the page behind is inert, Esc / back
+  // gesture close it (the 'close' event), focus returns to the opener.
+  useLayoutEffect(() => {
+    const d = dialogRef.current;
+    if (d && !d.open) d.showModal();
+  }, []);
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -2416,13 +2563,37 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
     }
   }
 
-  const canPan = bw > (box?.w ?? 0) || bh > (box?.h ?? 0);
+  // Scroll / drag only once zoomed past fit; at fit nothing can scroll.
+  const canPan = !atFit && (cw > (box?.w ?? 0) + 0.5 || ch > (box?.h ?? 0) + 0.5);
   const btn = 'tkd-v grid h-10 w-10 place-items-center rounded-[10px] text-[#E5E7EB] disabled:opacity-40';
   const pct = (v: number) => Math.round(v * 100);
   if (typeof document === 'undefined') return null;
+  // Centred with plain pixel offsets (no translate): exact both ways, and
+  // unaffected by reduced-motion rules that switch transforms off.
+  const left = (cw - dw) / 2;
+  const top = (ch - dh) / 2;
+  // Close through the dialog itself (its close event calls onClose), so the
+  // browser hands focus back to the image that opened it.
+  const close = () => {
+    const d = dialogRef.current;
+    if (d?.open) d.close();
+    else onClose();
+  };
+  // A click on the dark area (not the image, bars or buttons) closes it.
+  const closeOnBackdrop = (e: React.MouseEvent) => {
+    if (dragRef.current?.moved) return;
+    if (e.target === e.currentTarget) close();
+  };
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-label="Image viewer" className="tkd-viewer fixed inset-0 z-[100] flex flex-col bg-[rgba(8,10,14,0.88)]" onClick={onClose}>
-      <div className="flex shrink-0 items-center gap-3 px-4 py-3" onClick={(e) => e.stopPropagation()}>
+    <dialog
+      ref={dialogRef}
+      aria-label="Image viewer"
+      // closedby="any": light dismiss where supported; Esc everywhere.
+      {...{ closedby: 'any' }}
+      onClose={onClose}
+      className="tkd-viewer"
+    >
+      <div className="flex shrink-0 items-center gap-3 px-4 py-3">
         <span
           className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-[12px] font-bold text-white ${viewer.isStaff ? 'bg-[#3390EC]' : 'bg-[linear-gradient(135deg,#FFB86B,#F0883E)]'}`}
           aria-hidden
@@ -2451,25 +2622,23 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
         >
           <RotateCw size={18} />
         </button>
-        <button type="button" onClick={() => zoomTo(s / 1.25)} disabled={atFit} aria-label="Zoom out" title="Zoom out" className={btn}>
-          <ZoomOut size={18} />
-        </button>
-        <button type="button" onClick={() => zoomTo(s * 1.25)} disabled={s >= maxScale - 0.0005} aria-label="Zoom in" title="Zoom in" className={btn}>
-          <ZoomIn size={18} />
-        </button>
-        <button type="button" onClick={onClose} aria-label="Close" title="Close" className={btn}>
+        <button type="button" onClick={close} aria-label="Close" title="Close (Esc)" className={btn} autoFocus>
           <X size={20} />
         </button>
       </div>
-      <div ref={stageRef} className="tkd-stage min-h-0 flex-1 overflow-auto">
-        <div className="relative" style={{ width: cw, height: ch }}>
+      <div
+        ref={stageRef}
+        className="tkd-stage relative min-h-0 flex-1"
+        style={{ overflow: canPan ? 'auto' : 'hidden' }}
+        onClick={closeOnBackdrop}
+      >
+        <div className="relative" style={{ width: cw, height: ch }} onClick={closeOnBackdrop}>
           {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image */}
           <img
             src={viewer.url}
             alt={viewer.caption || 'Image'}
             draggable={false}
             onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-            onClick={(e) => e.stopPropagation()}
             onDoubleClick={(e) => (atFit ? zoomTo(Math.max(1, fit * 1.0001), { x: e.clientX, y: e.clientY }) : zoomTo(null))}
             onPointerDown={(e) => {
               const el = stageRef.current;
@@ -2481,20 +2650,23 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
               const d = dragRef.current;
               const el = stageRef.current;
               if (!d || !el) return;
+              if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 3) d.moved = true;
               el.scrollLeft = d.left - (e.clientX - d.x);
               el.scrollTop = d.top - (e.clientY - d.y);
             }}
-            onPointerUp={() => (dragRef.current = null)}
+            onPointerUp={() => setTimeout(() => (dragRef.current = null))}
             onPointerCancel={() => (dragRef.current = null)}
-            className={`absolute left-1/2 top-1/2 max-w-none select-none ${natural ? '' : 'invisible'} ${canPan ? 'cursor-grab active:cursor-grabbing' : ''}`}
-            style={natural ? { width: dw, height: dh, transform: `translate(-50%, -50%) rotate(${rotation}deg)` } : undefined}
+            className={`absolute max-w-none select-none ${natural ? '' : 'invisible'} ${canPan ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            style={natural ? { left, top, width: dw, height: dh, transform: rotation ? `rotate(${rotation}deg)` : undefined } : undefined}
           />
         </div>
       </div>
-      <div className="flex shrink-0 flex-col items-center gap-3 px-4 pb-[22px] pt-2" onClick={(e) => e.stopPropagation()}>
+      <div className="flex shrink-0 flex-col items-center gap-3 px-4 pb-[22px] pt-2">
         {viewer.caption && <div className="max-w-[640px] whitespace-pre-wrap text-center text-[14px] text-[#E5E7EB]">{viewer.caption}</div>}
-        <div className="flex items-center gap-3 rounded-[14px] bg-[rgba(55,60,70,0.85)] px-4 py-2.5 text-[#E5E7EB]">
-          <ZoomOut size={16} aria-hidden />
+        <div className="flex items-center gap-1.5 rounded-[14px] bg-[rgba(55,60,70,0.85)] px-2 py-1.5 text-[#E5E7EB]">
+          <button type="button" onClick={() => zoomTo(s / 1.25)} disabled={atFit} aria-label="Zoom out" title="Zoom out" className={`${btn} h-8 w-8`}>
+            <ZoomOut size={16} />
+          </button>
           <label htmlFor="tkd-zoom" className="sr-only">
             Zoom
           </label>
@@ -2508,14 +2680,16 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
             onChange={(e) => zoomTo(Number(e.target.value) / 100)}
             className="w-40 accent-white"
           />
-          <ZoomIn size={16} aria-hidden />
+          <button type="button" onClick={() => zoomTo(s * 1.25)} disabled={s >= maxScale - 0.0005} aria-label="Zoom in" title="Zoom in" className={`${btn} h-8 w-8`}>
+            <ZoomIn size={16} />
+          </button>
           <span className="min-w-[38px] text-right text-[12px] tabular-nums">{pct(s)}%</span>
           <button type="button" onClick={() => zoomTo(null)} disabled={atFit} title="Fit to screen (or double-click the image)" className="rounded-[8px] px-2 py-1 text-[12px] font-semibold text-[#E5E7EB] hover:bg-white/10 disabled:opacity-40">
             Fit
           </button>
         </div>
       </div>
-    </div>,
+    </dialog>,
     document.body
   );
 }

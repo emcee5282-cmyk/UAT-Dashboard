@@ -166,12 +166,20 @@ export function ImageViewer({
   const [view, setView] = useState({ s: 1, x: 0, y: 0 });
   const [dragY, setDragY] = useState(0);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const gesture = useRef<{ startDist: number; startS: number; startX: number; startY: number; px: number; py: number } | null>(null);
+  const gesture = useRef<{ startDist: number; startS: number; startX: number; startY: number; px: number; py: number; mx: number; my: number; moved: boolean } | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [touching, setTouching] = useState(false); // no easing while a finger is down
   const lastTap = useRef(0);
   const viewRef = useRef(view);
   useEffect(() => {
     viewRef.current = view;
   });
+  // Gesture updates write the ref at once: a finger lifting a frame later must
+  // continue from where the image is now, not from the last render.
+  const commit = (v: { s: number; x: number; y: number }) => {
+    viewRef.current = v;
+    setView(v);
+  };
 
   // new photo → reset
   const [prevFull, setPrevFull] = useState(full);
@@ -193,24 +201,39 @@ export function ImageViewer({
     const [a, b] = [...pointers.current.values()];
     return Math.hypot(a.x - b.x, a.y - b.y);
   };
+  // Midpoint of the two fingers, relative to the stage centre (where x/y = 0).
+  const mid = () => {
+    const [a, b] = [...pointers.current.values()];
+    const r = stageRef.current?.getBoundingClientRect();
+    const cx = r ? r.left + r.width / 2 : window.innerWidth / 2;
+    const cy = r ? r.top + r.height / 2 : window.innerHeight / 2;
+    return { x: (a.x + b.x) / 2 - cx, y: (a.y + b.y) / 2 - cy };
+  };
 
   const onDown = (e: React.PointerEvent) => {
     (e.target as Element).setPointerCapture?.(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const v = viewRef.current;
-    gesture.current = { startDist: pointers.current.size === 2 ? dist() : 0, startS: v.s, startX: v.x, startY: v.y, px: e.clientX, py: e.clientY };
+    const two = pointers.current.size === 2;
+    const m = two ? mid() : { x: 0, y: 0 };
+    gesture.current = { startDist: two ? dist() : 0, startS: v.s, startX: v.x, startY: v.y, px: e.clientX, py: e.clientY, mx: m.x, my: m.y, moved: two || !!gesture.current?.moved };
+    setTouching(true);
   };
   const onMove = (e: React.PointerEvent) => {
     if (!pointers.current.has(e.pointerId) || !gesture.current) return;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const g0 = gesture.current;
     if (pointers.current.size === 2 && g0.startDist) {
+      // Pinch: zoom around the point between the fingers (it stays under them).
       const s = Math.max(1, Math.min(MAX_ZOOM, (g0.startS * dist()) / g0.startDist));
-      setView((v) => ({ ...v, s, ...(s === 1 ? { x: 0, y: 0 } : {}) }));
+      const m = mid();
+      const k = s / g0.startS;
+      commit(s === 1 ? { s: 1, x: 0, y: 0 } : { s, x: m.x - (g0.mx - g0.startX) * k, y: m.y - (g0.my - g0.startY) * k });
     } else if (pointers.current.size === 1) {
       const mx = e.clientX - g0.px;
       const my = e.clientY - g0.py;
-      if (viewRef.current.s > 1) setView((v) => ({ ...v, x: g0.startX + mx, y: g0.startY + my }));
+      if (Math.hypot(mx, my) > 10) g0.moved = true;
+      if (viewRef.current.s > 1) commit({ ...viewRef.current, x: g0.startX + mx, y: g0.startY + my });
       else setDragY(Math.max(0, my)); // swipe down to close
     }
   };
@@ -220,11 +243,12 @@ export function ImageViewer({
       // one finger left after a pinch: continue as a pan from here
       const [p] = [...pointers.current.values()];
       const v = viewRef.current;
-      gesture.current = { startDist: 0, startS: v.s, startX: v.x, startY: v.y, px: p.x, py: p.y };
+      gesture.current = { startDist: 0, startS: v.s, startX: v.x, startY: v.y, px: p.x, py: p.y, mx: 0, my: 0, moved: true };
       return;
     }
     const g0 = gesture.current;
     gesture.current = null;
+    setTouching(false);
     if (dragY > 110) {
       setDragY(0);
       onClose();
@@ -232,12 +256,19 @@ export function ImageViewer({
     }
     setDragY(0);
     // double tap: zoom in at that point / back to fit
-    const moved = g0 ? Math.hypot(e.clientX - g0.px, e.clientY - g0.py) : 99;
+    const moved = g0 ? (g0.moved ? 99 : Math.hypot(e.clientX - g0.px, e.clientY - g0.py)) : 99;
+    // A tap on the dark area around the photo closes it (Back does too).
+    if (moved < 10 && e.target === e.currentTarget && viewRef.current.s <= 1) {
+      lastTap.current = 0;
+      onClose();
+      return;
+    }
     if (moved < 10) {
       const now = Date.now();
       if (now - lastTap.current < 300) {
         lastTap.current = 0;
-        setView((v) =>
+        const v = viewRef.current;
+        commit(
           v.s > 1
             ? { s: 1, x: 0, y: 0 }
             : { s: DOUBLE_TAP_ZOOM, x: (window.innerWidth / 2 - e.clientX) * (DOUBLE_TAP_ZOOM - 1), y: (window.innerHeight / 2 - e.clientY) * (DOUBLE_TAP_ZOOM - 1) }
@@ -261,7 +292,7 @@ export function ImageViewer({
           <Svg inner={I.download} size={20} sw={2.2} join />
         </button>
       </div>
-      <div className="iv-stage" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+      <div ref={stageRef} className={`iv-stage${touching ? ' touching' : ''}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
         {thumb && !loaded && (
           // eslint-disable-next-line @next/next/no-img-element
           <img className="iv-img" src={thumb} alt="" style={{ transform }} draggable={false} />

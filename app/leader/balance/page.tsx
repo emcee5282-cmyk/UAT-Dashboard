@@ -8,7 +8,7 @@
 // - fetched once per tab open, cached in memory: reopening the tab renders
 //   from cache instantly and refreshes in the background without blanking;
 // - everything derivable is computed once per data load (sort by Agent WD,
-//   lowercase search keys, per-status chip counts, summary tiles);
+//   lowercase search keys, summary tiles);
 // - search runs over the FULL list in memory, debounced 150 ms;
 // - only 30 rows render at first; an IntersectionObserver sentinel after
 //   the last row appends the next 30 in one commit. Rows are memoized, so
@@ -33,10 +33,8 @@ type Data = { rows: Row[]; total: { companyBalance: number }; shopCount: number;
 type Line = 'all' | 'cashout' | 'send';
 type St = 'all' | AgentShopStatus;
 type Item = { row: Row; key: string; line: Exclude<Line, 'all'> };
-type Counts = Record<Line, number>;
 type Derived = {
   items: Item[]; // sorted by Agent WD, highest first
-  countsByStatus: Record<St, Counts>;
   // Summary tiles per Status filter × line chip (All / Cashout / Send Money)
   summary: Record<St, Record<Line, Summary>>;
   lastUpdate: string | null;
@@ -50,20 +48,11 @@ const STATUSES: St[] = ['all', 'active', 'disconnected', 'disabled'];
 // Whole BDT, like the design's sample figures.
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
 
-function countLines(items: Item[]): Counts {
-  const c: Counts = { all: items.length, cashout: 0, send: 0 };
-  for (const it of items) c[it.line]++;
-  return c;
-}
-
 // Once per data load.
 function derive(d: Data): Derived {
   const items: Item[] = d.rows
     .map((row) => ({ row, key: row.agentCode.toLowerCase(), line: row.product === 'cashout' ? ('cashout' as const) : ('send' as const) }))
     .sort((a, b) => b.row.agentWd - a.row.agentWd);
-  const countsByStatus = Object.fromEntries(
-    STATUSES.map((s) => [s, countLines(s === 'all' ? items : items.filter((it) => it.row.status === s))])
-  ) as Record<St, Counts>;
   // Total discrepancy = Σ Agent WD; Company balance = Σ Company; Shops = count —
   // for every Status filter × line chip, in one pass. (Status All + line All
   // equals the API's own total/shopCount, which are the same row sums.)
@@ -80,7 +69,7 @@ function derive(d: Data): Derived {
       }
     }
   }
-  return { items, countsByStatus, summary, lastUpdate: d.lastUpdate };
+  return { items, summary, lastUpdate: d.lastUpdate };
 }
 
 // Module-level: survives switching tabs (client navigation).
@@ -144,7 +133,6 @@ export default function LeaderBalancePage() {
     if (status === 'all' && !q) return data.items;
     return data.items.filter((it) => (status === 'all' || it.row.status === status) && (!q || it.key.includes(q)));
   }, [data, status, q]);
-  const counts = useMemo<Counts>(() => (!data ? { all: 0, cashout: 0, send: 0 } : q ? countLines(matched) : data.countsByStatus[status]), [data, q, matched, status]);
   const list = useMemo(() => (line === 'all' ? matched : matched.filter((it) => it.line === line)), [matched, line]);
 
   // Back to the first 30 whenever the result set's filters change (not on
@@ -179,7 +167,7 @@ export default function LeaderBalancePage() {
                 e.currentTarget.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
               }}
             >
-              <span>{g(key)}</span> <span className="count">{data ? counts[k] : ''}</span>
+              <span>{g(key)}</span>
             </button>
           ))}
         </div>
@@ -235,7 +223,8 @@ export default function LeaderBalancePage() {
           </div>
           <div className="tile">
             <span>{g('shops')}</span>
-            <b>{data ? data.summary[status][line].shops : '–'}</b>
+            {/* the selected tab + Status filter (+ search): what the tabs' counts used to show */}
+            <b>{data ? list.length : '–'}</b>
           </div>
         </div>
         <UpdatedPill lastUpdate={data?.lastUpdate ?? null} />

@@ -59,6 +59,18 @@
 .agent-app .td-msgs .m.me .swipe-ic{left:-30px}
 .agent-app .td-msgs .m .img-btn{display:block;border:0;padding:0;background:none;cursor:zoom-in}
 .agent-app .td-msgs .m .img-btn img{display:block}
+/* image-only messages, Telegram style: no bubble frame, 12px corners, the whole
+   image in a 260x320 box (sized inline), time on a dark pill over the corner */
+.agent-app .td-msgs .m.img.bare{padding:0;background:none;border-radius:12px;overflow:hidden;max-width:none}
+.agent-app .td-msgs .m.img.bare img{max-width:none;max-height:none;border-radius:0;margin:0;object-fit:cover;background:var(--fill)}
+.agent-app .td-msgs .m.img.bare .mt{position:absolute;right:7px;bottom:7px;margin:0;padding:1px 7px;border-radius:999px;
+  background:rgba(0,0,0,.5);color:#fff;font-size:11px;line-height:16px;opacity:1;pointer-events:none}
+.agent-app .td-msgs .m.img.bare.failed .mt{pointer-events:auto}
+/* album: justified rows, 2px gaps */
+.agent-app .td-msgs .m.album{display:flex;flex-direction:column;gap:2px;max-width:70vw}
+.agent-app .td-msgs .m.album .al-row{display:flex;gap:2px}
+.agent-app .td-msgs .m.album .al-cell{min-width:0;height:100%;overflow:hidden;background:var(--fill)}
+.agent-app .td-msgs .m.album .al-cell img{width:100%;height:100%;object-fit:cover}
 /* quoted message inside a bubble */
 .agent-app .m .q{display:block;width:100%;min-width:120px;text-align:left;border:0;border-left:3px solid var(--brand);border-radius:8px;
   padding:4px 8px;margin:0 0 5px;background:rgba(15,23,42,.06);font:inherit;color:inherit;cursor:pointer}
@@ -98,6 +110,7 @@
 .agent-app .iv-stage{position:relative;flex:1;overflow:hidden;touch-action:none;display:grid;place-items:center}
 .agent-app .iv-img{position:absolute;max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none;transition:transform .12s ease-out;will-change:transform}
 .agent-app .iv-img.loading{opacity:0}
+.agent-app .iv-stage.touching .iv-img{transition:none}
 /* "Unread messages" line in the chat (first unread Admin reply) */
 .agent-app .td-unread{display:flex;align-items:center;gap:10px;margin:8px 2px 2px;color:var(--brand);font-size:11.5px;font-weight:700}
 .agent-app .td-unread::before,.agent-app .td-unread::after{content:"";flex:1;height:1px;background:var(--brand);opacity:.35}
@@ -193,3 +206,10 @@
 .agent-app .type.closed small.maint{display:inline-flex;align-items:center;gap:4px;color:#B45309;font-weight:600}
 [data-theme="dark"] .agent-app .type.closed small.maint{color:#FBBF24}
 .agent-app .type.closed .lock{margin-left:auto;flex:none;color:var(--faint);display:grid;place-items:center;width:20px}
+/* ---------- Theme switch: the whole screen at once ----------
+   applyAgentTheme (theme.ts) sets html.theme-switching while data-theme flips,
+   so no element runs its own colour transition and lags behind; the change
+   itself is one View Transition crossfade of the full page. */
+html.theme-switching *,html.theme-switching *::before,html.theme-switching *::after{transition:none!important}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.22s;animation-timing-function:ease}
+@media (prefers-reduced-motion: reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}

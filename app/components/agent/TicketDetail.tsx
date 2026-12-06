@@ -27,6 +27,7 @@ import { popLayer, pushLayer } from './backStack';
 import { useAgent } from './AgentShell';
 import { ISSUES, REPLACE_REASONS, StatusBadge, isClosed, sentAt, ticketIconOf, timeOf } from './ticketDisplay';
 import { formatAmount } from '@/app/lib/leaderRequests';
+import { albumLayout, CHAT_IMG_MAX_W, groupAlbums, singleImageSize } from '@/app/lib/chatAlbum';
 import { ActionSheet, ImageViewer, OverlayScrollbar, ReplyQuote, downloadImage, useBubbleGestures, type ReplyPreview } from './ChatExtras';
 import type { G } from './i18n';
 
@@ -542,6 +543,13 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     );
   };
 
+  // Image-only messages sent close together → one album (never across the
+  // unread divider).
+  const albums = groupAlbums(
+    messages.filter((m) => m.senderRole !== 'system' || m.kind !== 'close_warning'),
+    (mid) => mid === unread.firstId
+  );
+
   // one thread row: system pill or a chat bubble
   const renderRow = (m: Msg) => {
     if (m.senderRole === 'system') {
@@ -661,20 +669,37 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
                   </div>
                 )}
                 {messages.map((m) => {
+                  const album = albums.get(m.id);
+                  if (album === null) return null; // drawn by its album's first image
                   const line =
                     m.id === unread.firstId ? (
                       <div key={`u${m.id}`} ref={dividerRef} className="td-unread">
                         <span>{g('unreadMsgs', unread.count)}</span>
                       </div>
                     ) : null;
-                  const row = renderRow(m);
+                  const row = album ? (
+                    <AgentAlbum key={`a${m.id}`} members={album} g={g} onMenu={openMenu} onOpenImage={openViewer} register={register} onImgLoad={() => {
+                      const b = bodyRef.current;
+                      if (b && atBottom.current && album.some((x) => !x.imageWidth)) b.scrollTop = b.scrollHeight;
+                    }} />
+                  ) : (
+                    renderRow(m)
+                  );
                   return line ? [line, row] : row;
                 })}
                 {outbox.map((o) => (
-                  <div key={o.key} className={`m me${o.localUrl ? ' img' : ''} ${o.status === 'failed' ? 'failed' : 'sending'}`}>
+                  <div key={o.key} className={`m me${o.localUrl ? ' img' : ''}${o.localUrl && !o.text && !o.replyTo ? ' bare' : ''} ${o.status === 'failed' ? 'failed' : 'sending'}`}>
                     {o.replyTo && <ReplyQuote r={o.replyTo} g={g} onJump={jumpTo} />}
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    {o.localUrl && <img src={o.localUrl} alt="" width={o.img?.width ?? undefined} height={o.img?.height ?? undefined} style={o.img?.width && o.img.height ? { aspectRatio: `${o.img.width} / ${o.img.height}`, height: 'auto' } : undefined} />}
+                    {o.localUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element -- local blob: preview
+                      <img
+                        src={o.localUrl}
+                        alt=""
+                        width={o.img?.width ?? undefined}
+                        height={o.img?.height ?? undefined}
+                        style={!o.text && !o.replyTo ? bareStyle(o.img?.width, o.img?.height) : o.img?.width && o.img.height ? { aspectRatio: `${o.img.width} / ${o.img.height}`, height: 'auto' } : undefined}
+                      />
+                    )}
                     {o.text}
                     <span className="mt">
                       {o.status === 'failed' ? (
@@ -857,6 +882,13 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
 // One chat bubble: swipe right to reply, long-press for the menu, tap a
 // photo to open it full screen inside the app (never a new page).
 const imgStyle = (m: Msg) => (m.imageWidth && m.imageHeight ? { aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, height: 'auto' } : undefined);
+// Image-only message: no bubble frame, the whole image in a 260 × 320 box
+// (Telegram style, app/lib/chatAlbum.ts), time on a pill over the corner.
+const isBareImage = (m: { attachmentUrl?: string | null; message?: string; replyTo?: unknown }) => !!m.attachmentUrl && !m.message && !m.replyTo;
+const bareStyle = (w: number | null | undefined, h: number | null | undefined) => {
+  const s = singleImageSize(w, h);
+  return { width: s.w, height: s.h, maxWidth: '70vw', ...(w && h ? { aspectRatio: `${w} / ${h}` } : {}) };
+};
 
 function ChatBubble({
   m,
@@ -881,6 +913,7 @@ function ChatBubble({
 }) {
   const me = m.senderRole === 'leader';
   const img = m.attachmentUrl;
+  const bare = isBareImage(m);
   const { dx, handlers, consumeClick } = useBubbleGestures({
     onReply: canReply ? () => onReply(m) : undefined,
     onLongPress: () => onMenu(m),
@@ -888,7 +921,7 @@ function ChatBubble({
   return (
     <div
       ref={(el) => register(m.id, el)}
-      className={`m ${me ? 'me' : 'ad'}${img ? ' img' : ''}${dx ? ' dragging' : ''}`}
+      className={`m ${me ? 'me' : 'ad'}${img ? ' img' : ''}${bare ? ' bare' : ''}${dx ? ' dragging' : ''}`}
       style={dx ? { transform: `translateX(${dx}px)` } : undefined}
       {...handlers}
     >
@@ -897,7 +930,7 @@ function ChatBubble({
           <Svg inner={I.reply} size={14} join />
         </span>
       )}
-      {!me && <span className="who">Admin</span>}
+      {!me && !bare && <span className="who">Admin</span>}
       {m.replyTo && <ReplyQuote r={m.replyTo} g={g} onJump={onJump} />}
       {img && (
         <button
@@ -917,7 +950,7 @@ function ChatBubble({
             draggable={false}
             width={m.imageWidth ?? undefined}
             height={m.imageHeight ?? undefined}
-            style={imgStyle(m)}
+            style={bare ? bareStyle(m.imageWidth, m.imageHeight) : imgStyle(m)}
             onLoad={onImgLoad}
           />
         </button>
@@ -925,5 +958,80 @@ function ChatBubble({
       {m.message}
       <span className="mt">{timeOf(m.createdAt)}</span>
     </div>
+  );
+}
+
+// Several image-only messages sent together: one Telegram-style album —
+// justified rows, 2px gaps, 12px outer corners, no bubble frame, the last
+// image's time on a pill. Each image is still its own message: registered
+// for receipts / jump-to, tap opens the viewer, long-press opens its menu.
+function AgentAlbum({
+  members,
+  g,
+  onMenu,
+  onOpenImage,
+  register,
+  onImgLoad,
+}: {
+  members: Msg[];
+  g: G;
+  onMenu: (m: Msg) => void;
+  onOpenImage: (m: Msg) => void;
+  register: (id: number, el: HTMLElement | null) => void;
+  onImgLoad: () => void;
+}) {
+  const me = members[0].senderRole === 'leader';
+  const rows = albumLayout(members.map((m) => ({ w: m.imageWidth, h: m.imageHeight })));
+  let k = 0;
+  return (
+    <div className={`m ${me ? 'me' : 'ad'} img bare album`} style={{ width: CHAT_IMG_MAX_W }} role="group" aria-label={`${members.length} ${g('photo')}`}>
+      {rows.map((row, r) => (
+        <div key={r} className="al-row" style={{ height: row.h }}>
+          {row.cells.map((cell) => {
+            const m = members[k++];
+            return <AlbumCell key={m.id} m={m} flex={cell.w} g={g} onMenu={onMenu} onOpenImage={onOpenImage} register={register} onImgLoad={onImgLoad} />;
+          })}
+        </div>
+      ))}
+      <span className="mt">{timeOf(members[members.length - 1].createdAt)}</span>
+    </div>
+  );
+}
+
+function AlbumCell({
+  m,
+  flex,
+  g,
+  onMenu,
+  onOpenImage,
+  register,
+  onImgLoad,
+}: {
+  m: Msg;
+  flex: number;
+  g: G;
+  onMenu: (m: Msg) => void;
+  onOpenImage: (m: Msg) => void;
+  register: (id: number, el: HTMLElement | null) => void;
+  onImgLoad: () => void;
+}) {
+  // Long-press only: a sideways swipe would move one tile out of the grid.
+  const { handlers, consumeClick } = useBubbleGestures({ onLongPress: () => onMenu(m) });
+  return (
+    <button
+      ref={(el) => register(m.id, el)}
+      type="button"
+      className="img-btn al-cell"
+      style={{ flex: `${flex} 1 0` }}
+      aria-label={g('photo')}
+      {...handlers}
+      onClick={() => {
+        if (consumeClick()) return;
+        onOpenImage(m);
+      }}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={m.thumbUrl ?? m.attachmentUrl ?? undefined} alt="" loading="lazy" draggable={false} onLoad={onImgLoad} />
+    </button>
   );
 }
