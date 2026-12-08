@@ -22,6 +22,13 @@ export async function GET(request: Request) {
       ? await getCashoutTransferQueueRows()
       : await getSendMoneyTransferQueueRows();
 
+    // ?countOnly=1 — the sidebar badge only needs the number. Same rows, same
+    // rules; just doesn't ship the whole queue (1.4 MB raw for Send Money) on
+    // every page open.
+    if (new URL(request.url).searchParams.get('countOnly') === '1') {
+      return NextResponse.json({ count: rows.length }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
     return NextResponse.json({ rows }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to fetch Transfer Queue rows';
