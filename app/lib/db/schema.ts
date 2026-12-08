@@ -1594,3 +1594,30 @@ export const estimatedBalanceWalletLinesRelations = relations(estimatedBalanceWa
   upload: one(estimatedBalanceUploads, { fields: [estimatedBalanceWalletLines.uploadId], references: [estimatedBalanceUploads.id] }),
   agent: one(agents, { fields: [estimatedBalanceWalletLines.agentId], references: [agents.id] }),
 }));
+
+// Agent app → Missing (migration 0062). Posted by the sender system via
+// /api/integrations/missing-cases; answered by the leader in the agent app.
+// Only the slip link is stored, never the file.
+export const missingCases = pgTable(
+  'missing_cases',
+  {
+    id: serial('id').primaryKey(),
+    leaderId: integer('leader_id')
+      .notNull()
+      .references(() => leaders.id),
+    shopName: text('shop_name').notNull(),
+    reference: text('reference').notNull(),
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    method: text('method').notNull(), // 'cashout' | 'sendmoney'
+    kind: text('kind').notNull(), // 'missing' | 'video'
+    proofUrl: text('proof_url').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    answerStatus: text('answer_status'), // null | 'received' | 'not_received'
+    answerReason: text('answer_reason'),
+    correctReference: text('correct_reference'),
+    remark: text('remark'),
+    answeredAt: timestamp('answered_at', { withTimezone: true }),
+    answeredBy: integer('answered_by').references(() => users.id),
+  },
+  (t) => [uniqueIndex('missing_cases_reference_uq').on(t.reference), index('missing_cases_leader_id_idx').on(t.leaderId, t.id)]
+);

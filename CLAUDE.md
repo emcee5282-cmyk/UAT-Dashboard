@@ -89,6 +89,13 @@
 - Status/navigation bars follow the PAGE colour (read with evaluateJavascript at the top/bottom edge, on page load, pushState, the page's data-theme/class changes and uiMode changes) — no theme-color meta or other website change. Emulator tests: `./gradlew assembleDebug -PnotesTestUrl=http://localhost:3001` + `adb reverse tcp:3001 tcp:3001` (debug builds only).
 - Migration 0061 is additive (nullable, no default): sessions that already exist keep NULL = 12h/2h, and the live old code is unaffected, so it's safe to apply before the deploy.
 
+## Agent app → Missing (app/leader/missing, migration 0062 `missing_cases`, `_apply-missing-cases-migration.ts`)
+- Cases come ONLY from the sender system: POST /api/integrations/missing-cases, `Authorization: Bearer <MISSING_API_KEY>` (env; unset = 500, fail closed; /api/integrations/ is in SECRET_API_PREFIXES). Body {leader, shopName, reference, amount, link (https), method cashout|sendmoney, type missing|video}, or an array ≤100. Leader = leaders.name, case-insensitive (e.g. "JAVED"). Reference unique: a repeat = 'duplicate', timer NOT restarted.
+- 2-hour answer window from the post time (server clock; page corrects for phone clock skew). Rules/reasons in app/lib/missingCases.ts, shared by server and page. Answer = one conditional UPDATE (own case, unanswered, inside window) → 409 answered / 410 expired. Answers stored here only (no callback).
+- Only the slip LINK is stored. The image/video loads in the leader's browser straight from the link, only when Slip Proof is tapped (never proxied or saved by us).
+- List = GET /api/leader/missing on open + pull-to-refresh only (oldest first, new at the bottom; 30 cards then 30 more on scroll; last 30 days). Live "N new cases" banner = GET /api/leader/missing/counts?since=<maxId> every 3 s, background request, paused while hidden.
+- Export = Balance-tab template (app/lib/missingExport.ts reuses stagnantBalanceExport helpers): Cashout / Send Money sheets, + Remaining Time for pending cases.
+
 ## Pending Balance > Stagnant Balances (app/lib/services/stagnantBalanceService.ts)
 - Send Money shops at Wallet Status "Monthly Limit Reach" (all wallets logged in + computeSendMoneyWalletStatus → 'Monthly Reach Limit') are excluded entirely — page, export, Telegram.
 - Main Reason "Locked Wallet - Reported by Member" (Edit Wallet Settings) → excluded entirely too (page, export, Telegram), filtered in getStagnantBalanceRows before postings are recorded; an unsplit Cashout line with one such wallet drops as a whole. (Was a red shop name before 2026-12-03.) Export's last column "Remarks" = "<Main Reason>: <remark>" from wallet_status_overrides (Cashout per wallet line; unsplit line takes all its wallets' notes).
