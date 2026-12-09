@@ -6,6 +6,7 @@ import {
   createSession,
   isNotesAppUserAgent,
   revokeSessionToken,
+  revokeUserSessions,
   sessionCookieOptions,
   verifySessionToken,
   SESSION_COOKIE_NAME,
@@ -60,6 +61,10 @@ export async function POST(request: NextRequest) {
     await revokeSessionToken(token, 'ip');
     return NextResponse.json({ error: IP_BLOCKED_MESSAGE, code: 'ip_blocked' }, { status: 403 });
   }
+  // One device per account: this login ends every other live session of
+  // the user (after the IP check, so a refused login never kicks anyone).
+  // Those devices land on "Logged out: signed in on another device."
+  if (fresh) await revokeUserSessions(user.id, 'other_device', fresh.sessionId);
   await logAudit({ event: 'login_success', actorUserId: user.id, targetUserId: user.id, meta });
 
   const redirectTo = user.mustChangePassword ? '/change-password' : homePathFor(fresh?.permissions);

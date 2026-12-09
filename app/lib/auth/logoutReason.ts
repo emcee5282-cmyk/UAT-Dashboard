@@ -8,10 +8,11 @@
 // shown as typed.
 //
 // Codes: idle5m / idle2h · limit1h / limit12h · away (Notes app back after
-// >5 min, set by the Android app itself) · pw · admin · off · 1 (unknown:
+// >5 min, set by the Android app itself) · pw · admin · off · device (same
+// account logged in elsewhere — one device per account) · 1 (unknown:
 // old sessions, or a reason we don't name).
 
-export type EndReason = 'idle' | 'limit' | 'logout' | 'password' | 'admin_reset' | 'deactivated' | 'ip';
+export type EndReason = 'idle' | 'limit' | 'logout' | 'password' | 'admin_reset' | 'deactivated' | 'ip' | 'other_device';
 
 export const SESSION_ENDED_HEADER = 'x-session-ended';
 export const SESSION_EXPIRED_MESSAGE = 'Session expired. Please log in again.';
@@ -34,6 +35,8 @@ export function logoutCode(reason: string | null | undefined, idleMs: number, se
       return 'admin';
     case 'deactivated':
       return 'off';
+    case 'other_device':
+      return 'device';
     default:
       return '1';
   }
@@ -57,6 +60,8 @@ export function logoutMessage(code: string | null | undefined): string | null {
       return 'Logged out: reset by admin.';
     case 'off':
       return 'Logged out: account deactivated.';
+    case 'device':
+      return 'Logged out: signed in on another device.';
     default:
       return SESSION_EXPIRED_MESSAGE;
   }
