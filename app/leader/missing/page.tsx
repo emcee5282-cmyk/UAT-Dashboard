@@ -554,7 +554,16 @@ function MissingBody({
   const visible = rows.slice(0, n);
 
   const total = rows.reduce((a, d) => a + d.amt, 0);
-  const guide = tab === 'nr' ? 'Not answered within 2 hrs. View only.' : tab === 'hist' ? 'Cases already answered.' : 'Answer within 2 hrs.';
+  const guide =
+    tab === 'nr' ? (
+      'Not answered within 2 hrs. View only.'
+    ) : tab === 'hist' ? (
+      'Cases already answered.'
+    ) : (
+      <>
+        <b>Answer before timer expires.</b> Unanswered transaction will be added to your report.
+      </>
+    );
 
   return (
     <div className="ms">
@@ -568,7 +577,7 @@ function MissingBody({
           <strong>{num(rows.length)}</strong>
         </div>
       </section>
-      <p className="ms-guide">{guide} Times in BDT.</p>
+      <p className="ms-guide">{guide}</p>
 
       <div className="ms-list">
         {rows.length ? (

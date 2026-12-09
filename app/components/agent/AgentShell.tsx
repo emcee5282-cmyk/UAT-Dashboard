@@ -24,6 +24,7 @@ import { useSession } from '@/app/lib/auth/useSession';
 import TicketDetail from './TicketDetail';
 import NewTicket from './NewTicket';
 import { usePullToRefresh } from './usePullToRefresh';
+import { useKeyboardOpen } from './useKeyboardOpen';
 
 export type AgentTab = 'tickets' | 'balance' | 'reports' | 'missing';
 
@@ -71,6 +72,7 @@ export default function AgentShell({
   const { rows } = useTickets();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrolled, setScrolled] = useState(false);
+  const keyboardOpen = useKeyboardOpen();
   const [tdId, setTdId] = useState<number | null>(null);
   const [tdOpen, setTdOpen] = useState(false);
   const [ntOpen, setNtOpen] = useState(false);
@@ -240,7 +242,7 @@ export default function AgentShell({
         </div>
 
         {canRaise && (
-          <nav className="nav">
+          <nav className={keyboardOpen ? 'nav nav-kb' : 'nav'}>
             <NavLink href={TAB_HREF.tickets} active={tab === 'tickets'} icon={I.navTickets} label={g('tickets')} />
             <NavLink href={TAB_HREF.balance} active={tab === 'balance'} icon={I.navBalance} label={g('balance')} />
             <a
