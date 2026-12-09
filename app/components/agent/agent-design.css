@@ -498,6 +498,37 @@
 .agent-app .ni-dot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--brand);margin-top:15px;visibility:hidden}
 .agent-app .ni.unread .ni-dot{visibility:visible}
 .agent-app .np-empty{padding:30px 16px;text-align:center;font-size:13px;color:var(--faint)}
+/* Bell = staff announcements (NotificationDropdown.tsx): title-only rows, full text in .ann */
+.agent-app .ni-ic.megaphone{background:var(--brand-soft);color:var(--brand)}
+.agent-app .ni.unread .ni-ic.megaphone{background:var(--surface)}
+.agent-app .ni-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:14px;font-weight:600;line-height:1.35;color:var(--ink)}
+.agent-app .ni.unread .ni-title{font-weight:700}
+.agent-app .np-empty.ann-empty{display:grid;justify-items:center;gap:4px;padding:34px 20px 30px}
+.agent-app .np-empty.ann-empty .ni-ic{margin-bottom:8px}
+.agent-app .np-empty.ann-empty b{font-size:14px;font-weight:600;color:var(--ink)}
+.agent-app .np-empty.ann-empty span:last-child{font-size:12.5px;color:var(--muted)}
+/* Announcement pop-up — ANNOUNCEMENT_POPUP_SPEC (frame 6 "Dark header, light body"): glass dialog, indigo header, X only */
+.agent-app .ann-bg{position:fixed;inset:0;z-index:92;background:rgba(18,22,40,.24);display:grid;place-items:center;padding:16px;overscroll-behavior:contain}
+.agent-app .ann{position:relative;box-sizing:border-box;width:min(420px,calc(100vw - 32px));max-height:calc(100dvh - 48px);display:flex;flex-direction:column;overflow:hidden;border-radius:20px;
+    background:rgba(255,255,255,.92);border:1px solid rgba(255,255,255,.8);box-shadow:0 10px 28px rgba(20,24,60,.12);color:#1C2030;
+    font-family:var(--font-inter),system-ui,sans-serif;animation:ann-in 280ms cubic-bezier(.2,.7,.2,1) both}
+.agent-app .ann:lang(bn){font-family:var(--font-bengali),var(--font-inter),system-ui,sans-serif}
+@supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
+  .agent-app .ann{background:rgba(255,255,255,.62);-webkit-backdrop-filter:blur(26px) saturate(160%);backdrop-filter:blur(26px) saturate(160%)}
+}
+/* dark app theme: the 62% glass over a dark page reads muddy grey, so the light body stays near-solid */
+[data-theme="dark"] .agent-app .ann{background:rgba(255,255,255,.94)}
+.agent-app .ann:focus{outline:none}
+@keyframes ann-in{from{opacity:0;translate:0 6px}to{opacity:1;translate:0 0}}
+.agent-app .ann-hd{position:relative;flex:none;min-height:72px;display:flex;align-items:center;justify-content:center;padding:12px 56px;background:#4347C9;color:#fff}
+.agent-app .ann-hd h3{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em;line-height:1.25;text-align:center;color:#fff;overflow-wrap:anywhere}
+.agent-app .ann-x{position:absolute;right:14px;top:50%;transform:translateY(-50%);width:32px;height:32px;border:0;border-radius:50%;background:rgba(255,255,255,.12);color:#E3E6F3;display:grid;place-items:center;cursor:pointer;padding:0}
+.agent-app .ann-x:focus-visible{outline:2px solid #8F93FF;outline-offset:2px}
+.agent-app .ann-body{flex:1;min-height:0;overflow-y:auto;padding:24px 26px 26px;text-align:left;font-size:15px;line-height:1.7;font-weight:400;color:#1C2030;overflow-wrap:anywhere}
+.agent-app .ann-body p{margin:0}
+.agent-app .ann-body p+p{margin-top:10px}
+.agent-app .ann-body b{font-weight:600}
+@media (prefers-reduced-motion:reduce){.agent-app .ann{animation:none}}
 .agent-app .tk-header::after{content:"";position:absolute;left:16px;right:16px;bottom:-2px;height:2px;border-radius:0 0 2px 2px;
     background:linear-gradient(rgba(15,23,42,.10),rgba(15,23,42,0));opacity:0;transition:opacity .2s;pointer-events:none}
 .agent-app .tk-header.scrolled::after{opacity:1}

@@ -16,9 +16,10 @@ import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { useListDeliveredAck } from '@/app/lib/ticketAckClient';
 import { I, Svg } from './icons';
 import { useI18n } from './i18n';
-import { loadShops, loadTickets, pendingAction, useTicketMeta, useTickets } from './store';
+import { loadShops, loadTickets, pendingAction, useTickets } from './store';
 import { popLayer, pushLayer } from './backStack';
 import NotificationDropdown from './NotificationDropdown';
+import { loadAnnouncements, useAnnouncements } from './announcements';
 import AccountDropdown from './AccountDropdown';
 import { useSession } from '@/app/lib/auth/useSession';
 import TicketDetail from './TicketDetail';
@@ -45,6 +46,8 @@ export function useAgent() {
 // Same cadence as the old Tickets page (visibility-paused) — now in the
 // shell so the bell badge is current on every tab.
 const POLL_INTERVAL_MS = 9000;
+// Bell = staff announcements: rarely new, so a slower background poll.
+const ANNOUNCE_POLL_MS = 30000;
 
 const TAB_HREF: Record<AgentTab, string> = { tickets: '/tickets', balance: '/leader/balance', reports: '/leader/reports', missing: '/leader/missing' };
 
@@ -105,10 +108,12 @@ export default function AgentShell({
   useEffect(() => {
     loadTickets();
     loadShops();
+    void loadAnnouncements();
     // PWA service worker (public/sw.js) — registered here for every agent screen
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   }, []);
   useVisibilityPolling(loadTickets, POLL_INTERVAL_MS);
+  useVisibilityPolling(() => void loadAnnouncements(), ANNOUNCE_POLL_MS);
   // Rows reaching this leader = the team's newest messages delivered (✓✓).
   useListDeliveredAck(rows);
 
@@ -200,11 +205,12 @@ export default function AgentShell({
   }, []);
 
   /* ---- pull to refresh (off while a chat / new ticket / dropdown is open) ---- */
-  const { indicatorRef: ptrIndicatorRef, bodyRef: ptrBodyRef } = usePullToRefresh(scrollRef, () => Promise.all([onRefresh?.(), loadTickets()]), tdOpen || ntOpen || dd !== null);
+  const { indicatorRef: ptrIndicatorRef, bodyRef: ptrBodyRef } = usePullToRefresh(scrollRef, () => Promise.all([onRefresh?.(), loadTickets(), loadAnnouncements()]), tdOpen || ntOpen || dd !== null);
 
   const ctx = useMemo<Ctx>(() => ({ tab, openTicket, openNew, toast, flashId }), [tab, openTicket, openNew, toast, flashId]);
   // Server total of tickets with an unread reply (paged list: not all rows are loaded).
-  const badge = useTicketMeta().unread;
+  // bell badge = unread staff announcements (ticket replies show on the Tickets tab, not the bell)
+  const badge = useAnnouncements().unread;
 
   return (
     <AgentCtx.Provider value={ctx}>

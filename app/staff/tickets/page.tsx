@@ -10,11 +10,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { formatTicketId, parseTicketNumber } from '@/app/lib/ticketId';
 import { getCachedQueue, setCachedQueue, consumeReturningFromThread, getListScroll, isFreshListEntry, markListMounted, setListQuery, setListScroll, setOpenedFromList } from './queueCache';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ChevronDown, Loader2, Moon, RefreshCw, Search, Sun } from 'lucide-react';
+import { ChevronDown, Loader2, Megaphone, Moon, RefreshCw, Search, Sun } from 'lucide-react';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { useTheme } from '@/app/components/ThemeProvider';
 import AccountMenu from '@/app/components/AccountMenu';
+import { useCan } from '@/app/lib/auth/useSession';
+import AnnouncementsDialog from './AnnouncementsDialog';
 
 const POLL_INTERVAL_MS = 9000;
 const MINUTE = 60_000;
@@ -312,6 +314,8 @@ export default function StaffTicketsIndexPage() {
   const [type, setType] = useState<'all' | TicketType>(initial.type);
   const [sort, setSort] = useState<SortValue>(initial.sort);
   const [scope, setScope] = useState<'all' | 'mine'>(initial.scope);
+  const canAnnounce = useCan('announcements.send');
+  const [announceOpen, setAnnounceOpen] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
   const tableScrollRef = useRef<HTMLDivElement>(null);
@@ -725,7 +729,18 @@ export default function StaffTicketsIndexPage() {
               { value: 'activity', label: 'Sort: Recent activity' },
             ]}
           />
-          <div className="ml-auto inline-flex rounded-lg border border-border dark:border-[#262B38] bg-muted/40 dark:bg-[#1A1E29] p-0.5" role="group" aria-label="Ticket scope">
+          {/* Announcement → every leader's bell in the agent app (announcements.send) */}
+          {canAnnounce && (
+            <button
+              type="button"
+              onClick={() => setAnnounceOpen(true)}
+              className="ml-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] px-3 py-[5px] text-[12px] font-medium text-foreground hover:bg-muted/40"
+            >
+              <Megaphone className="h-3.5 w-3.5 text-[color:var(--product-accent)]" />
+              Announcement
+            </button>
+          )}
+          <div className={`${canAnnounce ? '' : 'ml-auto '}inline-flex rounded-lg border border-border dark:border-[#262B38] bg-muted/40 dark:bg-[#1A1E29] p-0.5`} role="group" aria-label="Ticket scope">
             {(['all', 'mine'] as const).map((s) => (
               <button
                 key={s}
@@ -931,6 +946,7 @@ export default function StaffTicketsIndexPage() {
           </>
         )}
       </div>
+      {announceOpen && <AnnouncementsDialog onClose={() => setAnnounceOpen(false)} />}
     </div>
   );
 }

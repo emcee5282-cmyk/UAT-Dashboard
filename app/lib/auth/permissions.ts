@@ -73,6 +73,7 @@ export const SETTINGS_PERMISSIONS = {
   'users.manage': 'Users',
   'roles.manage': 'Roles & permissions',
   'tickets.leaderView': 'Open the leader ticket pages (support view)',
+  'announcements.send': 'Send announcements to leaders (agent app bell)',
   'sandbox.view': 'Demo / sandbox pages',
 } as const;
 export type SettingsKey = keyof typeof SETTINGS_PERMISSIONS;
@@ -305,6 +306,7 @@ export const API_RULES: ApiRule[] = [
   // Users & roles
   { prefix: '/api/admin/users', read: ['users.manage'], write: ['users.manage'] },
   { prefix: '/api/admin/roles', read: ['roles.manage'], write: ['roles.manage'] },
+  { prefix: '/api/admin/announcements', read: ['announcements.send'], write: ['announcements.send'] },
   // Scheduler (session path; the Bearer-secret path is handled in proxy.ts)
   { prefix: '/api/admin/sync-postgres', read: ['system.sync'], write: ['system.sync'] },
   { prefix: '/api/admin/daily-txn-rollover', read: ['system.sync'], write: ['system.sync'] },

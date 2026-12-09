@@ -67,4 +67,6 @@ export const I = {
   nOk: '<path d="M5 12l5 5 9-10"/>',
   nBad: '<path d="M2 12h4M18 12h4M8 12a4 4 0 0 1 8 0"/><path d="M3 3l18 18"/>',
   nInfo: '<path d="M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4M4 13a8 8 0 0 0 14.9 3.5M20 20v-4h-4"/>',
+  // announcement (megaphone)
+  nAnn: '<path d="M4 10v4a1 1 0 0 0 1 1h2.5L13 19V5L7.5 9H5a1 1 0 0 0-1 1z"/><path d="M16.5 9a4 4 0 0 1 0 6"/><path d="M19 6.5a8 8 0 0 1 0 11"/>',
 };
