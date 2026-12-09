@@ -77,7 +77,10 @@ android {
             }
         }
         release {
-            minifyEnabled false
+            // R8: smaller APK (unused code removed, names shortened); rules in proguard-rules.pro.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig hasSigning ? signingConfigs.release : null
         }
     }

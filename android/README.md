@@ -30,6 +30,8 @@ A release build without signing stops with an error and doesn't produce an unsig
 
 ## New version
 
+Release builds are shrunk with R8 since 1.0.3 (`minifyEnabled` + `shrinkResources`, keep rules in `app/proguard-rules.pro` — the JS bridge `NotesAppBridge` must keep its names). 43 KB → 35 KB.
+
 Bump `appVersion` in `gradle.properties` (for example `1.0.1`). `versionCode` comes from it
 (1.2.3 → 10203), so the new APK installs over the old one.
 
