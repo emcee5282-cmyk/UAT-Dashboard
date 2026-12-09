@@ -23,6 +23,7 @@ import { redirectIfSessionExpired } from '@/app/lib/notesApp';
 import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX, type MissingCaseDto } from '@/app/lib/missingCases';
 import type { MissingPinStatus } from '@/app/lib/missingPin';
 import MissingPin from './MissingPin';
+import SlipViewer from './SlipViewer';
 
 const LIMIT = MISSING_ANSWER_WINDOW_MS; // answer window, counted from when the case was posted
 const MIN = 60000;
@@ -731,15 +732,17 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
 // server or database; we only keep the link. Closing the dialog unmounts it.
 function ProofMedia({ url, video }: { url: string; video: boolean }) {
   const [st, setSt] = useState<'loading' | 'ok' | 'err'>('loading');
+  const [full, setFull] = useState(false); // tap the slip → full-screen viewer (SlipViewer)
   return (
     <div className={`ms-pv${video ? '' : ' ph'}`} aria-busy={st === 'loading'}>
       {video ? (
         <video className="ms-media" src={url} controls playsInline preload="metadata" onLoadedMetadata={() => setSt('ok')} onError={() => setSt('err')} />
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- external slip link, shown as-is (no Next image optimiser / no copy on our server)
-        <img className="ms-media" src={url} alt="Slip proof" referrerPolicy="no-referrer" decoding="async" onLoad={() => setSt('ok')} onError={() => setSt('err')} />
+        <img className={`ms-media${st === 'ok' ? ' tap' : ''}`} src={url} alt="Slip proof" referrerPolicy="no-referrer" decoding="async" onLoad={() => setSt('ok')} onError={() => setSt('err')} onClick={() => st === 'ok' && setFull(true)} />
       )}
       {st === 'loading' && <span className="ms-pv-msg"><span className="ms-spin" aria-hidden />Loading…</span>}
+      {full && <SlipViewer url={url} onClose={() => setFull(false)} />}
       {st === 'err' && <span className="ms-pv-msg err">Could not load the {video ? 'video' : 'slip'}. Try “Open link”.</span>}
     </div>
   );

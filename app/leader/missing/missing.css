@@ -143,7 +143,8 @@
 .agent-app .ms-pv.ph{background:var(--fill)}
 /* real slip / video: whole file visible (phone screenshots are tall), never cropped */
 .agent-app .ms-pv{height:min(60dvh,520px)}
-.agent-app .ms-media{width:100%;height:100%;object-fit:contain;display:block}
+/* absolutely placed: as a grid item the img grew to its natural height and the frame clipped the bottom */
+.agent-app .ms-media{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
 .agent-app .ms-pv-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;padding:0 20px;text-align:center;font-size:13px;font-weight:500;color:var(--muted)}
 .agent-app .ms-pv:not(.ph) .ms-pv-msg{color:#cbd5e1}
 .agent-app .ms-pv-msg.err{color:var(--tx-red)}
@@ -179,3 +180,15 @@
 .agent-app .ms-pin-links button{border:0;background:none;color:var(--brand);opacity:.75;font-size:13.5px;font-weight:500;text-decoration:underline;text-underline-offset:3px;cursor:pointer;min-height:40px;font-family:inherit}
 .agent-app .ms-pin-links button:hover{opacity:1}
 @media (prefers-reduced-motion:reduce){.agent-app .ms-otp.err i{animation:none}}
+
+/* full-screen slip viewer (SlipViewer.tsx): tap the preview → pinch zoom, swipe to close */
+.agent-app .ms-media.tap{cursor:zoom-in}
+.agent-app .ms-zoom{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:rgb(0 0 0/var(--bg-a,1));overflow:hidden;color:#fff}
+.agent-app .ms-zoom::backdrop{background:transparent}
+.agent-app .ms-zoom[open]{animation:ms-zin .18s ease-out}
+@keyframes ms-zin{from{opacity:0}}
+.agent-app .ms-zoom-st{position:absolute;inset:0;z-index:0;outline:none;touch-action:none;overflow:hidden;-webkit-user-select:none;user-select:none}
+.agent-app .ms-zoom-st img{position:absolute;max-width:none;transform-origin:center;will-change:transform;-webkit-user-drag:none;pointer-events:none}
+.agent-app .ms-zoom-st img.anim{transition:transform .22s ease-out}
+.agent-app .ms-zoom-x{position:absolute;z-index:1;top:calc(env(safe-area-inset-top) + 12px);right:12px;width:40px;height:40px;border:0;border-radius:50%;background:rgb(255 255 255/.16);color:#fff;display:grid;place-items:center;cursor:pointer}
+@media (prefers-reduced-motion:reduce){.agent-app .ms-zoom[open]{animation:none}.agent-app .ms-zoom-st img.anim{transition:none}}
