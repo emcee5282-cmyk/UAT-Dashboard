@@ -11,6 +11,7 @@ import { popLayer, pushLayer } from './backStack';
 import { I, Svg } from './icons';
 import { useI18n } from './i18n';
 import { loadAnnouncements, markAnnouncementsRead, useAnnouncements } from './announcements';
+import { highlightLine } from '@/app/lib/announcementHighlight';
 
 
 export default function NotificationDropdown({ open, onClose }: { open: boolean; onClose: (then?: () => void) => void }) {
@@ -97,8 +98,8 @@ export default function NotificationDropdown({ open, onClose }: { open: boolean;
 
 // Full announcement — ANNOUNCEMENT_POPUP_SPEC ("6 Dark header, light body"):
 // glass dialog, indigo 72px header with the centred title + round X (the only
-// control), left-aligned body. Bold only where staff wrapped text in **…**
-// (the date / time range); no other emphasis. X / scrim tap / Esc / Android
+// control), left-aligned body. Dates / times are bolded automatically
+// (app/lib/announcementHighlight.ts); no other emphasis. X / scrim tap / Esc / Android
 // back close it; focus moves in, stays on the X, returns on close; the page
 // behind can't scroll. lang="bn" when the text is Bengali.
 const BENGALI = /[\u0980-\u09FF]/;
@@ -109,7 +110,7 @@ function richBody(body: string) {
       {para.split('\n').map((line, li) => (
         <Fragment key={li}>
           {li > 0 && <br />}
-          {line.split(/(\*\*[^*\n]+\*\*)/g).map((part, k) => (part.startsWith('**') && part.endsWith('**') && part.length > 4 ? <b key={k}>{part.slice(2, -2)}</b> : part))}
+          {highlightLine(line).map((p, k) => (p.bold ? <b key={k}>{p.text}</b> : <Fragment key={k}>{p.text}</Fragment>))}
         </Fragment>
       ))}
     </p>

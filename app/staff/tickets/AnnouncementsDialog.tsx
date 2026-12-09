@@ -36,11 +36,13 @@ export default function AnnouncementsDialog({ onClose }: { onClose: () => void }
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sentNote, setSentNote] = useState<string | null>(null);
+  const [tried, setTried] = useState(false); // after a Send attempt, empty fields show "required"
   const [items, setItems] = useState<StaffAnnouncementDto[] | null>(null);
   const [listError, setListError] = useState(false);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<number | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const messageRef = useRef<HTMLTextAreaElement>(null);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -66,10 +68,18 @@ export default function AnnouncementsDialog({ onClose }: { onClose: () => void }
 
   const t = title.trim();
   const m = message.trim();
-  const canSend = !!t && !!m && t.length <= ANNOUNCEMENT_TITLE_MAX && m.length <= ANNOUNCEMENT_BODY_MAX && !sending;
+  const titleErr = tried && !t ? 'Title is required.' : null;
+  const messageErr = tried && !m ? 'Message is required.' : null;
+  const tooLong = t.length > ANNOUNCEMENT_TITLE_MAX || m.length > ANNOUNCEMENT_BODY_MAX;
 
   const send = async () => {
-    if (!canSend) return;
+    if (sending || tooLong) return;
+    if (!t || !m) {
+      setTried(true);
+      setSentNote(null);
+      (!t ? titleRef.current : messageRef.current)?.focus();
+      return;
+    }
     setSending(true);
     setError(null);
     setSentNote(null);
@@ -87,6 +97,7 @@ export default function AnnouncementsDialog({ onClose }: { onClose: () => void }
       setItems((cur) => [j.item as StaffAnnouncementDto, ...(cur ?? [])]);
       setTitle('');
       setMessage('');
+      setTried(false);
       setSentNote('Sent to all leaders.');
       titleRef.current?.focus();
     } catch {
@@ -126,6 +137,7 @@ export default function AnnouncementsDialog({ onClose }: { onClose: () => void }
         </div>
 
         <form
+          noValidate
           className="mt-5 space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
@@ -134,24 +146,40 @@ export default function AnnouncementsDialog({ onClose }: { onClose: () => void }
         >
           <label className="block">
             <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-foreground">
-              Title
+              <span>
+                Title<span className="text-rose-600" aria-hidden="true"> *</span>
+              </span>
               <span className={`text-[11px] font-normal tabular-nums ${title.trim().length > ANNOUNCEMENT_TITLE_MAX ? 'text-rose-600' : 'text-muted-foreground'}`}>
                 {title.trim().length}/{ANNOUNCEMENT_TITLE_MAX}
               </span>
             </span>
-            <input ref={titleRef} className={INPUT} value={title} maxLength={ANNOUNCEMENT_TITLE_MAX + 20} placeholder="e.g. System maintenance tonight" onChange={(e) => setTitle(e.target.value)} />
+            <input ref={titleRef} required aria-required="true" aria-invalid={!!titleErr} aria-describedby={titleErr ? 'ann-title-err' : undefined} className={`${INPUT} ${titleErr ? '!border-rose-500' : ''}`} value={title} maxLength={ANNOUNCEMENT_TITLE_MAX + 20} placeholder="e.g. System maintenance tonight" onChange={(e) => setTitle(e.target.value)} />
+            {titleErr && (
+              <span id="ann-title-err" className="mt-1 block text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                {titleErr}
+              </span>
+            )}
           </label>
           <label className="block">
             <span className="mb-1 flex items-baseline justify-between text-[12px] font-medium text-foreground">
-              Message
+              <span>
+                Message<span className="text-rose-600" aria-hidden="true"> *</span>
+              </span>
               <span className={`text-[11px] font-normal tabular-nums ${message.trim().length > ANNOUNCEMENT_BODY_MAX ? 'text-rose-600' : 'text-muted-foreground'}`}>
                 {message.trim().length}/{ANNOUNCEMENT_BODY_MAX}
               </span>
             </span>
-            <textarea className={`${INPUT} min-h-[130px] resize-y leading-relaxed`} value={message} placeholder="Write the announcement for leaders…" onChange={(e) => setMessage(e.target.value)} />
-            <span className="mt-1 block text-[11px] text-muted-foreground">
-              To bold the date / time, wrap it in double stars: <span className="text-foreground">**9 December 2026, from 5:30 AM to 8:00 AM**</span>
-            </span>
+            <textarea ref={messageRef} required aria-required="true" aria-invalid={!!messageErr} aria-describedby={messageErr ? 'ann-msg-err' : 'ann-msg-hint'} className={`${INPUT} min-h-[130px] resize-y leading-relaxed ${messageErr ? '!border-rose-500' : ''}`} value={message} placeholder="Write the announcement for leaders…" onChange={(e) => setMessage(e.target.value)} />
+            {messageErr && (
+              <span id="ann-msg-err" className="mt-1 block text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                {messageErr}
+              </span>
+            )}
+            {!messageErr && (
+              <span id="ann-msg-hint" className="mt-1 block text-[11px] text-muted-foreground">
+                Dates and times are shown in bold for leaders automatically.
+              </span>
+            )}
           </label>
           {error && <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300">{error}</p>}
           <div className="flex items-center justify-end gap-2 pt-1">
@@ -159,7 +187,7 @@ export default function AnnouncementsDialog({ onClose }: { onClose: () => void }
             <button type="button" onClick={onClose} className={MODAL_GHOST_BUTTON_CLASS}>
               Cancel
             </button>
-            <button type="submit" disabled={!canSend} className={MODAL_PRIMARY_BUTTON_SHAPE_CLASS} style={{ background: 'var(--product-accent)' }}>
+            <button type="submit" disabled={sending || tooLong} className={MODAL_PRIMARY_BUTTON_SHAPE_CLASS} style={{ background: 'var(--product-accent)' }}>
               {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Megaphone className="h-3.5 w-3.5" />}
               Send announcement
             </button>
