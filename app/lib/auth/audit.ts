@@ -16,7 +16,13 @@ export type AuditEvent =
   | 'user_unlocked'
   | 'role_created'
   | 'role_updated'
-  | 'role_deleted';
+  | 'role_deleted'
+  // Agent app → Missing PIN (never the PIN itself in details).
+  | 'missing_pin_set'
+  | 'missing_pin_unlocked'
+  | 'missing_pin_wrong'
+  | 'missing_pin_locked'
+  | 'missing_pin_reset';
 
 export type RequestMeta = { ip: string | null; userAgent: string | null };
 

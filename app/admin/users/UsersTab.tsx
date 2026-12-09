@@ -19,7 +19,7 @@ import { FormField, Modal, ModalActions, TempPasswordModal, formatDateTime, inpu
 type RoleOption = { key: string; name: string; needsLeader: boolean };
 type Leader = { id: number; name: string };
 type FormState = { username: string; name: string; role: string; team: string; leaderName: string };
-type ConfirmAction = 'reset_password' | 'deactivate' | 'reactivate' | 'unlock';
+type ConfirmAction = 'reset_password' | 'deactivate' | 'reactivate' | 'unlock' | 'reset_missing_pin';
 
 type StatusFilter = 'all' | 'active' | 'deactivated';
 
@@ -60,6 +60,11 @@ const CONFIRM_COPY: Record<ConfirmAction, { title: string; body: string; cta: st
   },
   reactivate: { title: 'Reactivate user', body: 'The user will be able to log in again.', cta: 'Reactivate' },
   unlock: { title: 'Unlock user', body: 'Clears the failed-login lock so the user can try again right away.', cta: 'Unlock' },
+  reset_missing_pin: {
+    title: 'Reset Missing PIN',
+    body: "Clears this leader account's Missing PIN, its wrong tries and lock. They create a new PIN the next time they open Missing.",
+    cta: 'Reset Missing PIN',
+  },
 };
 
 // `tabs` is the page's Users | Roles switcher — rendered here so Export and
@@ -404,6 +409,7 @@ export default function UsersTab({ refreshKey, initialRole, tabs }: { refreshKey
                                   : [
                                       ...(u.status === 'Locked' ? [{ label: 'Unlock', onSelect: () => setConfirm({ user: u, action: 'unlock' }) }] : []),
                                       { label: 'Reset password', onSelect: () => setConfirm({ user: u, action: 'reset_password' }) },
+                                      ...(u.leaderName ? [{ label: 'Reset Missing PIN', onSelect: () => setConfirm({ user: u, action: 'reset_missing_pin' as const }) }] : []),
                                       'divider' as const,
                                       { label: 'Deactivate', danger: true, onSelect: () => setConfirm({ user: u, action: 'deactivate' }) },
                                     ]

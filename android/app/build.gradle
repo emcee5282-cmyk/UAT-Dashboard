@@ -1,0 +1,116 @@
+plugins {
+    id 'com.android.application'
+}
+
+// ---- Version: appVersion in gradle.properties is the single source ----
+def appVersion = (project.findProperty('appVersion') ?: '').toString().trim()
+if (!(appVersion ==~ /\d{1,3}\.\d{1,2}\.\d{1,2}/)) {
+    throw new GradleException("appVersion in gradle.properties must look like 1.2.3 (minor/patch 0-99), got '${appVersion}'")
+}
+def (vMajor, vMinor, vPatch) = appVersion.tokenize('.').collect { it.toInteger() }
+def appVersionCode = vMajor * 10000 + vMinor * 100 + vPatch // 1.2.3 -> 10203
+
+// ---- Signing: the existing keystore, never generated here ----
+// android/keystore.properties (git-ignored; copy keystore.properties.example)
+// or environment variables NOTES_KEYSTORE_FILE / NOTES_KEYSTORE_PASSWORD /
+// NOTES_KEY_ALIAS / NOTES_KEY_PASSWORD.
+def ks = new Properties()
+def ksFile = rootProject.file('keystore.properties')
+if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+def ksValue = { String prop, String env -> (ks.getProperty(prop) ?: System.getenv(env))?.trim() }
+def ksStore = ksValue('storeFile', 'NOTES_KEYSTORE_FILE')
+def ksStorePassword = ksValue('storePassword', 'NOTES_KEYSTORE_PASSWORD')
+def ksAlias = ksValue('keyAlias', 'NOTES_KEY_ALIAS')
+def ksKeyPassword = ksValue('keyPassword', 'NOTES_KEY_PASSWORD')
+def hasSigning = ksStore && ksStorePassword && ksAlias && ksKeyPassword
+
+android {
+    namespace 'com.quicknotes.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.quicknotes.app'
+        minSdk 26
+        targetSdk 34
+        versionCode appVersionCode
+        versionName appVersion
+        // Start page. The site redirects to /login when signed out; the URL
+        // is never shown in the app.
+        buildConfigField 'String', 'APP_URL', '"https://mcwpay062026.com/tickets"'
+        buildConfigField 'String', 'APP_HOST', '"mcwpay062026.com"'
+        buildConfigField 'String', 'APP_ORIGIN', '"https://mcwpay062026.com"'
+        buildConfigField 'String', 'SITE_SCHEME', '"https"'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            if (hasSigning) {
+                storeFile rootProject.file(ksStore)
+                storePassword ksStorePassword
+                keyAlias ksAlias
+                keyPassword ksKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        // Emulator tests against a local site: debug builds only, e.g.
+        // ./gradlew assembleDebug -PnotesTestUrl=http://localhost:3001
+        // (with `adb reverse tcp:3001 tcp:3001`). Plain http is allowed for
+        // localhost only, by src/debug's network config. Release builds
+        // always use the https site above.
+        debug {
+            def testUrl = (project.findProperty('notesTestUrl') ?: '').toString().trim()
+            if (testUrl) {
+                if (!(testUrl ==~ /https?:\/\/localhost(:\d+)?/)) {
+                    throw new GradleException("notesTestUrl must be http(s)://localhost[:port], got '${testUrl}'")
+                }
+                def u = new URI(testUrl)
+                buildConfigField 'String', 'APP_URL', "\"${testUrl}/tickets\""
+                buildConfigField 'String', 'APP_HOST', "\"${u.host}\""
+                buildConfigField 'String', 'APP_ORIGIN', "\"${testUrl}\""
+                buildConfigField 'String', 'SITE_SCHEME', "\"${u.scheme}\""
+            }
+        }
+        release {
+            minifyEnabled false
+            signingConfig hasSigning ? signingConfigs.release : null
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    applicationVariants.all { variant ->
+        variant.outputs.all {
+            outputFileName = "Notes-v${variant.versionName}.apk"
+        }
+    }
+}
+
+dependencies {
+    // Unit tests only (./gradlew test) — nothing is added to the APK.
+    testImplementation 'junit:junit:4.13.2'
+}
+
+// A release build without the keystore would be unsigned (won't install,
+// can't update the old app) — stop with a clear message instead.
+tasks.configureEach { task ->
+    if (task.name == 'packageRelease') { // the APK step only — tests still run without a keystore
+        task.doFirst {
+            if (!hasSigning) {
+                throw new GradleException('Release signing is not set up: copy android/keystore.properties.example to ' +
+                        'android/keystore.properties and point it at the existing keystore (or set the NOTES_* env vars).')
+            }
+            if (!rootProject.file(ksStore).exists()) {
+                throw new GradleException("Keystore not found: ${rootProject.file(ksStore)}")
+            }
+        }
+    }
+}

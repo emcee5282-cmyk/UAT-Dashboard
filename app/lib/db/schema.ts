@@ -122,6 +122,10 @@ export const sessions = pgTable(
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     ip: text('ip'),
     userAgent: text('user_agent'),
+    // Idle timeout for this session; null = SESSION_IDLE_MS (migration 0061).
+    idleMs: integer('idle_ms'),
+    // Missing PIN entered on this session (migration 0063); null = locked.
+    missingUnlockedAt: timestamp('missing_unlocked_at', { withTimezone: true }),
   },
   (t) => [index('sessions_user_id_idx').on(t.userId), uniqueIndex('sessions_token_hash_uq').on(t.tokenHash)]
 );
@@ -1336,6 +1340,13 @@ export const tickets = pgTable(
     // schema change.
     priority: ticketPriorityEnum('priority').notNull().default('normal'),
     prioritySource: text('priority_source'),
+    // Staff-set "Urgent" (migration 0058): the team needs the LEADER to reply
+    // quickly — shown on the agent app. Not tickets.priority (that's the
+    // leader's urgency for staff). Set/cleared by PATCH .../reply-urgent;
+    // cleared for good whenever the ticket becomes settled / rejected /
+    // closed_no_response. replyUrgentBy is never sent to leaders.
+    replyUrgentAt: timestamp('reply_urgent_at', { withTimezone: true }),
+    replyUrgentBy: integer('reply_urgent_by').references(() => users.id, { onDelete: 'set null' }),
     createdBy: integer('created_by').notNull().references(() => users.id),
     // Staff member handling the ticket. Set when a ticket moves to 'ongoing'
     // (PATCH .../status, the list's Claim button, or a staff reply's
@@ -1409,6 +1420,9 @@ export const ticketMessages = pgTable(
     // older messages. FK added in SQL (ticket_attachments references this
     // table too, so it's declared without .references() to avoid a cycle).
     attachmentId: integer('attachment_id'),
+    // Reply to an earlier chat message in the same ticket (migration 0057;
+    // Messenger-style quoted reply). Null for normal messages.
+    replyToId: integer('reply_to_id').references((): AnyPgColumn => ticketMessages.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1448,6 +1462,42 @@ export const ticketAttachments = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('ticket_attachments_ticket_id_idx').on(t.ticketId)]
+);
+
+// Settings → Agent App → "Ticket open hours" (migration 0060): one schedule
+// per agent ticket type code (app/lib/agentTicketTypes.ts). No row = open
+// 24/7 ("New"). days: 0 Sun … 6 Sat; times "HH:MM" Manila. Rules:
+// app/lib/ticketHours.ts; service: ticketHoursService.ts.
+export const ticketTypeHours = pgTable('ticket_type_hours', {
+  ticketType: text('ticket_type').primaryKey(),
+  days: integer('days').array().notNull(),
+  openTime: text('open_time').notNull(),
+  closeTime: text('close_time').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: integer('updated_by').references(() => users.id, { onDelete: 'set null' }),
+});
+
+// "Adding new account" 6+ shops template the leader uploaded (migration
+// 0059), one per ticket (kind). Holds ACCOUNT NUMBER + PIN: settlers only,
+// and `data` is wiped (deletedAt set) once the ticket is settled / rejected
+// / closed — see app/lib/newAccountTemplate.ts and ticketFilesService.ts.
+export const ticketFiles = pgTable(
+  'ticket_files',
+  {
+    id: serial('id').primaryKey(),
+    ticketId: integer('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().default('new_accounts'),
+    fileName: text('file_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    rowCount: integer('row_count').notNull(),
+    data: bytea('data'),
+    uploadedBy: integer('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('ticket_files_ticket_kind_uq').on(t.ticketId, t.kind)]
 );
 
 // Per-person read receipts (migration 0053). A message is delivered/seen for
@@ -1546,3 +1596,42 @@ export const estimatedBalanceWalletLinesRelations = relations(estimatedBalanceWa
   upload: one(estimatedBalanceUploads, { fields: [estimatedBalanceWalletLines.uploadId], references: [estimatedBalanceUploads.id] }),
   agent: one(agents, { fields: [estimatedBalanceWalletLines.agentId], references: [agents.id] }),
 }));
+
+// Agent app → Missing (migration 0062). Posted by the sender system via
+// /api/integrations/missing-cases; answered by the leader in the agent app.
+// Only the slip link is stored, never the file.
+export const missingCases = pgTable(
+  'missing_cases',
+  {
+    id: serial('id').primaryKey(),
+    leaderId: integer('leader_id')
+      .notNull()
+      .references(() => leaders.id),
+    shopName: text('shop_name').notNull(),
+    reference: text('reference').notNull(),
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    method: text('method').notNull(), // 'cashout' | 'sendmoney'
+    kind: text('kind').notNull(), // 'missing' | 'video'
+    proofUrl: text('proof_url').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    answerStatus: text('answer_status'), // null | 'received' | 'not_received'
+    answerReason: text('answer_reason'),
+    correctReference: text('correct_reference'),
+    remark: text('remark'),
+    answeredAt: timestamp('answered_at', { withTimezone: true }),
+    answeredBy: integer('answered_by').references(() => users.id),
+  },
+  (t) => [uniqueIndex('missing_cases_reference_uq').on(t.reference), index('missing_cases_leader_id_idx').on(t.leaderId, t.id)]
+);
+
+// Agent app → Missing PIN, one row per user account (migration 0063).
+// argon2id hash only; tries / lock are the Missing-page-only lockout.
+export const missingPins = pgTable('missing_pins', {
+  userId: integer('user_id').primaryKey().references(() => users.id),
+  pinHash: text('pin_hash').notNull(),
+  failedTries: integer('failed_tries').notNull().default(0),
+  lockCount: integer('lock_count').notNull().default(0),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

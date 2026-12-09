@@ -7,16 +7,19 @@ import ConnectionErrorState from '../components/ConnectionErrorState';
 import { classifyFetchError, type ClassifiedError, assertAllOk } from '../lib/errors';
 import DiscrepancyTgTab from './DiscrepancyTgTab';
 import UnreconciledTgTab from './UnreconciledTgTab';
+import AgentAppTab from './AgentAppTab';
 import { useCan } from '../lib/auth/useSession';
 
 // Same pill/badge tab switcher style as Daily Transaction Entry's own
 // PAGE_TABS row (app/daily-txn-entry/page.tsx) — duplicated locally per
 // explicit instruction to "use that same component and style" (it isn't a
 // shared/importable component there either, just an inline pattern).
-const SETTINGS_TABS: { key: 'transfer-queue' | 'discrepancy-tg' | 'unreconciled-tg'; label: string }[] = [
+const SETTINGS_TABS: { key: 'transfer-queue' | 'discrepancy-tg' | 'unreconciled-tg' | 'agent-app'; label: string }[] = [
   { key: 'transfer-queue', label: 'Transfer Queue Settings' },
   { key: 'discrepancy-tg', label: 'Discrepancy TG' },
   { key: 'unreconciled-tg', label: 'Unreconciled TG' },
+  // Ticket open hours for the agent app (settings.manage only, like Discrepancy TG).
+  { key: 'agent-app', label: 'Agent App' },
 ];
 
 // Mirrors app/lib/transferQueueSettings.ts's own types — not imported
@@ -544,7 +547,7 @@ function ModeStatusCard({
 }
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<'transfer-queue' | 'discrepancy-tg' | 'unreconciled-tg'>('transfer-queue');
+  const [tab, setTab] = useState<'transfer-queue' | 'discrepancy-tg' | 'unreconciled-tg' | 'agent-app'>('transfer-queue');
   // The Discrepancy TG tab needs settings.manage, both here (visibility) and
   // server-side (the route itself 403s without it regardless of this).
   const canManageSettings = useCan('settings.manage');
@@ -777,7 +780,7 @@ export default function SettingsPage() {
             button itself is hidden from non-admins (the route 403s them
             too, so this is a visibility convenience, not the real gate). */}
         <div className="mb-5 flex items-center gap-2">
-          {SETTINGS_TABS.filter((t) => t.key !== 'discrepancy-tg' || canManageSettings).map((t) => (
+          {SETTINGS_TABS.filter((t) => (t.key !== 'discrepancy-tg' && t.key !== 'agent-app') || canManageSettings).map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
@@ -825,8 +828,10 @@ export default function SettingsPage() {
           </>
         ) : tab === 'discrepancy-tg' ? (
           <DiscrepancyTgTab />
-        ) : (
+        ) : tab === 'unreconciled-tg' ? (
           <UnreconciledTgTab />
+        ) : (
+          <AgentAppTab />
         )}
       </main>
 

@@ -324,7 +324,8 @@ const DEFAULT_API_READ: Permission[] = ANY_DATA_VIEW;
 const DEFAULT_API_WRITE: Permission[] = [ADMIN_UNLISTED];
 
 // Routes that check a shared secret themselves (VPS cron) — no session.
-export const SECRET_API_PREFIXES = ['/api/cron/', '/api/admin/sync-postgres', '/api/admin/daily-txn-rollover'];
+// /api/integrations/* = inbound posts from other systems (Missing cases); each checks its own key.
+export const SECRET_API_PREFIXES = ['/api/cron/', '/api/admin/sync-postgres', '/api/admin/daily-txn-rollover', '/api/integrations/'];
 // Available to any signed-in user, even while a password change is pending.
 export const ACCOUNT_API_PATHS = ['/api/auth/me', '/api/auth/logout', '/api/auth/change-password'];
 // Any signed-in user, acting only on their own account (the handler scopes

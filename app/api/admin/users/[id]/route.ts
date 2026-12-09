@@ -8,11 +8,12 @@ import { isAssignableRole, storedPermissionsFor } from '@/app/lib/auth/roles';
 import { hashPassword } from '@/app/lib/auth/password';
 import { revokeUserSessions } from '@/app/lib/auth/session';
 import { logAudit, requestMeta } from '@/app/lib/auth/audit';
+import { resetPin } from '@/app/lib/services/missingPinService';
 import { cleanText, leaderExists } from '@/app/lib/auth/userAdmin';
 import { isKnownTeam } from '@/app/lib/auth/teams';
 
-type Action = 'update' | 'reset_password' | 'unlock' | 'deactivate' | 'reactivate';
-const ACTIONS: Action[] = ['update', 'reset_password', 'unlock', 'deactivate', 'reactivate'];
+type Action = 'update' | 'reset_password' | 'unlock' | 'deactivate' | 'reactivate' | 'reset_missing_pin';
+const ACTIONS: Action[] = ['update', 'reset_password', 'unlock', 'deactivate', 'reactivate', 'reset_missing_pin'];
 
 // One PATCH per row action from User Management. Users are never deleted —
 // "deactivate" is the removal path, so audit history keeps its references.
@@ -115,6 +116,15 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (action === 'unlock') {
     await db.update(users).set({ failedLoginCount: 0, lockedUntil: null, updatedAt: now }).where(eq(users.id, targetId));
     await logAudit({ event: 'user_unlocked', actorUserId: actorId, targetUserId: targetId, meta });
+    return NextResponse.json({ ok: true });
+  }
+
+  // Agent app → Missing PIN: clears the PIN, its wrong tries and lock; the
+  // leader creates a new one the next time they open Missing.
+  if (action === 'reset_missing_pin') {
+    if (!target.leaderId) return NextResponse.json({ error: 'Only leader accounts have a Missing PIN.' }, { status: 400 });
+    const had = await resetPin(targetId);
+    await logAudit({ event: 'missing_pin_reset', actorUserId: actorId, targetUserId: targetId, meta, details: { hadPin: had } });
     return NextResponse.json({ ok: true });
   }
 

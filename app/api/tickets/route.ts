@@ -2,13 +2,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { getDb } from '@/app/lib/db/client';
-import { agents, leaders, ticketMessages, ticketReads, tickets, users } from '@/app/lib/db/schema';
+import { agents, leaders, ticketFiles, ticketMessages, ticketReads, tickets, users } from '@/app/lib/db/schema';
+import { NEW_ACCOUNT_TEMPLATE_FROM, checkNewAccountFile, formatSubmittedAccounts, formatSubmittedReplacement, newAccountFileError, type AccountEntry } from '@/app/lib/newAccountTemplate';
+import { ackTicketRead } from '@/app/lib/ticketReadState';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { can, canSettleTicket, queueTitlesFor } from '@/app/lib/auth/permissions';
 import { classifyTicketPriority } from '@/app/lib/ticketPriorityClassifier';
 import { REQUEST_TITLES, REQUEST_WALLETS, isRequestTitle, parseRequestAmount } from '@/app/lib/leaderRequests';
 import { CLOSED_TICKET_STATUSES, LEADER_HIDDEN_KINDS, leaderFacingMessageText, leaderFacingStatus } from '@/app/lib/ticketKinds';
 import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
+import { isPagingRequest, leaderTicketsPage } from '@/app/lib/leaderTicketsPage';
+import { ticketTypeClosedMessage } from '@/app/lib/services/ticketHoursService';
 
 const PRIORITY_RANK = { urgent: 0, moderate: 1, normal: 2 } as const;
 
@@ -32,10 +36,34 @@ type CreateTicketBody = {
   limitDuration?: string;
   numShops?: string | number;
   details?: string;
+  // Adding new account, 6+ shops: the filled-in template (base64 bytes).
+  shopsFile?: { name?: string; data?: string };
 };
 
 const VALID_TITLES = ['agent_concern', 'shop_replacement', 'adding_new_account', ...REQUEST_TITLES];
+// Shop replacement reasons (agent app New ticket form).
+const SHOP_REPLACEMENT_REASONS = ['eWallet issue', 'Agent request'] as const;
 const VALID_DURATIONS = ['day_shift', '24_hours'];
+
+type Tx = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
+
+// The ticket's "submitted data" record (Adding new account 6+ file / Shop
+// replacement): a system note, kind 'submitted_data', visible to both
+// sides and kept after the uploaded file is wiped. Never holds a PIN.
+async function addSubmittedRecord(tx: Tx, ticketId: number, leaderUserId: number, text: string): Promise<number> {
+  const [m] = await tx
+    .insert(ticketMessages)
+    .values({ ticketId, senderId: leaderUserId, senderRole: 'system', kind: 'submitted_data', message: text })
+    .returning({ id: ticketMessages.id });
+  return m.id;
+}
+
+// The leader's own record isn't news to them — no unread badge on the
+// ticket they just raised. After commit (ackTicketRead uses its own
+// connection and caps at the ticket's committed max id).
+async function markOwnNoteRead(ticketId: number, userId: number, noteId: number | null) {
+  if (noteId != null) await ackTicketRead({ ticketId, userId, side: 'leader', delivered: noteId, read: noteId });
+}
 
 // Confirms every id actually belongs to this leader's own agent pool before
 // it can land in a ticket — agentIds/shopIds are plain integer[] columns
@@ -72,6 +100,12 @@ export async function GET(request: NextRequest) {
   const db = getDb();
   const isStaffQueue = !can(session.permissions, 'tickets.raise');
   const visibleTitles = queueTitlesFor(session.permissions);
+
+  // Additive paging mode for the leader agent app (?limit / ?since) — see
+  // app/lib/leaderTicketsPage.ts. Without those params nothing changes.
+  if (!isStaffQueue && isPagingRequest(request.nextUrl.searchParams)) {
+    return NextResponse.json(await leaderTicketsPage(session.userId, request.nextUrl.searchParams), { headers: { 'Cache-Control': 'no-store' } });
+  }
 
   let rows: (typeof tickets.$inferSelect & { leaderName?: string | null; submittedByUsername?: string | null; assigneeName?: string | null; teamReaderName?: string | null })[];
   if (isStaffQueue) {
@@ -226,7 +260,8 @@ export async function GET(request: NextRequest) {
     const hasUnread = (newestOtherIdByTicket.get(t.id) ?? 0) > (myReads.get(t.id) ?? 0);
     const lastMessageText = latest ? leaderFacingMessageText(latest.kind, latest.message) : null;
     // Waiting timers would reveal the hidden Waiting on leader status.
-    const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, staffReadBy, staffReadAt, staffReadMessageId, ...leaderSafe } = t;
+    const { assignedTo, waitingSince, closeWarningSentAt, waitingAccumSeconds, staffReadBy, staffReadAt, staffReadMessageId, replyUrgentBy, ...leaderSafe } = t;
+    void replyUrgentBy;
     void staffReadBy;
     void staffReadAt;
     void staffReadMessageId;
@@ -269,6 +304,11 @@ export async function POST(request: NextRequest) {
   if (!VALID_TITLES.includes(title)) {
     return NextResponse.json({ error: 'A valid ticket title is required.' }, { status: 400 });
   }
+  // Open hours (Settings → Agent App): a closed type can't be submitted —
+  // checked here at submit time, so a form opened before closing is refused
+  // too. Same "Under maintenance · Will open on …" wording the app shows.
+  const closedMsg = await ticketTypeClosedMessage(title);
+  if (closedMsg) return NextResponse.json({ error: closedMsg, code: 'ticket_type_closed' }, { status: 409 });
 
   const details = (body.details ?? '').toString().trim().slice(0, 500) || null;
 
@@ -302,13 +342,33 @@ export async function POST(request: NextRequest) {
     if (!(await idsBelongToLeader(shopIds, session.leaderId))) {
       return NextResponse.json({ error: 'One or more shops are not in your roster.' }, { status: 403 });
     }
+    // Additive: optional replacement reason (agent app makes it required),
+    // stored in the existing issue_type column like Agent concern's issue.
+    const reasonRaw = (body.issueType ?? '').toString().trim();
+    if (reasonRaw && !(SHOP_REPLACEMENT_REASONS as readonly string[]).includes(reasonRaw)) {
+      return NextResponse.json({ error: 'Invalid replacement reason.' }, { status: 400 });
+    }
+    const issueType = reasonRaw || null;
 
     const db = getDb();
     const priority = classifyTicketPriority(null, details);
-    const [created] = await db
-      .insert(tickets)
-      .values({ title, shopIds, details, priority, prioritySource: 'rule', createdBy: session.userId })
-      .returning();
+    // Shop codes + line, in the order picked, for the "submitted data" note.
+    const shopRows = await db.select({ id: agents.id, code: agents.agentCode, product: agents.product }).from(agents).where(inArray(agents.id, shopIds));
+    const byId = new Map(shopRows.map((r) => [r.id, r]));
+    let noteId: number | null = null;
+    const created = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(tickets)
+        .values({ title, shopIds, issueType, details, priority, prioritySource: 'rule', createdBy: session.userId })
+        .returning();
+      const shopsForNote = shopIds.map((id) => {
+        const r = byId.get(id);
+        return { code: r?.code ?? String(id), line: r?.product === 'cashout' ? ('cashout' as const) : r?.product === 'sendmoney' ? ('sendmoney' as const) : null };
+      });
+      noteId = await addSubmittedRecord(tx, row.id, session.userId, formatSubmittedReplacement(issueType, shopsForNote));
+      return row;
+    });
+    await markOwnNoteRead(created.id, session.userId, noteId);
     return NextResponse.json({ ticket: created }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
@@ -357,20 +417,54 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'A valid number of shops is required.' }, { status: 400 });
   }
 
+  // 6+ shops: the filled-in template is required, and checked here again
+  // (same rule as the app: header intact, data free). With a file, the shop
+  // count is the file's — never the client's number.
+  let file: { name: string; bytes: Buffer; rows: number; mime: string; entries: AccountEntry[] } | null = null;
+  if (body.shopsFile?.data) {
+    const name = (body.shopsFile.name ?? '').toString().slice(0, 200) || 'shops.xlsx';
+    const bytes = Buffer.from(body.shopsFile.data.toString(), 'base64');
+    const check = await checkNewAccountFile(name, new Uint8Array(bytes));
+    if (!check.ok) return NextResponse.json({ error: newAccountFileError(check) }, { status: 400 });
+    file = { name, bytes, rows: check.rows, entries: check.entries, mime: check.kind === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  } else if (numShops >= NEW_ACCOUNT_TEMPLATE_FROM) {
+    return NextResponse.json({ error: `${NEW_ACCOUNT_TEMPLATE_FROM} or more shops need the filled-in template uploaded.` }, { status: 400 });
+  }
+
   const db = getDb();
   const priority = classifyTicketPriority(null, details);
-  const [created] = await db
-    .insert(tickets)
-    .values({
-      title: title as 'adding_new_account',
-      dailyLimit,
-      limitDuration: limitDuration as 'day_shift' | '24_hours',
-      numShops,
-      details,
-      priority,
-      prioritySource: 'rule',
-      createdBy: session.userId,
-    })
-    .returning();
+  let noteId: number | null = null;
+  const created = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(tickets)
+      .values({
+        title: title as 'adding_new_account',
+        dailyLimit,
+        limitDuration: limitDuration as 'day_shift' | '24_hours',
+        numShops: file ? file.rows : numShops,
+        details,
+        priority,
+        prioritySource: 'rule',
+        createdBy: session.userId,
+      })
+      .returning();
+    if (file) {
+      await tx.insert(ticketFiles).values({
+        ticketId: row.id,
+        kind: 'new_accounts',
+        fileName: file.name,
+        mimeType: file.mime,
+        sizeBytes: file.bytes.byteLength,
+        rowCount: file.rows,
+        data: file.bytes,
+        uploadedBy: session.userId,
+      });
+      // Thread record of what was submitted (no PIN) — outlives the file,
+      // which is wiped when the ticket closes.
+      noteId = await addSubmittedRecord(tx, row.id, session.userId, formatSubmittedAccounts(file.entries));
+    }
+    return row;
+  });
+  await markOwnNoteRead(created.id, session.userId, noteId);
   return NextResponse.json({ ticket: created }, { headers: { 'Cache-Control': 'no-store' } });
 }

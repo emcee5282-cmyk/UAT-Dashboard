@@ -5,9 +5,10 @@
 // see another leader's shops. SDP, frozen amount and the other internal
 // columns are deliberately never sent.
 import { NextRequest, NextResponse } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq, max } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { agents } from '@/app/lib/db/schema';
+import { agents, importBatches } from '@/app/lib/db/schema';
+import { toAgentShopStatus, type AgentShopStatus } from '@/app/lib/agentShopStatus';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { getAgentBalances, type Product } from '@/app/lib/services/balanceService';
 
@@ -21,6 +22,11 @@ type LeaderBalanceRow = {
   totalWd: number;
   totalTopUp: number;
   totalSettlement: number;
+  // Additive (agent app Balance): Balance Inside, Agent Withdrawal, and the
+  // 3-state status mapped from Wallet Status (app/lib/agentShopStatus.ts).
+  inside: number;
+  agentWd: number;
+  status: AgentShopStatus;
 };
 
 const FIELDS = ['companyBalance', 'openingBalance', 'totalDp', 'totalWd', 'totalTopUp', 'totalSettlement'] as const;
@@ -53,6 +59,9 @@ export async function GET(request: NextRequest) {
         totalWd: a.totalWd,
         totalTopUp: a.totalTopUp,
         totalSettlement: a.totalSettlement,
+        inside: a.balanceInside,
+        agentWd: a.agentWithdrawal,
+        status: toAgentShopStatus(a.walletStatus),
       });
     }
   });
@@ -60,5 +69,11 @@ export async function GET(request: NextRequest) {
 
   const total = Object.fromEntries(FIELDS.map((f) => [f, rows.reduce((s, r) => s + (r[f] || 0), 0)])) as Record<(typeof FIELDS)[number], number>;
 
-  return NextResponse.json({ rows, total, shopCount: rows.length }, { headers: { 'Cache-Control': 'no-store' } });
+  // Additive: latest completed Balance Limit upload (either product) — the
+  // agent app's "Last update".
+  const [last] = await getDb()
+    .select({ at: max(importBatches.uploadedAt) })
+    .from(importBatches)
+    .where(and(eq(importBatches.importType, 'balancelimit'), eq(importBatches.status, 'completed')));
+  return NextResponse.json({ rows, total, shopCount: rows.length, lastUpdate: last?.at ?? null }, { headers: { 'Cache-Control': 'no-store' } });
 }

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone in dark mode: dark window and bars from the first frame (no
+         white flash); MainActivity then colours the bars like the page. -->
+    <style name="Theme.Notes" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#0E1015</item>
+        <item name="android:colorPrimaryDark">#0E1015</item>
+        <item name="android:colorAccent">#8B7CF8</item>
+        <item name="android:statusBarColor">#0E1015</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#0E1015</item>
+        <item name="android:windowBackground">@color/night_bg</item>
+    </style>
+</resources>

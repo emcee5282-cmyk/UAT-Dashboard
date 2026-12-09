@@ -7,6 +7,7 @@ import { canSettleTicket } from '@/app/lib/auth/permissions';
 import { isClosedStatus } from '@/app/lib/ticketKinds';
 import { leaveWaitingFields } from '@/app/lib/services/ticketAutoStatusService';
 import { markTeamRead } from '@/app/lib/ticketReadState';
+import { wipeClosedTicketFiles } from '@/app/lib/services/ticketFilesService';
 
 const VALID_STATUSES = ['pending', 'ongoing', 'settled', 'waiting_on_leader'] as const;
 const STATUS_LABEL: Record<(typeof VALID_STATUSES)[number], string> = {
@@ -78,7 +79,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         : {};
   const [updated] = await db
     .update(tickets)
-    .set({ status, updatedAt: new Date(), staffLastViewedAt: new Date(), ...assignment, ...waitingFields })
+    // Settled = done: the staff "Urgent" for the leader goes for good (0058).
+    .set({ status, updatedAt: new Date(), staffLastViewedAt: new Date(), ...assignment, ...waitingFields, ...(isClosedStatus(status) ? { replyUrgentAt: null, replyUrgentBy: null } : {}) })
     .where(eq(tickets.id, ticketId))
     .returning();
 
@@ -113,5 +115,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
   // Acting on the ticket counts as the team having opened it.
   await markTeamRead(ticketId, session.userId);
+  // Settled = done: wipe the uploaded shops template (holds PINs).
+  if (isClosedStatus(status)) await wipeClosedTicketFiles(ticketId);
   return NextResponse.json({ ticket: updated, message: logEntry }, { headers: { 'Cache-Control': 'no-store' } });
 }

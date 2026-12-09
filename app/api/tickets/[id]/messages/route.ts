@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, ne } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { ticketAttachments, ticketMessages, tickets } from '@/app/lib/db/schema';
 import { ackTicketRead, markTeamRead } from '@/app/lib/ticketReadState';
@@ -90,7 +90,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: 'This ticket is closed — the conversation is no longer open.' }, { status: 400 });
   }
 
-  let body: { message?: string; attachmentId?: number; attachmentData?: string; attachmentMimeType?: string; attachmentName?: string };
+  let body: { message?: string; attachmentId?: number; attachmentData?: string; attachmentMimeType?: string; attachmentName?: string; replyToId?: number };
   try {
     body = await request.json();
   } catch {
@@ -141,6 +141,22 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: 'Message cannot be empty.' }, { status: 400 });
   }
 
+  // Optional quoted reply (migration 0057): must be a person-typed chat
+  // message (leader or staff, never a system row) in this same ticket.
+  let replyToId: number | null = null;
+  if (body.replyToId != null) {
+    const rid = Number(body.replyToId);
+    const [target] = Number.isInteger(rid)
+      ? await db
+          .select({ id: ticketMessages.id })
+          .from(ticketMessages)
+          .where(and(eq(ticketMessages.id, rid), eq(ticketMessages.ticketId, ticketId), ne(ticketMessages.senderRole, 'system')))
+          .limit(1)
+      : [];
+    if (!target) return NextResponse.json({ error: 'The message you replied to is not in this ticket.' }, { status: 400 });
+    replyToId = target.id;
+  }
+
   const [created] = await db
     .insert(ticketMessages)
     .values({
@@ -152,6 +168,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       attachmentMimeType,
       attachmentName,
       attachmentId,
+      replyToId,
     })
     .returning();
   if (attachmentId) {

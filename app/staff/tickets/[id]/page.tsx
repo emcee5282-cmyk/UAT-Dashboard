@@ -15,7 +15,8 @@
 // Settled / Rejected / Closed – No response are final — enforced here
 // (actions disabled) and server-side. Nobody can delete a message.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { markLeftThread, setThreadMounted } from '../queueCache';
+import { formatTicketId } from '@/app/lib/ticketId';
+import { getListQuery, markLeftThread, setOpenedFromList, setThreadMounted, wasOpenedFromList } from '../queueCache';
 import { getCachedThread, setCachedThread } from '../threadCache';
 import { prepareImage, postWithTimeout, uploadTicketImage, validateImagePick } from '@/app/lib/ticketImageUpload';
 import { sendTicketAcks, type TicketAck } from '@/app/lib/ticketAckClient';
@@ -52,8 +53,11 @@ import {
   AlertCircle,
   ZoomIn,
   ZoomOut,
+  Reply,
 } from 'lucide-react';
 import { formatAmount } from '@/app/lib/leaderRequests';
+import { clampScale, fitScale, VIEWER_MARGIN, zoomRange } from '@/app/lib/imageFit';
+import { albumLayout, CHAT_IMG_MAX_H, CHAT_IMG_MAX_W, groupAlbums, singleImageSize } from '@/app/lib/chatAlbum';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { useTheme } from '@/app/components/ThemeProvider';
@@ -82,6 +86,10 @@ type TicketDetail = {
   assignedTo: number | null;
   assigneeName: string | null;
   canSettle: boolean;
+  // Staff-set "Urgent — leader reply needed" (migration 0058).
+  replyUrgentAt: string | null;
+  // Adding new account 6+ shops template (migration 0059) — meta only.
+  shopsFile?: { name: string; rows: number; sizeBytes: number; deleted: boolean } | null;
   staffReadMessageId?: number | null;
   // Submitting leader group's presence (app/lib/presence.ts).
   leaderPresence?: LeaderPresence | null;
@@ -103,8 +111,11 @@ type Message = {
   imageWidth: number | null;
   imageHeight: number | null;
   attachmentName: string | null;
+  // Quoted reply (migration 0057): preview of the message this one answers.
+  replyTo?: ReplyPreview | null;
   createdAt: string;
 };
+type ReplyPreview = { id: number; senderRole: 'leader' | 'staff' | 'system'; senderName?: string | null; text: string; hasImage: boolean };
 
 // System rows for the status history (GET /api/tickets/:id?messages=none
 // sends all of them — the thread itself is paged).
@@ -126,6 +137,7 @@ type OutItem = {
   progress: number | null;
   error: string | null;
   createdAt: string;
+  replyTo: ReplyPreview | null;
 };
 
 type Note = {
@@ -315,7 +327,17 @@ const TKD_CSS = `
 .tkd-viewer .tkd-v{transition:background-color .15s ease,color .15s ease}
 .tkd-viewer .tkd-v:hover{background:rgba(255,255,255,.1);color:#fff}
 .tkd-viewer :focus-visible{outline:2px solid #fff;outline-offset:2px}
-@media (prefers-reduced-motion: reduce){.tkd *,.tkd-viewer *{transition:none!important;transform:none!important}}
+/* jump to a quoted message */
+.tkd-jump{animation:tkdJump 1.4s ease}
+@keyframes tkdJump{0%,45%{background:rgba(51,144,236,.16);border-radius:16px}100%{background:transparent}}
+/* image viewer: native modal <dialog>, full screen, nothing behind it scrolls */
+dialog.tkd-viewer{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;color:#E5E7EB;background:rgba(8,10,14,.96);overflow:hidden;overscroll-behavior:contain}
+dialog.tkd-viewer[open]{display:flex;flex-direction:column}
+dialog.tkd-viewer::backdrop{background:transparent;overflow:hidden;overscroll-behavior:contain}
+dialog.tkd-viewer .tkd-stage{overscroll-behavior:contain}
+/* reduced motion: no transitions and no hover lift. Transforms that place things
+   (centring, rotation) stay — switching them off moved the viewer image off-centre. */
+@media (prefers-reduced-motion: reduce){.tkd *,.tkd-viewer *{transition:none!important}.tkd .tkd-img:hover{transform:none}.tkd-jump{animation:none}}
 `;
 
 const CARD = 'rounded-2xl border border-[#E7E9EE] bg-white shadow-[0_1px_2px_rgba(11,18,32,0.04)] dark:border-[#262B38] dark:bg-[#12151D] dark:shadow-none';
@@ -329,6 +351,14 @@ type PendingImage = { file: File; url: string };
 // sends) goes through this, so a message can never appear twice. Unchanged
 // rows keep their object identity, so memoized rows don't re-render.
 const isAbort = (err: unknown) => err instanceof DOMException && err.name === 'AbortError';
+
+// Every request of this view gives up after this long. A request that never
+// settles (a tab throttled/asleep while idle, a dropped connection) would
+// otherwise hold its in-flight lock forever and silently stop new messages.
+const FETCH_TIMEOUT_MS = 10_000;
+const META_FAILS_BEFORE_ERROR = 3;
+// focus / visible / online can fire together — one fresh sync covers them.
+const WAKE_SYNC_MIN_GAP_MS = 2_000;
 
 function mergeMessages(prev: Message[], incoming: Message[]): Message[] {
   if (incoming.length === 0) return prev;
@@ -377,6 +407,11 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   const [meId, setMeId] = useState<number | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const metaFailsRef = useRef(0); // ticket-meta loads failed in a row
+  // Set when a request comes back 401 (2h idle / 12h session ended) — shown
+  // as a banner instead of failing silently; polling stops.
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const sessionExpiredRef = useRef(false);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<PendingImage | null>(null);
   const [outbox, setOutbox] = useState<OutItem[]>([]);
@@ -387,6 +422,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   const [readSnap, setReadSnap] = useState<number | null>(null);
   const [divider, setDivider] = useState<{ id: number; count: number } | null | undefined>(undefined);
   const [statusUpdating, setStatusUpdating] = useState(false);
+  const [urgentSaving, setUrgentSaving] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [confirmSettleOpen, setConfirmSettleOpen] = useState(false);
   const [confirmRejectOpen, setConfirmRejectOpen] = useState(false);
@@ -411,7 +447,10 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   // One controller for every request this view makes — aborted on unmount.
   const abortRef = useRef<AbortController>(new AbortController());
   const olderInFlight = useRef(false);
-  const newerInFlight = useRef(false);
+  // The current newer/latest request (null = none). A token rather than a
+  // boolean so a superseded request's late finish can't clear a newer one's lock.
+  const newerInFlight = useRef<object | null>(null);
+  const lastWakeSync = useRef(0);
   // Set right before prepending older messages; the layout effect restores
   // the reader's position from it (no jump).
   const restoreScroll = useRef<{ height: number; top: number } | null>(null);
@@ -457,17 +496,40 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   useEffect(() => {
     const controller = new AbortController();
     abortRef.current = controller;
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      // Locks don't outlive the mount (dev Strict Mode remounts with the
+      // same refs — a held lock would make the second mount skip its fetch).
+      newerInFlight.current = null;
+      olderInFlight.current = false;
+    };
   }, []);
 
+  // Aborted on unmount OR after FETCH_TIMEOUT_MS (body read included).
   const getJson = useCallback(async (url: string) => {
-    const res = await fetch(url, { headers: BACKGROUND_POLL_HEADERS, signal: abortRef.current.signal });
-    if (res.status === 404) {
-      setNotFound(true);
-      return null;
+    const parent = abortRef.current.signal;
+    const ctrl = new AbortController();
+    const onParentAbort = () => ctrl.abort();
+    if (parent.aborted) ctrl.abort();
+    else parent.addEventListener('abort', onParentAbort, { once: true });
+    const timer = setTimeout(() => ctrl.abort(new DOMException('Request timed out', 'TimeoutError')), FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { headers: BACKGROUND_POLL_HEADERS, signal: ctrl.signal, cache: 'no-store' });
+      if (res.status === 401) {
+        sessionExpiredRef.current = true;
+        setSessionExpired(true);
+        throw new Error('Session expired');
+      }
+      if (res.status === 404) {
+        setNotFound(true);
+        return null;
+      }
+      if (!res.ok) throw new Error(`Request failed (${res.status})`);
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+      parent.removeEventListener('abort', onParentAbort);
     }
-    if (!res.ok) throw new Error(`Request failed (${res.status})`);
-    return res.json();
   }, []);
 
   // Ticket, readers, notes, status-history events — everything but the
@@ -476,6 +538,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     return getJson(`/api/tickets/${ticketId}?messages=none`)
       .then((data) => {
         if (!data) return;
+        metaFailsRef.current = 0;
         setLoadError(null);
         const same = <T,>(prev: T, next: T) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
         setTicket((prev) => same(prev, data.ticket as TicketDetail));
@@ -488,38 +551,72 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
         setReadSnap((prev) => prev ?? (Number(data.myReadId) || Number(data.ticket?.staffReadMessageId) || 0));
       })
       .catch((err) => {
-        if (!isAbort(err)) setLoadError('Could not load this ticket. Try refreshing the page.');
+        if (isAbort(err)) return;
+        // One failed poll (a network blip, a request stuck behind other tabs)
+        // fixes itself on the next one 4s later: only say so after
+        // META_FAILS_BEFORE_ERROR failures in a row.
+        metaFailsRef.current += 1;
+        if (metaFailsRef.current >= META_FAILS_BEFORE_ERROR) setLoadError('Could not load this ticket. Try refreshing the page.');
       });
   }, [getJson, ticketId]);
 
-  // Only messages newer than the newest we hold (polling, after actions).
-  const loadNewer = useCallback(() => {
-    const newest = messagesRef.current.at(-1)?.id;
-    if (newest == null || newerInFlight.current) return Promise.resolve();
-    newerInFlight.current = true;
-    return getJson(`/api/tickets/${ticketId}/messages?after_id=${newest}`)
-      .then((data) => {
-        const incoming = (data?.messages ?? []) as Message[];
-        if (incoming.length === 0) return;
-        const known = new Set(messagesRef.current.map((m) => m.id));
-        if (incoming.some((m) => !known.has(m.id))) {
-          if (wasNearBottomRef.current) stickToBottom.current = true;
-          else setNewPill(true);
-        }
-        setMessages((prev) => mergeMessages(prev, incoming));
-      })
-      .catch(() => {})
-      .finally(() => {
-        newerInFlight.current = false;
-      });
-  }, [getJson, ticketId]);
+  // Polling: only messages newer than the newest we hold.
+  // { latest: true }: the fresh latest page instead, merged by id — used on
+  // open and on wake, so nothing depends on the cached thread's cursor (a
+  // stale cache or a message saved out of id order still shows up).
+  // { force: true }: take over from a request that may be stuck.
+  const loadNewer = useCallback(
+    (opts: { latest?: boolean; force?: boolean } = {}) => {
+      if (newerInFlight.current && !opts.force) return Promise.resolve();
+      const token = {};
+      newerInFlight.current = token;
+      const newest = messagesRef.current.at(-1)?.id;
+      // An empty thread (fresh ticket — the leader's details live on the
+      // ticket, not as a message) has no id to page after: ask for the first
+      // page, so the leader's first reply shows here without a reload.
+      const latest = opts.latest || newest == null;
+      const url = latest ? `/api/tickets/${ticketId}/messages?limit=${PAGE_SIZE}` : `/api/tickets/${ticketId}/messages?after_id=${newest}`;
+      return getJson(url)
+        .then((data) => {
+          if (!data) return;
+          const incoming = (data.messages ?? []) as Message[];
+          const known = new Set(messagesRef.current.map((m) => m.id));
+          const hasNew = incoming.some((m) => !known.has(m.id));
+          if (hasNew) {
+            if (wasNearBottomRef.current) stickToBottom.current = true;
+            else setNewPill(true);
+          }
+          if (latest) {
+            const more = Boolean(data.has_more);
+            // More than a page arrived since what we hold: there may be a
+            // hole between the two, so start over from the latest page
+            // (older ones load on scroll-up as usual).
+            const gap = newest != null && more && incoming.length > 0 && incoming[0].id > newest;
+            if (newest == null || gap) {
+              hasMoreRef.current = more;
+              setHasMore(more);
+            }
+            if (gap) {
+              setMessages(incoming);
+              return;
+            }
+          }
+          if (incoming.length > 0) setMessages((prev) => mergeMessages(prev, incoming));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (newerInFlight.current === token) newerInFlight.current = null;
+        });
+    },
+    [getJson, ticketId]
+  );
 
-  // First open: the latest page — or the cache instantly, then only what's
-  // new since it.
+  // First open: the latest page — or the cache instantly, then the fresh
+  // latest page merged over it.
   useEffect(() => {
     loadMeta();
     if (getCachedThread<Message>(ticketId)) {
-      loadNewer();
+      loadNewer({ latest: true, force: true });
       return;
     }
     getJson(`/api/tickets/${ticketId}/messages?limit=${PAGE_SIZE}`)
@@ -575,9 +672,32 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
   // hidden tab): meta always (status, ticks), new messages unless the ticket
   // is final — a leader Reopen flips the status back and it resumes.
   useVisibilityPolling(() => {
+    if (sessionExpiredRef.current) return;
     loadMeta();
     if (!ticketFinalRef.current) loadNewer();
   }, POLL_INTERVAL_MS);
+
+  // Coming back (tab visible again, window focus, network back online):
+  // drop whatever lock an idle/sleeping tab may have left behind and pull
+  // the fresh latest page.
+  useEffect(() => {
+    const wake = () => {
+      if (document.visibilityState !== 'visible' || sessionExpiredRef.current) return;
+      const now = Date.now();
+      if (now - lastWakeSync.current < WAKE_SYNC_MIN_GAP_MS) return;
+      lastWakeSync.current = now;
+      loadMeta();
+      loadNewer({ latest: true, force: true });
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('focus', wake);
+    window.addEventListener('online', wake);
+    return () => {
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('online', wake);
+    };
+  }, [loadMeta, loadNewer]);
 
   const refreshAll = useCallback(() => {
     loadMeta();
@@ -731,6 +851,20 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     if (el) messageEls.current.set(id, el);
     else messageEls.current.delete(id);
   }, []);
+  // Quoted reply: the message being answered (composer bar) + jump to a
+  // quoted original when it's loaded in the thread.
+  const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+  const startReply = useCallback((m: Message) => {
+    setReplyingTo(m);
+    inputRef.current?.focus();
+  }, []);
+  const jumpTo = useCallback((id: number) => {
+    const el = messageEls.current.get(id);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add('tkd-jump');
+    setTimeout(() => el.classList.remove('tkd-jump'), 1400);
+  }, []);
 
   // Menus / popovers close on outside click.
   useEffect(() => {
@@ -787,7 +921,11 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
           // Kept, so Retry after a failed post doesn't upload again.
           patchOut(key, { attachmentId, progress: 100 });
         }
-        const res = await postWithTimeout(`/api/tickets/${ticketId}/messages`, { message: item.text, ...(attachmentId ? { attachmentId } : {}) }, abortRef.current.signal);
+        const res = await postWithTimeout(
+          `/api/tickets/${ticketId}/messages`,
+          { message: item.text, ...(attachmentId ? { attachmentId } : {}), ...(item.replyTo ? { replyToId: item.replyTo.id } : {}) },
+          abortRef.current.signal
+        );
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Could not send your message.');
         const created = data.message as Message | undefined;
@@ -831,6 +969,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
       progress: pending ? 0 : null,
       error: null,
       createdAt: new Date().toISOString(),
+      replyTo: replyingTo ? previewOf(replyingTo) : null,
     };
     outboxRef.current = [...outboxRef.current, item];
     setOutbox(outboxRef.current);
@@ -838,6 +977,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     stickToBottom.current = true;
     setNewPill(false);
     setDraft('');
+    setReplyingTo(null);
     clearPending();
     enqueueSend(item.key);
   }
@@ -872,6 +1012,31 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     }
   }
 
+  // Staff "Urgent" (Details card): tells the LEADER a quick reply is needed —
+  // shown on the agent app. Optimistic; reverted on failure.
+  async function toggleReplyUrgent() {
+    if (!ticket || urgentSaving) return;
+    const prev = ticket.replyUrgentAt;
+    const urgent = !prev;
+    setUrgentSaving(true);
+    setTicket((t) => (t ? { ...t, replyUrgentAt: urgent ? new Date().toISOString() : null } : t));
+    try {
+      const res = await fetch(`/api/tickets/${ticketId}/reply-urgent`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ urgent }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not update Urgent.');
+      setTicket((t) => (t ? { ...t, replyUrgentAt: data.replyUrgentAt ?? null } : t));
+    } catch (err) {
+      setTicket((t) => (t ? { ...t, replyUrgentAt: prev } : t));
+      setToast({ type: 'error', message: err instanceof Error ? err.message : 'Could not update Urgent.' });
+    } finally {
+      setUrgentSaving(false);
+    }
+  }
+
   // Rejecting sends the leader a real explanatory message and closes the
   // ticket — its own POST .../reject endpoint (see that route).
   async function handleReject() {
@@ -903,10 +1068,29 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
     }
   }
 
+  // Back to the list as it was left: through history when this ticket was
+  // opened from a list row (that entry's URL carries the filters + search,
+  // and its scroll is restored), else to the last list query remembered
+  // (e.g. a reload here, or arriving from a notification).
+  // `query` = an explicit new search ("Leader's other tickets").
   function goToQueue(query?: string) {
     markLeftThread();
-    router.push(query ? `/staff/tickets?q=${encodeURIComponent(query)}` : '/staff/tickets');
+    if (query) {
+      router.push(`/staff/tickets?q=${encodeURIComponent(query)}`);
+      return;
+    }
+    if (wasOpenedFromList(Number(ticketId)) && window.history.length > 1) {
+      setOpenedFromList(null);
+      router.back();
+      return;
+    }
+    router.push(`/staff/tickets${getListQuery()}`);
   }
+  // Latest goToQueue for the Esc listener below (no re-subscribe per render).
+  const goToQueueRef = useRef(goToQueue);
+  useEffect(() => {
+    goToQueueRef.current = goToQueue;
+  });
 
   // Esc = back to the queue. Anything open closes first instead (image
   // viewer / confirm / reassign dialogs handle their own Esc; menus, the
@@ -927,12 +1111,11 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
         el.blur();
         return;
       }
-      markLeftThread();
-      router.push('/staff/tickets');
+      goToQueueRef.current();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [viewer, confirmSettleOpen, confirmRejectOpen, reassignOpen, menuOpen, seenOpen, searchOpen, router]);
+  }, [viewer, confirmSettleOpen, confirmRejectOpen, reassignOpen, menuOpen, seenOpen, searchOpen]);
 
   // In-chat search: one result per message containing the query; arrows
   // step through them (newest = start), scrolling each into view.
@@ -993,6 +1176,13 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
         .filter((r) => r.readId >= lastSeenStaffMsg!.id)
         .sort((a, b) => new Date(a.seenAt!).getTime() - new Date(b.seenAt!).getTime())
     : [];
+  // Image-only messages sent close together → one album (never across the
+  // unread divider or the "Seen by" line).
+  const albums = groupAlbums(
+    messages,
+    (id) => divider?.id === id,
+    (id) => lastSeenStaffMsg?.id === id
+  );
 
   return (
     <div className="tkd flex h-full min-w-0 flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8">
@@ -1004,7 +1194,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
             <h1 className="truncate text-[14px] font-bold leading-tight">
               <span className="font-medium text-muted-foreground">Tickets</span>
               <span className="font-medium text-muted-foreground"> / </span>
-              <span className="text-foreground">{ticket ? `TCK-${ticket.id}` : ''}</span>
+              <span className="text-foreground">{ticket ? formatTicketId(ticket.id) : ''}</span>
             </h1>
           </div>
           <div className="flex shrink-0 items-center gap-3">
@@ -1030,11 +1220,18 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
           </div>
         </div>
 
-        {loadError && (
-          <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">{loadError}</div>
+        {sessionExpired ? (
+          <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+            Your session has expired, so new messages can&apos;t load.{' '}
+            <a href="/login" className="font-semibold underline">
+              Sign in again
+            </a>
+          </div>
+        ) : (
+          loadError && <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">{loadError}</div>
         )}
 
-        {!ticket && !loadError && (
+        {!ticket && !loadError && !sessionExpired && (
           <div className="flex flex-1 items-center justify-center text-muted-foreground">
             <Loader2 size={20} className="animate-spin" strokeWidth={1.75} />
           </div>
@@ -1212,11 +1409,44 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                   {!threadLoaded && <ThreadSkeleton />}
                   {threadLoaded && messages.length === 0 && <p className="py-6 text-center text-[13px] text-muted-foreground">No messages yet. Send one below.</p>}
                   {messages.map((m, i) => {
+                    const album = albums.get(m.id);
+                    if (album === null) return null; // drawn by its album's first message
+                    const last = album ? album[album.length - 1] : m;
                     const prev = messages[i - 1];
-                    const next = messages[i + 1];
+                    const next = messages[i + (album ? album.length : 1)];
                     const showDay = !prev || dayKey(prev.createdAt) !== dayKey(m.createdAt);
-                    const sameAsNext = !!next && next.senderRole === m.senderRole && next.senderId === m.senderId && dayKey(next.createdAt) === dayKey(m.createdAt);
+                    const sameAsNext = !!next && next.senderRole === m.senderRole && next.senderId === m.senderId && dayKey(next.createdAt) === dayKey(last.createdAt);
                     const sameAsPrev = !showDay && !!prev && prev.senderRole === m.senderRole && prev.senderId === m.senderId;
+                    if (album)
+                      return (
+                        <Fragment key={m.id}>
+                          {divider?.id === m.id && (
+                            <div ref={dividerElRef} className="my-1.5 flex shrink-0 items-center gap-3" role="separator">
+                              <span className="h-px flex-1 bg-[#3390EC]/30" />
+                              <span className="rounded-full bg-[#3390EC]/10 px-3 py-1 text-[12px] font-semibold text-[#1E6FC4] dark:text-[#7DB8F2]">
+                                {divider.count === 1 ? '1 unread message' : `${divider.count} unread messages`}
+                              </span>
+                              <span className="h-px flex-1 bg-[#3390EC]/30" />
+                            </div>
+                          )}
+                          <AlbumRow
+                            members={album}
+                            localImages={localImages}
+                            showDay={showDay}
+                            firstRow={i === 0}
+                            sameAsPrev={sameAsPrev}
+                            groupEnd={!sameAsNext}
+                            receipt={last.senderRole === 'staff' ? receiptOf(last, readers) : null}
+                            leaderName={leaderName}
+                            onOpenImage={openImage}
+                            register={registerMessage}
+                            onReply={canSettle && !isFinal ? startReply : undefined}
+                          />
+                          {lastSeenStaffMsg?.id === last.id && seenBy.length > 0 && (
+                            <SeenByLine seenBy={seenBy} seenRef={seenRef} open={seenOpen} onToggle={() => setSeenOpen((v) => !v)} />
+                          )}
+                        </Fragment>
+                      );
                     return (
                       <Fragment key={m.id}>
                         {divider?.id === m.id && (
@@ -1241,44 +1471,11 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                           leaderName={leaderName}
                           onOpenImage={openImage}
                           register={registerMessage}
+                          onReply={canSettle && !isFinal ? startReply : undefined}
+                          onJump={jumpTo}
                         />
                         {lastSeenStaffMsg?.id === m.id && seenBy.length > 0 && (
-                          <div ref={seenRef} className="relative mr-1.5 self-end">
-                            <button
-                              type="button"
-                              onClick={() => setSeenOpen((v) => !v)}
-                              aria-expanded={seenOpen}
-                              className="tkd-b tkd-icon flex items-center gap-1.5 rounded-full px-1.5 py-[3px] text-[11px] text-[#6B7280] dark:text-[#9AA3B2]"
-                            >
-                              Seen by {seenBy[0].name}
-                              {seenBy.length > 1 ? ` +${seenBy.length - 1}` : ''}
-                              <span className="flex">
-                                {seenBy.slice(0, 3).map((r, k) => (
-                                  <span
-                                    key={r.userId}
-                                    className={`grid h-4 w-4 place-items-center rounded-full border border-white bg-[#FFB86B] text-[7px] font-bold text-white dark:border-[#12151D] ${k ? '-ml-1' : ''}`}
-                                    aria-hidden
-                                  >
-                                    {initials(r.name)}
-                                  </span>
-                                ))}
-                              </span>
-                            </button>
-                            {seenOpen && (
-                              <div className="absolute bottom-[30px] right-0 z-20 w-[230px] rounded-xl border border-[#E7E9EE] bg-white p-1.5 shadow-[0_20px_40px_-16px_rgba(11,18,32,0.3)] dark:border-[#262B38] dark:bg-[#12151D]">
-                                <div className={`${LABEL} px-2 py-1.5`}>Seen by {seenBy.length}</div>
-                                {seenBy.map((r) => (
-                                  <div key={r.userId} className="flex items-center gap-2.5 rounded-lg px-2 py-[7px]">
-                                    <span className="grid h-7 w-7 place-items-center rounded-full bg-[#FFB86B] text-[11px] font-bold text-white" aria-hidden>
-                                      {initials(r.name)}
-                                    </span>
-                                    <span className="flex-1 truncate text-[13px] font-medium text-foreground">{r.name}</span>
-                                    <span className="text-[11px] text-[#6B7280] dark:text-[#9AA3B2]">{r.seenAt ? formatDateTime(r.seenAt) : ''}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
+                          <SeenByLine seenBy={seenBy} seenRef={seenRef} open={seenOpen} onToggle={() => setSeenOpen((v) => !v)} />
                         )}
                       </Fragment>
                     );
@@ -1313,6 +1510,18 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                   </p>
                 ) : (
                   <>
+                    {replyingTo && (
+                      <div className="mx-1.5 mb-2 flex items-center gap-2.5 rounded-[12px] border border-[#E7E9EE] bg-white py-1.5 pl-3 pr-1.5 dark:border-[#262B38] dark:bg-[#1A1E29]">
+                        <Reply size={16} className="shrink-0 text-[#3390EC]" />
+                        <div className="min-w-0 flex-1 border-l-[3px] border-[#3390EC] pl-2">
+                          <span className="block truncate text-[12px] font-semibold text-[#3390EC]">Replying to {replyWho(previewOf(replyingTo), leaderName)}</span>
+                          <span className="block truncate text-[12.5px] text-[#6B7280] dark:text-[#9AA3B2]">{replyingTo.message || (replyingTo.attachmentUrl ? '📷 Photo' : '')}</span>
+                        </div>
+                        <button type="button" onClick={() => setReplyingTo(null)} aria-label="Cancel reply" className="tkd-b tkd-icon grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg text-[#6B7280]">
+                          <X size={16} />
+                        </button>
+                      </div>
+                    )}
                     {pending && (
                       <div className="mx-1.5 mb-2 flex w-max max-w-full items-center gap-2.5 rounded-[14px] border border-[#E7E9EE] bg-white p-2 dark:border-[#262B38] dark:bg-[#1A1E29]">
                         {/* eslint-disable-next-line @next/next/no-img-element -- local blob: preview of the picked file */}
@@ -1401,7 +1610,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                     <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dot}`} aria-hidden />
                     {statusMeta.label}
                   </span>
-                  <span className="text-[12px] font-medium tabular-nums text-[#6B7280] dark:text-[#9AA3B2]">#TCK-{ticket.id}</span>
+                  <span className="text-[12px] font-medium tabular-nums text-[#6B7280] dark:text-[#9AA3B2]">{formatTicketId(ticket.id)}</span>
                 </div>
                 {canSettle && (
                   <>
@@ -1432,11 +1641,42 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
 
               {/* 3. Details */}
               <div className={`${CARD} shrink-0 p-5`}>
-                <div className={`${LABEL} mb-3`}>Details</div>
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div className={LABEL}>Details</div>
+                  {/* Urgent for the LEADER (agent app shows it); gone once the ticket is done */}
+                  {!isFinal &&
+                    (canSettle ? (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={!!ticket.replyUrgentAt}
+                        aria-label="Urgent — leader needs to reply quickly"
+                        title={ticket.replyUrgentAt ? 'Urgent: shown to the leader. Click to turn off.' : 'Mark urgent: tells the leader to reply quickly.'}
+                        onClick={toggleReplyUrgent}
+                        disabled={urgentSaving}
+                        className={`inline-flex items-center gap-2 rounded-full border py-1 pl-2.5 pr-1 text-[12px] font-semibold transition-colors disabled:opacity-70 ${
+                          ticket.replyUrgentAt
+                            ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
+                            : 'border-[#E7E9EE] bg-white text-[#6B7280] hover:bg-[#F7F8FA] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9AA3B2] dark:hover:bg-[#1A1E29]'
+                        }`}
+                      >
+                        Urgent
+                        <span className={`relative h-[18px] w-[30px] rounded-full transition-colors ${ticket.replyUrgentAt ? 'bg-rose-500' : 'bg-[#D1D5DB] dark:bg-[#3A4150]'}`}>
+                          <span className={`absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-[left] ${ticket.replyUrgentAt ? 'left-[14px]' : 'left-[2px]'}`} />
+                        </span>
+                      </button>
+                    ) : (
+                      ticket.replyUrgentAt && (
+                        <span className="inline-flex items-center rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">Urgent</span>
+                      )
+                    ))}
+                </div>
                 <dl className="grid grid-cols-[96px_1fr] items-center gap-y-3 text-[13px]">
                   <DetailRow label="Team" value={teamLabel(ticket)} />
                   <DetailRow label="Type" value={TITLE_LABEL[ticket.title]} />
                   {ticket.title === 'agent_concern' && <DetailRow label="Issue" value={ticket.issueType ?? '−'} />}
+                  {/* Shop replacement reason (agent app form; older tickets have none) */}
+                  {ticket.title === 'shop_replacement' && ticket.issueType && <DetailRow label="Reason" value={ticket.issueType} />}
                   {(ticket.title === 'topup_request' || ticket.title === 'settlement_request') && (
                     <>
                       <DetailRow label="Wallet" value={ticket.requestWallet ?? '−'} />
@@ -1448,6 +1688,28 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
                       <DetailRow label="Daily limit" value={ticket.dailyLimit ? formatAmount(ticket.dailyLimit) : '−'} />
                       <DetailRow label="Limit duration" value={ticket.limitDuration ? DURATION_LABEL[ticket.limitDuration] : '−'} />
                       <DetailRow label="No. of shops" value={ticket.numShops != null ? String(ticket.numShops) : '−'} />
+                      {/* 6+ shops template (migration 0059): settlers download it; wiped once the ticket closes (holds PINs). */}
+                      {ticket.shopsFile && (
+                        <>
+                          <dt className="text-[#6B7280] dark:text-[#9AA3B2]">Shops file</dt>
+                          <dd className="m-0 flex min-w-0 items-center gap-2 font-medium text-[#0B1220] dark:text-[#E8EAEE]">
+                            {ticket.shopsFile.deleted ? (
+                              <span className="text-[12px] font-normal text-[#6B7280] dark:text-[#9AA3B2]">Removed when the ticket closed</span>
+                            ) : canSettle ? (
+                              <a
+                                href={`/api/tickets/${ticket.id}/shops-file`}
+                                className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-[#E7E9EE] px-2.5 py-1 text-[12px] font-semibold hover:bg-[#F7F8FA] dark:border-[#262B38] dark:hover:bg-[#1A1E29]"
+                                title={`Download ${ticket.shopsFile.name}`}
+                              >
+                                <Download size={13} className="shrink-0" />
+                                <span className="truncate">{ticket.shopsFile.name}</span>
+                              </a>
+                            ) : (
+                              <span className="truncate">{ticket.shopsFile.name}</span>
+                            )}
+                          </dd>
+                        </>
+                      )}
                     </>
                   )}
                 </dl>
@@ -1484,7 +1746,7 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
           }}
         />
       )}
-      {viewer && <ImageViewer viewer={viewer} onClose={() => setViewer(null)} onToast={setToast} />}
+      {viewer && <ImageViewer key={viewer.url} viewer={viewer} onClose={() => setViewer(null)} onToast={setToast} />}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
@@ -1493,20 +1755,154 @@ function TicketDetailView({ ticketId }: { ticketId: string }) {
 // Image box sizes. With the original's pixel size known (newer uploads) the
 // box is reserved up front via aspect-ratio, so nothing shifts as the lazy
 // thumbnail arrives; older images get a fixed box (object-cover).
-const IMG_ONLY_MAX_W = 300;
-const IMG_ONLY_MAX_H = 320;
-
+// Telegram style: the whole image inside a 260 × 320 box (app/lib/chatAlbum.ts).
 function imageOnlyStyle(m: Message): React.CSSProperties {
-  if (m.imageWidth && m.imageHeight) {
-    const scale = Math.min(1, IMG_ONLY_MAX_W / m.imageWidth, IMG_ONLY_MAX_H / m.imageHeight);
-    return { width: Math.round(m.imageWidth * scale), aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxWidth: '60vw' };
-  }
-  return { width: 240, height: 180, maxWidth: '60vw' };
+  const { w, h } = singleImageSize(m.imageWidth, m.imageHeight);
+  if (m.imageWidth && m.imageHeight) return { width: w, aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxWidth: '60vw' };
+  return { width: w, height: h, maxWidth: '60vw' };
 }
 
 function captionImageStyle(m: Message): React.CSSProperties {
-  if (m.imageWidth && m.imageHeight) return { aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxHeight: IMG_ONLY_MAX_H };
+  if (m.imageWidth && m.imageHeight) return { aspectRatio: `${m.imageWidth} / ${m.imageHeight}`, maxHeight: CHAT_IMG_MAX_H };
   return { height: 180 };
+}
+
+// "Seen by <name> +n" under our latest seen message, with the reader list.
+function SeenByLine({ seenBy, seenRef, open, onToggle }: { seenBy: Reader[]; seenRef: React.RefObject<HTMLDivElement | null>; open: boolean; onToggle: () => void }) {
+  return (
+    <div ref={seenRef} className="relative mr-1.5 self-end">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="tkd-b tkd-icon flex items-center gap-1.5 rounded-full px-1.5 py-[3px] text-[11px] text-[#6B7280] dark:text-[#9AA3B2]"
+      >
+        Seen by {seenBy[0].name}
+        {seenBy.length > 1 ? ` +${seenBy.length - 1}` : ''}
+        <span className="flex">
+          {seenBy.slice(0, 3).map((r, k) => (
+            <span
+              key={r.userId}
+              className={`grid h-4 w-4 place-items-center rounded-full border border-white bg-[#FFB86B] text-[7px] font-bold text-white dark:border-[#12151D] ${k ? '-ml-1' : ''}`}
+              aria-hidden
+            >
+              {initials(r.name)}
+            </span>
+          ))}
+        </span>
+      </button>
+      {open && (
+        <div className="absolute bottom-[30px] right-0 z-20 w-[230px] rounded-xl border border-[#E7E9EE] bg-white p-1.5 shadow-[0_20px_40px_-16px_rgba(11,18,32,0.3)] dark:border-[#262B38] dark:bg-[#12151D]">
+          <div className={`${LABEL} px-2 py-1.5`}>Seen by {seenBy.length}</div>
+          {seenBy.map((r) => (
+            <div key={r.userId} className="flex items-center gap-2.5 rounded-lg px-2 py-[7px]">
+              <span className="grid h-7 w-7 place-items-center rounded-full bg-[#FFB86B] text-[11px] font-bold text-white" aria-hidden>
+                {initials(r.name)}
+              </span>
+              <span className="flex-1 truncate text-[13px] font-medium text-foreground">{r.name}</span>
+              <span className="text-[11px] text-[#6B7280] dark:text-[#9AA3B2]">{r.seenAt ? formatDateTime(r.seenAt) : ''}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Several image-only messages sent together: one Telegram-style album
+// (justified rows, 2px gaps, 12px outer corners), the last one's time and
+// ticks on the bottom-right image. Each image is still its own message
+// (registered for read receipts / jump-to), and opens the viewer.
+function AlbumRow({
+  members,
+  localImages,
+  showDay,
+  firstRow,
+  sameAsPrev,
+  groupEnd,
+  receipt,
+  leaderName,
+  onOpenImage,
+  register,
+  onReply,
+}: {
+  members: Message[];
+  localImages: ReadonlyMap<number, string>;
+  showDay: boolean;
+  firstRow: boolean;
+  sameAsPrev: boolean;
+  groupEnd: boolean;
+  receipt: Receipt | null;
+  leaderName: string;
+  onOpenImage: (m: Message) => void;
+  register: (id: number, el: HTMLElement | null) => void;
+  onReply?: (m: Message) => void;
+}) {
+  const first = members[0];
+  const last = members[members.length - 1];
+  const isStaffMsg = first.senderRole === 'staff';
+  const rows = albumLayout(members.map((m) => ({ w: m.imageWidth, h: m.imageHeight })));
+  const [loaded, setLoaded] = useState<Set<number>>(() => new Set(members.filter((m) => localImages.has(m.id)).map((m) => m.id)));
+  const timeTitle = receipt ? `${RECEIPT_LABEL[receipt]} · ${formatDateTime(last.createdAt)}` : formatDateTime(last.createdAt);
+  const replyBtn = onReply ? (
+    <button
+      type="button"
+      onClick={() => onReply(last)}
+      aria-label="Reply"
+      title="Reply"
+      className="tkd-b grid h-7 w-7 shrink-0 place-items-center self-center rounded-full text-[#8A9099] opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+    >
+      <Reply size={15} />
+    </button>
+  ) : null;
+  let k = 0;
+  return (
+    <>
+      {showDay && <div className={`${PILL} ${firstRow ? '' : 'mt-2'}`}>{dayLabel(first.createdAt)}</div>}
+      <div className={`group flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+        {isStaffMsg && replyBtn}
+        {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
+        <div className="relative flex max-w-[60vw] flex-col gap-[2px] overflow-hidden rounded-[12px]" style={{ width: CHAT_IMG_MAX_W }} role="group" aria-label={`${members.length} images`}>
+          {rows.map((row, r) => (
+            <div key={r} className="flex gap-[2px]" style={{ height: row.h }}>
+              {row.cells.map((cell) => {
+                const m = members[k++];
+                const src = localImages.get(m.id) ?? m.thumbUrl ?? m.attachmentUrl ?? undefined;
+                const ok = loaded.has(m.id);
+                return (
+                  <button
+                    key={m.id}
+                    ref={(el) => register(m.id, el)}
+                    type="button"
+                    onClick={() => onOpenImage(m)}
+                    aria-label="Open image"
+                    title={formatDateTime(m.createdAt)}
+                    className={`block h-full min-w-0 cursor-zoom-in overflow-hidden bg-[#E7E9EE] dark:bg-[#1E2330] ${ok ? '' : 'animate-pulse'}`}
+                    style={{ flex: `${cell.w} 1 0` }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
+                    <img
+                      src={src}
+                      alt={m.attachmentName ?? 'Image'}
+                      loading="lazy"
+                      decoding="async"
+                      onLoad={() => setLoaded((s) => new Set(s).add(m.id))}
+                      className={`block h-full w-full object-cover transition-opacity duration-200 ${ok ? 'opacity-100' : 'opacity-0'}`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+          <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-[3px] rounded-full bg-black/50 px-[7px] py-0.5 text-[11px] text-white" title={timeTitle}>
+            {formatTime(last.createdAt)}
+            {receipt && <Ticks receipt={receipt} onImage />}
+          </span>
+        </div>
+        {!isStaffMsg && replyBtn}
+      </div>
+    </>
+  );
 }
 
 // One chat row. Memoized: props are the message object (identity kept by
@@ -1525,6 +1921,8 @@ const MessageRow = memo(function MessageRow({
   leaderName,
   onOpenImage,
   register,
+  onReply,
+  onJump,
 }: {
   m: Message;
   // Our own just-sent image, from the local file (no reload, no blank box).
@@ -1539,6 +1937,10 @@ const MessageRow = memo(function MessageRow({
   leaderName: string;
   onOpenImage: (m: Message) => void;
   register: (id: number, el: HTMLElement | null) => void;
+  // Quoted reply: start one (hover button; omitted when the chat is closed /
+  // view-only) and jump to a quoted original.
+  onReply?: (m: Message) => void;
+  onJump: (id: number) => void;
 }) {
   // Soft shimmer until the image has loaded (older images have no
   // thumbnail and can take a moment).
@@ -1546,6 +1948,22 @@ const MessageRow = memo(function MessageRow({
   const shimmer = imgLoaded ? '' : 'animate-pulse';
   const day = showDay ? <div className={`${PILL} ${firstRow ? '' : 'mt-2'}`}>{dayLabel(m.createdAt)}</div> : null;
   const ref = (el: HTMLElement | null) => register(m.id, el);
+  // What the leader submitted (Adding new account file rows / replacement
+  // shops), no PIN — a multi-line record, kept after the file is wiped.
+  if (m.senderRole === 'system' && m.kind === 'submitted_data') {
+    return (
+      <>
+        {day}
+        <div
+          ref={ref}
+          title={formatDateTime(m.createdAt)}
+          className="mx-auto my-1 w-full max-w-[560px] whitespace-pre-wrap break-words rounded-xl border border-[#E7E9EE] bg-[#F7F8FA] px-3.5 py-2.5 text-[12px] leading-[1.6] text-[#374151] first-line:font-semibold first-line:text-[#0B1220] dark:border-[#262B38] dark:bg-[#1A1E29] dark:text-[#C3C9D4] dark:first-line:text-[#E8EAEE]"
+        >
+          {m.message}
+        </div>
+      </>
+    );
+  }
   if (m.senderRole === 'system') {
     return (
       <>
@@ -1559,24 +1977,37 @@ const MessageRow = memo(function MessageRow({
   const isStaffMsg = m.senderRole === 'staff';
   const timeTitle = receipt ? `${RECEIPT_LABEL[receipt]} · ${formatDateTime(m.createdAt)}` : formatDateTime(m.createdAt);
   const imgSrc = localSrc ?? m.thumbUrl ?? m.attachmentUrl;
+  const replyBtn = onReply ? (
+    <button
+      type="button"
+      onClick={() => onReply(m)}
+      aria-label="Reply"
+      title="Reply"
+      className="tkd-b grid h-7 w-7 shrink-0 place-items-center self-center rounded-full text-[#8A9099] opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+    >
+      <Reply size={15} />
+    </button>
+  ) : null;
 
-  // Image with no caption: no bubble, time pill on the image.
-  if (m.attachmentUrl && !m.message) {
+  // Image with no caption (and not a reply): no bubble, time pill on the image.
+  if (m.attachmentUrl && !m.message && !m.replyTo) {
     return (
       <>
         {day}
-        <div ref={ref} className={`flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+        <div ref={ref} className={`group flex items-end gap-2 ${isStaffMsg ? 'self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+          {isStaffMsg && replyBtn}
           {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
           <div className="relative">
-            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block cursor-zoom-in overflow-hidden rounded-[14px] bg-[#E7E9EE] dark:bg-[#1E2330] ${shimmer}`}>
+            <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block cursor-zoom-in overflow-hidden rounded-[12px] bg-[#E7E9EE] dark:bg-[#1E2330] ${shimmer}`}>
               {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
-              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" onLoad={() => setImgLoaded(true)} style={imageOnlyStyle(m)} className={`block rounded-[14px] object-cover transition-opacity duration-200 ${imgLoaded ? 'opacity-100' : 'opacity-0'}`} />
+              <img src={imgSrc ?? undefined} alt={m.attachmentName ?? 'Image'} loading="lazy" decoding="async" onLoad={() => setImgLoaded(true)} style={imageOnlyStyle(m)} className={`block rounded-[12px] object-cover transition-opacity duration-200 ${imgLoaded ? 'opacity-100' : 'opacity-0'}`} />
             </button>
             <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-[3px] rounded-full bg-black/50 px-[7px] py-0.5 text-[11px] text-white" title={timeTitle}>
               {formatTime(m.createdAt)}
               {receipt && <Ticks receipt={receipt} onImage />}
             </span>
           </div>
+          {!isStaffMsg && replyBtn}
         </div>
       </>
     );
@@ -1586,13 +2017,19 @@ const MessageRow = memo(function MessageRow({
   return (
     <>
       {day}
-      <div ref={ref} className={`flex max-w-[78%] items-end gap-2 md:max-w-[62%] ${isStaffMsg ? 'mr-[7px] self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+      <div ref={ref} className={`group flex max-w-[78%] items-end gap-2 md:max-w-[62%] ${isStaffMsg ? 'mr-[7px] self-end' : 'self-start'} ${sameAsPrev ? '' : 'mt-1'}`}>
+        {isStaffMsg && replyBtn}
         {!isStaffMsg && <LeaderAvatar name={leaderName} show={groupEnd} />}
         <div
           className={`${bubbleTail} min-w-0 text-[14px] leading-[1.45] text-[#0B1220] dark:text-[#E8EAEE] ${
             isStaffMsg ? 'bg-[#E2F7CF] dark:bg-[#24402E]' : 'bg-[#F1F3F5] dark:bg-[#1E2330]'
           } ${m.attachmentUrl ? 'w-[268px] max-w-full p-1' : 'px-3 pb-1.5 pt-[7px]'} ${isHit ? 'ring-2 ring-amber-300 dark:ring-amber-500/60' : ''}`}
         >
+          {m.replyTo && (
+            <div className={m.attachmentUrl ? 'px-1 pt-1' : ''}>
+              <ReplyQuote r={m.replyTo} leaderName={leaderName} onJump={onJump} />
+            </div>
+          )}
           {m.attachmentUrl && (
             <button type="button" onClick={() => onOpenImage(m)} aria-label="Open image" className={`tkd-img block w-full cursor-zoom-in overflow-hidden rounded-[11px_11px_6px_6px] bg-black/5 ${shimmer}`}>
               {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image, not optimizable by next/image */}
@@ -1611,6 +2048,7 @@ const MessageRow = memo(function MessageRow({
             </span>
           </div>
         </div>
+        {!isStaffMsg && replyBtn}
       </div>
     </>
   );
@@ -1667,6 +2105,27 @@ function OutboxRow({ item, onRetry, onDiscard }: { item: OutItem; onRetry: () =>
 }
 
 // First-open placeholder (no cache yet) — bubble shapes, both sides.
+// Quoted reply helpers (migration 0057).
+function previewOf(m: Message): ReplyPreview {
+  return { id: m.id, senderRole: m.senderRole, senderName: m.senderName, text: m.message.slice(0, 140), hasImage: !!m.attachmentUrl };
+}
+function replyWho(r: ReplyPreview, leaderName: string): string {
+  return r.senderRole === 'staff' ? (r.senderName ?? 'Staff') : leaderName;
+}
+// The quoted original inside a bubble; click jumps to it when it's loaded.
+function ReplyQuote({ r, leaderName, onJump }: { r: ReplyPreview; leaderName: string; onJump?: (id: number) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onJump?.(r.id)}
+      className="mb-1 block w-full min-w-0 rounded-[8px] border-l-[3px] border-[#3390EC] bg-black/[0.05] px-2 py-1 text-left dark:bg-white/[0.06]"
+    >
+      <span className="block truncate text-[12px] font-semibold text-[#3390EC]">{replyWho(r, leaderName)}</span>
+      <span className="block truncate text-[12.5px] text-[#4B5563] dark:text-[#AEB5C2]">{r.text || (r.hasImage ? '📷 Photo' : '')}</span>
+    </button>
+  );
+}
+
 function ThreadSkeleton() {
   const rows: [boolean, number][] = [
     [false, 220],
@@ -1994,17 +2453,95 @@ function NotesCard({ ticketId, notes, meId, onNotes }: { ticketId: number; notes
 
 // Full-screen image viewer. No delete anywhere — messages are a permanent
 // record (the API rejects deletes too).
+// Opens at "fit": the whole image visible, centred, never above 100% (small
+// images stay actual size). Zoom goes from fit to 300% (buttons, slider,
+// Ctrl/⌘ + wheel or trackpad pinch, anchored at the pointer); when the image
+// is bigger than the screen it scrolls / drags to pan. "Fit" button or a
+// double-click goes back to fit (double-click at fit → 100%).
 function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClose: () => void; onToast: (t: ToastState) => void }) {
-  const [zoom, setZoom] = useState(100);
   const [rotation, setRotation] = useState(0);
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [box, setBox] = useState<{ w: number; h: number } | null>(null);
+  const [scale, setScale] = useState<number | null>(null); // null = fit (follows window size / rotation)
+  const stageRef = useRef<HTMLDivElement>(null);
+  // Where to keep still while zooming: a point of the content (as a fraction of
+  // its size) that should stay under the same spot of the stage.
+  const anchorRef = useRef<{ fx: number; fy: number; sx: number; sy: number } | null>(null);
+  const dragRef = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
+  // Native modal <dialog>: top layer, the page behind is inert, Esc / back
+  // gesture close it (the 'close' event), focus returns to the opener.
+  useLayoutEffect(() => {
+    const d = dialogRef.current;
+    if (d && !d.open) d.showModal();
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => setBox({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const turned = rotation % 180 !== 0;
+  const fit = natural && box ? fitScale(natural, box, turned) : 1;
+  const { min: minScale, max: maxScale } = zoomRange(fit);
+  const s = scale == null ? fit : clampScale(scale, fit);
+  const atFit = Math.abs(s - fit) < 0.0005;
+
+  // On-screen sizes: the image itself, its rotated bounding box, and the
+  // scrollable content (at least the stage, plus a margin around the image).
+  const dw = natural ? natural.w * s : 0;
+  const dh = natural ? natural.h * s : 0;
+  const bw = turned ? dh : dw;
+  const bh = turned ? dw : dh;
+  const cw = Math.max(bw + VIEWER_MARGIN * 2, box?.w ?? 0);
+  const ch = Math.max(bh + VIEWER_MARGIN * 2, box?.h ?? 0);
+
+  function zoomTo(next: number | null, at?: { x: number; y: number }) {
+    const el = stageRef.current;
+    if (el) {
+      const r = el.getBoundingClientRect();
+      const sx = at ? at.x - r.left : el.clientWidth / 2;
+      const sy = at ? at.y - r.top : el.clientHeight / 2;
+      anchorRef.current = { fx: (el.scrollLeft + sx) / el.scrollWidth, fy: (el.scrollTop + sy) / el.scrollHeight, sx, sy };
+    }
+    if (next != null && next <= fit * 1.001) next = null; // reaching fit = back to following fit
+    setScale(next == null ? null : Math.min(maxScale, next));
+  }
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    const a = anchorRef.current;
+    if (!el || !a) return;
+    anchorRef.current = null;
+    el.scrollLeft = a.fx * el.scrollWidth - a.sx;
+    el.scrollTop = a.fy * el.scrollHeight - a.sy;
+  }, [s]);
+
+  // Ctrl/⌘ + wheel (and trackpad pinch, which arrives as one) zooms; a plain
+  // wheel scrolls. Non-passive so the page itself doesn't zoom.
+  const zoomRef = useRef(zoomTo);
+  const sRef = useRef(s);
+  useLayoutEffect(() => {
+    zoomRef.current = zoomTo;
+    sRef.current = s;
+  });
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      zoomRef.current(sRef.current * Math.exp(-e.deltaY * 0.0025), { x: e.clientX, y: e.clientY });
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   async function copyImage() {
     try {
@@ -2026,11 +2563,37 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
     }
   }
 
-  const btn = 'tkd-v grid h-10 w-10 place-items-center rounded-[10px] text-[#E5E7EB]';
+  // Scroll / drag only once zoomed past fit; at fit nothing can scroll.
+  const canPan = !atFit && (cw > (box?.w ?? 0) + 0.5 || ch > (box?.h ?? 0) + 0.5);
+  const btn = 'tkd-v grid h-10 w-10 place-items-center rounded-[10px] text-[#E5E7EB] disabled:opacity-40';
+  const pct = (v: number) => Math.round(v * 100);
   if (typeof document === 'undefined') return null;
+  // Centred with plain pixel offsets (no translate): exact both ways, and
+  // unaffected by reduced-motion rules that switch transforms off.
+  const left = (cw - dw) / 2;
+  const top = (ch - dh) / 2;
+  // Close through the dialog itself (its close event calls onClose), so the
+  // browser hands focus back to the image that opened it.
+  const close = () => {
+    const d = dialogRef.current;
+    if (d?.open) d.close();
+    else onClose();
+  };
+  // A click on the dark area (not the image, bars or buttons) closes it.
+  const closeOnBackdrop = (e: React.MouseEvent) => {
+    if (dragRef.current?.moved) return;
+    if (e.target === e.currentTarget) close();
+  };
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-label="Image viewer" className="tkd-viewer fixed inset-0 z-[100] flex flex-col bg-[rgba(8,10,14,0.88)]" onClick={onClose}>
-      <div className="flex shrink-0 items-center gap-3 px-4 py-3" onClick={(e) => e.stopPropagation()}>
+    <dialog
+      ref={dialogRef}
+      aria-label="Image viewer"
+      // closedby="any": light dismiss where supported; Esc everywhere.
+      {...{ closedby: 'any' }}
+      onClose={onClose}
+      className="tkd-viewer"
+    >
+      <div className="flex shrink-0 items-center gap-3 px-4 py-3">
         <span
           className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-[12px] font-bold text-white ${viewer.isStaff ? 'bg-[#3390EC]' : 'bg-[linear-gradient(135deg,#FFB86B,#F0883E)]'}`}
           aria-hidden
@@ -2047,42 +2610,86 @@ function ImageViewer({ viewer, onClose, onToast }: { viewer: ViewerState; onClos
         <a href={viewer.url} download aria-label="Download" title="Download" className={btn}>
           <Download size={18} />
         </a>
-        <button type="button" onClick={() => setRotation((r) => (r + 90) % 360)} aria-label="Rotate" title="Rotate" className={btn}>
+        <button
+          type="button"
+          onClick={() => {
+            setRotation((r) => (r + 90) % 360);
+            setScale(null); // a turned image gets its own fit
+          }}
+          aria-label="Rotate"
+          title="Rotate"
+          className={btn}
+        >
           <RotateCw size={18} />
         </button>
-        <button type="button" onClick={() => setZoom((z) => Math.max(100, z - 25))} aria-label="Zoom out" title="Zoom out" className={btn}>
-          <ZoomOut size={18} />
-        </button>
-        <button type="button" onClick={() => setZoom((z) => Math.min(300, z + 25))} aria-label="Zoom in" title="Zoom in" className={btn}>
-          <ZoomIn size={18} />
-        </button>
-        <button type="button" onClick={onClose} aria-label="Close" title="Close" className={btn}>
+        <button type="button" onClick={close} aria-label="Close" title="Close (Esc)" className={btn} autoFocus>
           <X size={20} />
         </button>
       </div>
-      <div className="grid min-h-0 flex-1 place-items-center overflow-hidden p-3">
-        {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image */}
-        <img
-          src={viewer.url}
-          alt={viewer.caption || 'Image'}
-          onClick={(e) => e.stopPropagation()}
-          className="max-h-full max-w-full object-contain transition-transform duration-150"
-          style={{ transform: `rotate(${rotation}deg) scale(${zoom / 100})` }}
-        />
+      <div
+        ref={stageRef}
+        className="tkd-stage relative min-h-0 flex-1"
+        style={{ overflow: canPan ? 'auto' : 'hidden' }}
+        onClick={closeOnBackdrop}
+      >
+        <div className="relative" style={{ width: cw, height: ch }} onClick={closeOnBackdrop}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- auth-gated API image */}
+          <img
+            src={viewer.url}
+            alt={viewer.caption || 'Image'}
+            draggable={false}
+            onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+            onDoubleClick={(e) => (atFit ? zoomTo(Math.max(1, fit * 1.0001), { x: e.clientX, y: e.clientY }) : zoomTo(null))}
+            onPointerDown={(e) => {
+              const el = stageRef.current;
+              if (!el || !canPan || e.button !== 0) return;
+              dragRef.current = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const d = dragRef.current;
+              const el = stageRef.current;
+              if (!d || !el) return;
+              if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 3) d.moved = true;
+              el.scrollLeft = d.left - (e.clientX - d.x);
+              el.scrollTop = d.top - (e.clientY - d.y);
+            }}
+            onPointerUp={() => setTimeout(() => (dragRef.current = null))}
+            onPointerCancel={() => (dragRef.current = null)}
+            className={`absolute max-w-none select-none ${natural ? '' : 'invisible'} ${canPan ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            style={natural ? { left, top, width: dw, height: dh, transform: rotation ? `rotate(${rotation}deg)` : undefined } : undefined}
+          />
+        </div>
       </div>
-      <div className="flex shrink-0 flex-col items-center gap-3 px-4 pb-[22px] pt-2" onClick={(e) => e.stopPropagation()}>
+      <div className="flex shrink-0 flex-col items-center gap-3 px-4 pb-[22px] pt-2">
         {viewer.caption && <div className="max-w-[640px] whitespace-pre-wrap text-center text-[14px] text-[#E5E7EB]">{viewer.caption}</div>}
-        <div className="flex items-center gap-3 rounded-[14px] bg-[rgba(55,60,70,0.85)] px-4 py-2.5 text-[#E5E7EB]">
-          <ZoomOut size={16} aria-hidden />
+        <div className="flex items-center gap-1.5 rounded-[14px] bg-[rgba(55,60,70,0.85)] px-2 py-1.5 text-[#E5E7EB]">
+          <button type="button" onClick={() => zoomTo(s / 1.25)} disabled={atFit} aria-label="Zoom out" title="Zoom out" className={`${btn} h-8 w-8`}>
+            <ZoomOut size={16} />
+          </button>
           <label htmlFor="tkd-zoom" className="sr-only">
             Zoom
           </label>
-          <input id="tkd-zoom" type="range" min={100} max={300} step={10} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} className="w-40 accent-white" />
-          <ZoomIn size={16} aria-hidden />
-          <span className="min-w-[38px] text-right text-[12px] tabular-nums">{zoom}%</span>
+          <input
+            id="tkd-zoom"
+            type="range"
+            min={pct(minScale)}
+            max={pct(maxScale)}
+            step={1}
+            value={pct(s)}
+            onChange={(e) => zoomTo(Number(e.target.value) / 100)}
+            className="w-40 accent-white"
+          />
+          <button type="button" onClick={() => zoomTo(s * 1.25)} disabled={s >= maxScale - 0.0005} aria-label="Zoom in" title="Zoom in" className={`${btn} h-8 w-8`}>
+            <ZoomIn size={16} />
+          </button>
+          <span className="min-w-[38px] text-right text-[12px] tabular-nums">{pct(s)}%</span>
+          <button type="button" onClick={() => zoomTo(null)} disabled={atFit} title="Fit to screen (or double-click the image)" className="rounded-[8px] px-2 py-1 text-[12px] font-semibold text-[#E5E7EB] hover:bg-white/10 disabled:opacity-40">
+            Fit
+          </button>
         </div>
       </div>
-    </div>,
+    </dialog>,
     document.body
   );
 }
