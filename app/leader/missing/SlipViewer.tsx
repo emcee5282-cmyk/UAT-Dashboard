@@ -1,33 +1,48 @@
 'use client';
 
-// Full-screen slip viewer (agent app → Missing → Slip Proof → tap the image).
+// Full-screen slip viewer (agent app → Missing → Slip Proof → tap the slip).
+// Same gestures for an image and a video slip:
 // - opens at FIT: the whole slip, centred, never cropped
 // - two fingers: pinch zoom (1×–5×, anchored between the fingers) + pan
-// - one finger when zoomed: pan; double-tap: zoom 2.5× at that spot / back to fit
+// - one finger when zoomed: pan
 // - one finger swipe at fit: the slip follows the finger and the backdrop
 //   fades; let go past ~100px (or a quick flick) = back to the preview
 // - × button, Esc and Android back close it too (own back-stack layer)
+// Image: double-tap zooms 2.5× at that spot / back to fit.
+// Video: plays on open; a tap plays/pauses; bottom bar = play/pause, seek, time
+// (the native controls would fight the gestures, so they're replaced).
 // Gestures write the transform straight to the DOM (no React re-render per move).
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { popLayer, pushLayer } from '@/app/components/agent/backStack';
 
 type Pt = { x: number; y: number };
 const MAX = 5;
 const DISMISS_PX = 100;
 
-export default function SlipViewer({ url, onClose }: { url: string; onClose: () => void }) {
+const clock = (sec: number) => {
+  if (!Number.isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+};
+
+export default function SlipViewer({ url, video = false, onClose }: { url: string; video?: boolean; onClose: () => void }) {
   const dlg = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const img = useRef<HTMLImageElement>(null);
+  const media = useRef<HTMLImageElement & HTMLVideoElement>(null);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+  // video bar state (only re-renders the bar, not the gesture state)
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const [dur, setDur] = useState(0);
 
   useEffect(() => {
     const d = dlg.current!;
     const st = stage.current!;
-    const im = img.current!;
+    const el = media.current!;
     d.showModal();
     st.focus({ preventScroll: true }); // not the × (it would show a focus ring)
     pushLayer('ms-zoom', () => {
@@ -42,7 +57,9 @@ export default function SlipViewer({ url, onClose }: { url: string; onClose: () 
     };
     d.addEventListener('close', onDlgClose);
 
-    // view state: scale s, translation (tx,ty) of the image centre from the stage centre
+    const natural = () => (video ? [el.videoWidth, el.videoHeight] : [el.naturalWidth, el.naturalHeight]);
+
+    // view state: scale s, translation (tx,ty) of the slip centre from the stage centre
     let s = 1, tx = 0, ty = 0, fitW = 0, fitH = 0;
     let drag = 0; // swipe-to-close offset feeds the backdrop fade
     const ptrs = new Map<number, Pt>();
@@ -59,20 +76,21 @@ export default function SlipViewer({ url, onClose }: { url: string; onClose: () 
       ty = Math.min(my, Math.max(-my, ty));
     };
     const paint = (anim: boolean) => {
-      im.classList.toggle('anim', anim);
-      im.style.transform = `translate(${tx}px,${ty}px) scale(${s})`;
+      el.classList.toggle('anim', anim);
+      el.style.transform = `translate(${tx}px,${ty}px) scale(${s})`;
       d.style.setProperty('--bg-a', String(Math.max(0.15, 1 - drag / 320)));
     };
     const fit = () => {
       const r = box();
-      if (!im.naturalWidth || !r.width) return;
-      const k = Math.min(r.width / im.naturalWidth, r.height / im.naturalHeight);
-      fitW = im.naturalWidth * k;
-      fitH = im.naturalHeight * k;
-      im.style.width = `${fitW}px`;
-      im.style.height = `${fitH}px`;
-      im.style.left = `${(r.width - fitW) / 2}px`;
-      im.style.top = `${(r.height - fitH) / 2}px`;
+      const [nw, nh] = natural();
+      if (!nw || !nh || !r.width) return;
+      const k = Math.min(r.width / nw, r.height / nh);
+      fitW = nw * k;
+      fitH = nh * k;
+      el.style.width = `${fitW}px`;
+      el.style.height = `${fitH}px`;
+      el.style.left = `${(r.width - fitW) / 2}px`;
+      el.style.top = `${(r.height - fitH) / 2}px`;
       clampPan();
       paint(false);
     };
@@ -106,10 +124,10 @@ export default function SlipViewer({ url, onClose }: { url: string; onClose: () 
     };
 
     const down = (e: PointerEvent) => {
-      if ((e.target as HTMLElement).closest('button')) return;
       st.setPointerCapture(e.pointerId);
       ptrs.set(e.pointerId, local(e));
       if (ptrs.size === 1) moved = false;
+      else moved = true; // a second finger = never a tap
       begin();
     };
     const move = (e: PointerEvent) => {
@@ -122,7 +140,6 @@ export default function SlipViewer({ url, onClose }: { url: string; onClose: () 
         tx += p.mid.x - start.mid.x;
         ty += p.mid.y - start.mid.y;
         clampPan();
-        moved = true;
         paint(false);
       } else if (mode === 'pan' || mode === 'swipe') {
         const p = [...ptrs.values()][0];
@@ -149,18 +166,24 @@ export default function SlipViewer({ url, onClose }: { url: string; onClose: () 
         paint(true);
       }
       if (mode === 'pinch' && s < 1.01) { s = 1; tx = 0; ty = 0; paint(true); }
-      // double-tap toggles fit ↔ 2.5× at the tapped spot
-      if (ptrs.size === 0 && !moved) {
-        const now = Date.now();
-        if (now - lastTap < 300 && Math.hypot(endPt.x - lastTapPt.x, endPt.y - lastTapPt.y) < 30) {
-          if (s > 1.01) { s = 1; tx = 0; ty = 0; clampPan(); }
-          else zoomAt(2.5, endPt);
-          drag = 0;
-          paint(true);
-          lastTap = 0;
+      if (ptrs.size === 0 && !moved && e.type === 'pointerup') {
+        if (video) {
+          // tap = play / pause
+          if (el.paused) void el.play().catch(() => {});
+          else el.pause();
         } else {
-          lastTap = now;
-          lastTapPt = endPt;
+          // double-tap toggles fit ↔ 2.5× at the tapped spot
+          const now = Date.now();
+          if (now - lastTap < 300 && Math.hypot(endPt.x - lastTapPt.x, endPt.y - lastTapPt.y) < 30) {
+            if (s > 1.01) { s = 1; tx = 0; ty = 0; clampPan(); }
+            else zoomAt(2.5, endPt);
+            drag = 0;
+            paint(true);
+            lastTap = 0;
+          } else {
+            lastTap = now;
+            lastTapPt = endPt;
+          }
         }
       }
       begin(); // a finger left a pinch → carry on panning with the other one
@@ -171,39 +194,95 @@ export default function SlipViewer({ url, onClose }: { url: string; onClose: () 
       paint(false);
     };
 
+    const loaded = video ? 'loadedmetadata' : 'load';
     st.addEventListener('pointerdown', down);
     st.addEventListener('pointermove', move);
     st.addEventListener('pointerup', up);
     st.addEventListener('pointercancel', up);
     st.addEventListener('wheel', wheel, { passive: false });
-    im.addEventListener('load', fit);
+    el.addEventListener(loaded, fit);
     window.addEventListener('resize', fit);
-    if (im.complete) fit();
+    if (video ? el.readyState >= 1 : el.complete) fit();
+    if (video) void el.play().catch(() => {}); // blocked autoplay just leaves it paused (tap to play)
     return () => {
       st.removeEventListener('pointerdown', down);
       st.removeEventListener('pointermove', move);
       st.removeEventListener('pointerup', up);
       st.removeEventListener('pointercancel', up);
       st.removeEventListener('wheel', wheel);
-      im.removeEventListener('load', fit);
+      el.removeEventListener(loaded, fit);
       window.removeEventListener('resize', fit);
       d.removeEventListener('close', onDlgClose);
+      if (video) el.pause();
       if (d.open) d.close();
       popLayer('ms-zoom');
     };
-  }, []);
+  }, [video]);
+
+  const toggle = () => {
+    const v = media.current;
+    if (!v) return;
+    if (v.paused) void v.play().catch(() => {});
+    else v.pause();
+  };
 
   return (
-    <dialog ref={dlg} className="ms-zoom" aria-label="Slip proof, full view">
+    <dialog ref={dlg} className="ms-zoom" aria-label={video ? 'Slip video proof, full view' : 'Slip proof, full view'}>
       <div ref={stage} className="ms-zoom-st" tabIndex={-1}>
-        {/* eslint-disable-next-line @next/next/no-img-element -- external slip link, shown as-is */}
-        <img ref={img} src={url} alt="Slip proof" referrerPolicy="no-referrer" draggable={false} />
+        {video ? (
+          <video
+            ref={media}
+            src={url}
+            playsInline
+            preload="auto"
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onEnded={() => setPlaying(false)}
+            onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+            onLoadedMetadata={(e) => setDur(e.currentTarget.duration)}
+            onDurationChange={(e) => setDur(e.currentTarget.duration)}
+          />
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element -- external slip link, shown as-is
+          <img ref={media} src={url} alt="Slip proof" referrerPolicy="no-referrer" draggable={false} />
+        )}
       </div>
       <button type="button" className="ms-zoom-x" aria-label="Close" onClick={() => dlg.current?.close()}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden>
           <path d="M6 6l12 12M18 6L6 18" />
         </svg>
       </button>
+      {video && (
+        <div className="ms-zoom-bar">
+          <button type="button" aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>
+            {playing ? (
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                <rect x="6" y="5" width="4" height="14" rx="1" />
+                <rect x="14" y="5" width="4" height="14" rx="1" />
+              </svg>
+            ) : (
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" />
+              </svg>
+            )}
+          </button>
+          <span>{clock(time)}</span>
+          <input
+            type="range"
+            min={0}
+            max={dur || 0}
+            step={0.1}
+            value={Math.min(time, dur || 0)}
+            aria-label="Seek"
+            onChange={(e) => {
+              const v = media.current;
+              if (v) v.currentTime = Number(e.target.value);
+              setTime(Number(e.target.value));
+            }}
+          />
+          <span>{clock(dur)}</span>
+        </div>
+      )}
     </dialog>
   );
 }

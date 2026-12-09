@@ -736,13 +736,21 @@ function ProofMedia({ url, video }: { url: string; video: boolean }) {
   return (
     <div className={`ms-pv${video ? '' : ' ph'}`} aria-busy={st === 'loading'}>
       {video ? (
-        <video className="ms-media" src={url} controls playsInline preload="metadata" onLoadedMetadata={() => setSt('ok')} onError={() => setSt('err')} />
+        <>
+          {/* first frame as a still (#t=0.1 makes mobile browsers paint it); tap = full-screen player */}
+          <video className={`ms-media${st === 'ok' ? ' tap' : ''}`} src={`${url}#t=0.1`} muted playsInline preload="metadata" onLoadedMetadata={() => setSt('ok')} onError={() => setSt('err')} onClick={() => st === 'ok' && setFull(true)} />
+          {st === 'ok' && (
+            <span className="ms-play ms-pv-play" aria-hidden>
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
+            </span>
+          )}
+        </>
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- external slip link, shown as-is (no Next image optimiser / no copy on our server)
         <img className={`ms-media${st === 'ok' ? ' tap' : ''}`} src={url} alt="Slip proof" referrerPolicy="no-referrer" decoding="async" onLoad={() => setSt('ok')} onError={() => setSt('err')} onClick={() => st === 'ok' && setFull(true)} />
       )}
       {st === 'loading' && <span className="ms-pv-msg"><span className="ms-spin" aria-hidden />Loading…</span>}
-      {full && <SlipViewer url={url} onClose={() => setFull(false)} />}
+      {full && <SlipViewer url={url} video={video} onClose={() => setFull(false)} />}
       {st === 'err' && <span className="ms-pv-msg err">Could not load the {video ? 'video' : 'slip'}. Try “Open link”.</span>}
     </div>
   );
