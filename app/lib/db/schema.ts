@@ -120,6 +120,9 @@ export const sessions = pgTable(
     lastActiveAt: timestamp('last_active_at', { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    // Why it ended (EndReason in app/lib/auth/logoutReason.ts; migration
+    // 0064). null = still live, or ended before 0064.
+    revokedReason: text('revoked_reason'),
     ip: text('ip'),
     userAgent: text('user_agent'),
     // Idle timeout for this session; null = SESSION_IDLE_MS (migration 0061).

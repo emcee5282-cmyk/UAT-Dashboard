@@ -44,7 +44,8 @@ import java.util.List;
  * process (swiped from recents), and bars coloured like the page.
  */
 public class MainActivity extends Activity {
-    private static final String LOGIN_EXPIRED_PATH = "/login?expired=1";
+    // "away" = the site shows "Logged out: app left over 5 min." (app/lib/auth/logoutReason.ts).
+    private static final String LOGIN_EXPIRED_PATH = "/login?expired=away";
 
     private WebView web;
     private View root;

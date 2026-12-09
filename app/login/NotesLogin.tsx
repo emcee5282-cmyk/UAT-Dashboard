@@ -17,7 +17,7 @@
 // Android autofill off), and no "Remember me".
 import { useRef, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
-import { SESSION_EXPIRED_MESSAGE } from './messages';
+
 
 const BRAND = '#5B4BF5';
 const BRAND_2 = '#8B5CF6';
@@ -36,12 +36,12 @@ export function NotepadLogo({ size = 56 }: { size?: number }) {
 
 type Field = 'username' | 'password';
 
-export default function NotesLogin({ expired }: { expired: boolean }) {
+export default function NotesLogin({ expiredMessage }: { expiredMessage: string | null }) {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<Field, string>>>({});
   const [formError, setFormError] = useState('');
-  const [notice, setNotice] = useState(expired ? SESSION_EXPIRED_MESSAGE : '');
+  const [notice, setNotice] = useState(expiredMessage ?? '');
   const submittingRef = useRef(false);
   const userRef = useRef<HTMLInputElement>(null);
   const passRef = useRef<HTMLInputElement>(null);

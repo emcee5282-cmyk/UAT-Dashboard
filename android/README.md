@@ -46,7 +46,7 @@ Bump `appVersion` in `gradle.properties` (for example `1.0.1`). `versionCode` co
 - In the background no JavaScript runs (`onPause`: `webView.onPause()` + `pauseTimers()`),
   so no polls or pings keep the session alive.
 - Away for more than 5 minutes (time saved in `onStop`) → on return the app calls
-  `/api/auth/logout`, clears cookies and shows `/login?expired=1`; the old page is never shown.
+  `/api/auth/logout`, clears cookies and shows `/login?expired=away` ("Logged out: app left over 5 min."; before 1.0.3 `?expired=1`); the old page is never shown.
 - Swiped from recents → the next start is a new process, which wipes cookies and WebView
   storage before loading anything (`NotesApp.freshProcess`). `LogoutOnRemoveService` also ends
   the server session at the moment of the swipe (best effort).

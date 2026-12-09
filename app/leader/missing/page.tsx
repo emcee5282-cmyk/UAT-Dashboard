@@ -577,7 +577,14 @@ function MissingBody({
           <strong>{num(rows.length)}</strong>
         </div>
       </section>
-      <p className="ms-guide">{guide}</p>
+      {tab === 'nr' || tab === 'hist' ? (
+        <p className="ms-guide">{guide}</p>
+      ) : (
+        <p className="ms-guide ms-guide-warn">
+          <i />
+          <span>{guide}</span>
+        </p>
+      )}
 
       <div className="ms-list">
         {rows.length ? (

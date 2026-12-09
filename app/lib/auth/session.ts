@@ -16,6 +16,7 @@ import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { sessions, users } from '@/app/lib/db/schema';
 import { effectivePermissions, normalizeRoleKey, type Permission } from './permissions';
+import { logoutCode, type EndReason } from './logoutReason';
 
 export const SESSION_COOKIE_NAME = 'dashboard_session';
 
@@ -131,7 +132,8 @@ export async function verifySessionToken(
   const idleLimit = row.idleMs ?? SESSION_IDLE_MS;
   const idle = now - row.lastActiveAt.getTime() >= idleLimit;
   if (expired || idle || row.status !== 'active') {
-    await db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.id, row.sessionId));
+    const reason: EndReason = row.status !== 'active' ? 'deactivated' : expired ? 'limit' : 'idle';
+    await db.update(sessions).set({ revokedAt: new Date(), revokedReason: reason }).where(eq(sessions.id, row.sessionId));
     return null;
   }
 
@@ -154,23 +156,42 @@ export async function verifySessionToken(
   };
 }
 
-export async function revokeSessionToken(token: string | undefined | null): Promise<number | null> {
+export async function revokeSessionToken(token: string | undefined | null, reason: EndReason = 'logout'): Promise<number | null> {
   if (!token) return null;
   const [row] = await getDb()
     .update(sessions)
-    .set({ revokedAt: new Date() })
+    .set({ revokedAt: new Date(), revokedReason: reason })
     .where(and(eq(sessions.tokenHash, hashToken(token)), isNull(sessions.revokedAt)))
     .returning({ userId: sessions.userId });
   return row?.userId ?? null;
 }
 
+// For a cookie that no longer maps to a live session: the short code for
+// why it ended (logoutReason.ts), for /login?expired=<code>. '1' when the
+// row is gone, still live (e.g. IP-refused) or ended before migration 0064.
+// Only called on that failure path, never on a normal request.
+export async function endedSessionCode(token: string | undefined | null): Promise<string> {
+  if (!token || token.length > 200) return '1';
+  try {
+    const [row] = await getDb()
+      .select({ reason: sessions.revokedReason, idleMs: sessions.idleMs, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt })
+      .from(sessions)
+      .where(eq(sessions.tokenHash, hashToken(token)))
+      .limit(1);
+    if (!row) return '1';
+    return logoutCode(row.reason, row.idleMs ?? SESSION_IDLE_MS, row.expiresAt.getTime() - row.createdAt.getTime());
+  } catch {
+    return '1'; // a reason is a nicety — never fail the redirect over it
+  }
+}
+
 // Logs a user out everywhere — optionally keeping the session that made
 // the change (a user changing their own password stays signed in on the
 // device they did it from).
-export async function revokeUserSessions(userId: number, exceptSessionId?: number): Promise<void> {
+export async function revokeUserSessions(userId: number, reason: EndReason, exceptSessionId?: number): Promise<void> {
   await getDb()
     .update(sessions)
-    .set({ revokedAt: new Date() })
+    .set({ revokedAt: new Date(), revokedReason: reason })
     .where(
       and(
         eq(sessions.userId, userId),

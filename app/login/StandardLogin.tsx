@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState, type FormEvent } from 'react';
-import { SESSION_EXPIRED_MESSAGE } from './messages';
+
 import Image from 'next/image';
 import { IP_BLOCKED_MESSAGE } from '@/app/lib/auth/ipAccess';
 import {
@@ -27,16 +27,16 @@ type FieldErrors = { username?: string; password?: string };
 
 // The site's normal login page (browsers). The Notes Android app gets
 // NotesLogin instead — app/login/page.tsx picks by User-Agent.
-export default function StandardLogin({ blockedByIp, expired }: { blockedByIp: boolean; expired: boolean }) {
+export default function StandardLogin({ blockedByIp, expiredMessage }: { blockedByIp: boolean; expiredMessage: string | null }) {
   // blockedByIp: sent here by the office-IP rule (proxy.ts) — a staff/admin
-  // session used from a non-office IP. expired: the proxy found a dead
-  // session cookie. Both shown in the same box as a refused login.
+  // session used from a non-office IP. expiredMessage: the proxy found a dead
+  // session cookie (short "Logged out: <why>", logoutReason.ts). Both shown in the same box as a refused login.
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [formError, setFormError] = useState(blockedByIp ? IP_BLOCKED_MESSAGE : expired ? SESSION_EXPIRED_MESSAGE : '');
+  const [formError, setFormError] = useState(blockedByIp ? IP_BLOCKED_MESSAGE : expiredMessage ?? '');
   // A ref, not just the `loading` state, guards against duplicate submits —
   // state updates are batched/async, so a second click firing in the same
   // tick (before React re-renders `loading: true`) would otherwise still

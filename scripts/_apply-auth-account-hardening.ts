@@ -32,7 +32,7 @@ async function main() {
     .where(and(eq(users.username, 'admin'), eq(users.mustChangePassword, false), isNull(users.passwordChangedAt)))
     .returning({ id: users.id, username: users.username });
   for (const u of forced) {
-    await revokeUserSessions(u.id);
+    await revokeUserSessions(u.id, 'admin_reset');
     await logAudit({ event: 'user_edited', targetUserId: u.id, meta: META, details: { mustChangePassword: { from: false, to: true } } });
     console.log(`- ${u.username}: must change password at next login`);
   }
@@ -43,7 +43,7 @@ async function main() {
     .where(and(inArray(users.username, toDeactivate), ne(users.status, 'deactivated')))
     .returning({ id: users.id, username: users.username });
   for (const u of deactivated) {
-    await revokeUserSessions(u.id);
+    await revokeUserSessions(u.id, 'deactivated');
     await logAudit({ event: 'user_deactivated', targetUserId: u.id, meta: META });
     console.log(`- ${u.username}: deactivated`);
   }

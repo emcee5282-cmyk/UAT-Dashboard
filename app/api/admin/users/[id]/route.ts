@@ -108,7 +108,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         updatedAt: now,
       })
       .where(eq(users.id, targetId));
-    await revokeUserSessions(targetId);
+    await revokeUserSessions(targetId, 'admin_reset');
     await logAudit({ event: 'password_reset', actorUserId: actorId, targetUserId: targetId, meta });
     return NextResponse.json({ ok: true, username: target.username, tempPassword }, { headers: { 'Cache-Control': 'no-store' } });
   }
@@ -131,7 +131,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (action === 'deactivate') {
     if (isSelf) return NextResponse.json({ error: 'You cannot deactivate your own account.' }, { status: 400 });
     await db.update(users).set({ status: 'deactivated', updatedAt: now }).where(eq(users.id, targetId));
-    await revokeUserSessions(targetId);
+    await revokeUserSessions(targetId, 'deactivated');
     await logAudit({ event: 'user_deactivated', actorUserId: actorId, targetUserId: targetId, meta });
     return NextResponse.json({ ok: true });
   }

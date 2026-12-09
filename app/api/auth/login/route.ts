@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
   // office IPs; leaders (agent app) from anywhere. Checked with the role's
   // live permissions, so the just-made session is revoked if refused.
   if (!ipExempt(fresh?.permissions) && !staffIpAllowed(request)) {
-    await revokeSessionToken(token);
+    await revokeSessionToken(token, 'ip');
     return NextResponse.json({ error: IP_BLOCKED_MESSAGE, code: 'ip_blocked' }, { status: 403 });
   }
   await logAudit({ event: 'login_success', actorUserId: user.id, targetUserId: user.id, meta });

@@ -6,7 +6,8 @@
 // Next 16 "Proxy" (formerly Middleware) runs on the Node.js runtime, which
 // is what lets it validate sessions against Postgres on every request.
 import { NextRequest, NextResponse } from 'next/server';
-import { BACKGROUND_REQUEST_HEADER, SESSION_COOKIE_NAME, verifySessionToken } from '@/app/lib/auth/session';
+import { BACKGROUND_REQUEST_HEADER, SESSION_COOKIE_NAME, endedSessionCode, verifySessionToken } from '@/app/lib/auth/session';
+import { SESSION_ENDED_HEADER } from '@/app/lib/auth/logoutReason';
 import {
   ACCOUNT_API_PATHS,
   ACCOUNT_PAGES,
@@ -89,14 +90,19 @@ export async function proxy(request: NextRequest) {
 
   if (!session) {
     // A cookie that no longer maps to a live session (idle / hard limit /
-    // revoked) gets the "Session expired" note on the login page; no
-    // cookie at all is a plain sign-in.
+    // revoked) gets a short "Logged out: <why>" note on the login page
+    // (app/lib/auth/logoutReason.ts); no cookie at all is a plain sign-in.
+    // APIs carry the same code in a header so agent-app polls can pass it on.
     const hadCookie = request.cookies.has(SESSION_COOKIE_NAME);
+    const code = hadCookie ? await endedSessionCode(request.cookies.get(SESSION_COOKIE_NAME)?.value) : null;
     const response = isApi
       ? json(401, 'Unauthorized')
-      : NextResponse.redirect(new URL(hadCookie ? '/login?expired=1' : '/login', request.url));
-    // Drop the dead cookie so the browser stops sending it.
-    if (hadCookie) response.cookies.delete(SESSION_COOKIE_NAME);
+      : NextResponse.redirect(new URL(code ? `/login?expired=${code}` : '/login', request.url));
+    if (isApi && code) response.headers.set(SESSION_ENDED_HEADER, code);
+    // Drop the dead cookie so the browser stops sending it — on page loads
+    // only: a background API 401 (presence ping) must not wipe it before the
+    // request that redirects to /login has read why the session ended.
+    if (hadCookie && !isApi) response.cookies.delete(SESSION_COOKIE_NAME);
     return response;
   }
 
