@@ -124,6 +124,8 @@ export const sessions = pgTable(
     userAgent: text('user_agent'),
     // Idle timeout for this session; null = SESSION_IDLE_MS (migration 0061).
     idleMs: integer('idle_ms'),
+    // Missing PIN entered on this session (migration 0063); null = locked.
+    missingUnlockedAt: timestamp('missing_unlocked_at', { withTimezone: true }),
   },
   (t) => [index('sessions_user_id_idx').on(t.userId), uniqueIndex('sessions_token_hash_uq').on(t.tokenHash)]
 );
@@ -1621,3 +1623,15 @@ export const missingCases = pgTable(
   },
   (t) => [uniqueIndex('missing_cases_reference_uq').on(t.reference), index('missing_cases_leader_id_idx').on(t.leaderId, t.id)]
 );
+
+// Agent app → Missing PIN, one row per user account (migration 0063).
+// argon2id hash only; tries / lock are the Missing-page-only lockout.
+export const missingPins = pgTable('missing_pins', {
+  userId: integer('user_id').primaryKey().references(() => users.id),
+  pinHash: text('pin_hash').notNull(),
+  failedTries: integer('failed_tries').notNull().default(0),
+  lockCount: integer('lock_count').notNull().default(0),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

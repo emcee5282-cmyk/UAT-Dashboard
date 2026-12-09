@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { requireMissingUnlocked } from '@/app/lib/services/missingPinService';
 import { MISSING_ANSWER_WINDOW_MS } from '@/app/lib/missingCases';
 
 export async function GET(request: NextRequest) {
@@ -14,6 +15,8 @@ export async function GET(request: NextRequest) {
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
   if (!session.leaderId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const locked = await requireMissingUnlocked(session);
+  if (locked) return locked;
 
   const since = Math.max(0, Math.floor(Number(request.nextUrl.searchParams.get('since')) || 0));
   const openFrom = new Date(Date.now() - MISSING_ANSWER_WINDOW_MS);

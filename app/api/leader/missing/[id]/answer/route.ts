@@ -9,6 +9,7 @@ import { and, eq, gt, isNull } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { missingCases } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { requireMissingUnlocked } from '@/app/lib/services/missingPinService';
 import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX } from '@/app/lib/missingCases';
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
@@ -19,6 +20,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
   if (!session.leaderId) return bad('Forbidden', 403);
+  const locked = await requireMissingUnlocked(session);
+  if (locked) return locked;
 
   const id = Number((await params).id);
   if (!Number.isInteger(id) || id <= 0) return bad('Not found', 404);

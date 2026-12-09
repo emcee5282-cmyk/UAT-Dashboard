@@ -21,6 +21,8 @@ import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { redirectIfSessionExpired } from '@/app/lib/notesApp';
 import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX, type MissingCaseDto } from '@/app/lib/missingCases';
+import type { MissingPinStatus } from '@/app/lib/missingPin';
+import MissingPin from './MissingPin';
 
 const LIMIT = MISSING_ANSWER_WINDOW_MS; // answer window, counted from when the case was posted
 const MIN = 60000;
@@ -96,6 +98,56 @@ const inTab = (d: Case, t: Tab, now: number) => {
   return s === 'hist';
 };
 const methodLabel = (m: Method) => (m === 'cashout' ? 'Cashout' : 'Send Money');
+const TIME_UP = 'Time is up. Moved to No Response.';
+
+// Entry: the Missing PIN comes first. One status call on open; the case list
+// is only fetched once this login session is unlocked. Any 403 from a Missing
+// route (e.g. an admin reset the PIN) drops back to the PIN screen.
+export default function LeaderMissingPage() {
+  const { g } = useI18n();
+  const [pin, setPin] = useState<MissingPinStatus | 'error' | null>(null);
+  const [justSet, setJustSet] = useState(false);
+  const check = useCallback(
+    () =>
+      fetch('/api/leader/missing-pin/status', { cache: 'no-store' })
+        .then(redirectIfSessionExpired)
+        .then((r) => (r.ok ? (r.json() as Promise<MissingPinStatus>) : Promise.reject()))
+        .then(setPin)
+        .catch(() => setPin('error')),
+    []
+  );
+  useEffect(() => {
+    void check();
+  }, [check]);
+  const onPinRequired = useCallback(() => {
+    setPin(null);
+    void check();
+  }, [check]);
+
+  if (pin && pin !== 'error' && pin.unlocked) return <MissingMain onPinRequired={onPinRequired} notice={justSet ? 'PIN set' : ''} />;
+  return (
+    <AgentShell tab="missing" title={g('missing')} onRefresh={check}>
+      {pin === 'error' ? (
+        <div className="ms ms-empty">
+          <strong>{g('loadFail')}</strong>
+          <button type="button" className="ms-btn ms-retry" onClick={() => void check()}>
+            {g('retry')}
+          </button>
+        </div>
+      ) : pin ? (
+        <MissingPin
+          status={pin}
+          onUnlocked={(set) => {
+            setJustSet(set);
+            setPin({ ...pin, unlocked: true });
+          }}
+        />
+      ) : (
+        <div className="ms-pin" aria-busy />
+      )}
+    </AgentShell>
+  );
+}
 
 const COPY_SVG = '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>';
 const PLAY_SVG = '<path d="M7 4v16l13-8z"/>';
@@ -107,7 +159,7 @@ type Mode = 'ok' | 'no' | 'proof' | 'note';
 type Dlg = { d: Case; mode: Mode } | null;
 const NOTE_SVG = '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>';
 
-export default function LeaderMissingPage() {
+function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; notice: string }) {
   const { g } = useI18n();
   const [tab, setTab] = useState<Tab>('all');
   const [f, setF] = useState('all');
@@ -130,7 +182,10 @@ export default function LeaderMissingPage() {
     () =>
       fetch('/api/leader/missing', { cache: 'no-store' })
         .then(redirectIfSessionExpired)
-        .then((r) => (r.ok ? (r.json() as Promise<{ now: string; cases: MissingCaseDto[] }>) : Promise.reject()))
+        .then((r) => {
+          if (r.status === 403) onPinRequired();
+          return r.ok ? (r.json() as Promise<{ now: string; cases: MissingCaseDto[] }>) : Promise.reject();
+        })
         .then((d) => {
           if (!alive.current) return;
           const skew = Date.parse(d.now) - Date.now();
@@ -141,7 +196,7 @@ export default function LeaderMissingPage() {
         .catch(() => {
           if (alive.current) setError(true);
         }),
-    []
+    [onPinRequired]
   );
   useEffect(() => {
     alive.current = true;
@@ -157,12 +212,15 @@ export default function LeaderMissingPage() {
     if (maxId === undefined) return;
     fetch(`/api/leader/missing/counts?since=${maxId}`, { cache: 'no-store', headers: BACKGROUND_POLL_HEADERS })
       .then(redirectIfSessionExpired)
-      .then((r) => (r.ok ? (r.json() as Promise<{ newCount: number }>) : Promise.reject()))
+      .then((r) => {
+        if (r.status === 403) onPinRequired();
+        return r.ok ? (r.json() as Promise<{ newCount: number }>) : Promise.reject();
+      })
       .then((d) => {
         if (alive.current) setNewCount(d.newCount);
       })
       .catch(() => {});
-  }, [maxId]);
+  }, [maxId, onPinRequired]);
   useVisibilityPolling(pollCounts, COUNTS_POLL_MS);
 
   // Answer locally after the server accepted it (no full reload needed).
@@ -284,7 +342,7 @@ export default function LeaderMissingPage() {
   return (
     <AgentShell tab="missing" title={g('missing')} headerExtra={header} onRefresh={reload}>
       {load ? (
-        <MissingBody rows={rows} tab={tab} filterKey={f} q={q} now={now} applyAnswer={applyAnswer} reload={reload} />
+        <MissingBody rows={rows} tab={tab} filterKey={f} q={q} now={now} applyAnswer={applyAnswer} reload={reload} onPinRequired={onPinRequired} notice={notice} />
       ) : (
         <div className="ms">
           {error ? (
@@ -333,6 +391,7 @@ function ExportBtn({ rows, tab, f }: { rows: Case[]; tab: Tab; f: string }) {
             status: s === 'hist' ? (a!.status === 'received' ? 'Received' : 'Not Received') : s === 'nr' ? 'No Response' : 'Pending',
             remaining: s === 'open' ? clock(leftOf(d, at)) : '',
             created: fmtT(d.created),
+            expired: fmtT(d.created + LIMIT),
             answered: a ? fmtT(a.at) : '',
             reason: a?.reason || '',
             correctReference: a?.fix || '',
@@ -381,6 +440,8 @@ function MissingBody({
   now,
   applyAnswer,
   reload,
+  onPinRequired,
+  notice,
 }: {
   rows: Case[];
   tab: Tab;
@@ -389,8 +450,18 @@ function MissingBody({
   now: number;
   applyAnswer: (id: number, a: Answer) => void;
   reload: () => Promise<unknown>;
+  onPinRequired: () => void;
+  notice?: string;
 }) {
   const { toast } = useAgent();
+  // One-off notice handed over by the PIN screen ("PIN set").
+  const shownNotice = useRef(false);
+  useEffect(() => {
+    if (notice && !shownNotice.current) {
+      shownNotice.current = true;
+      toast(notice);
+    }
+  }, [notice, toast]);
   const [dlg, setDlg] = useState<Dlg>(null);
   const dlgRef = useRef<HTMLDialogElement>(null);
 
@@ -431,6 +502,13 @@ function MissingBody({
   const submit = async (ans: Omit<Answer, 'at'>): Promise<SubmitResult> => {
     if (!dlg) return 'error';
     const d = dlg.d;
+    // Window ran out while the popup was open: blocked here, and the server
+    // refuses late answers too (410 expired).
+    if (leftOf(d, Date.now()) <= 0) {
+      closeDlg();
+      toast(TIME_UP);
+      return 'error';
+    }
     const body =
       ans.status === 'received'
         ? { status: 'received', remark: ans.remark }
@@ -451,9 +529,14 @@ function MissingBody({
       toast('Submitted · moved to History');
       return 'ok';
     }
+    if (res.status === 403) {
+      closeDlg();
+      onPinRequired();
+      return 'error';
+    }
     if (j.code === 'expired' || j.code === 'answered' || res.status === 404) {
       closeDlg();
-      toast(j.error || 'This case was updated.');
+      toast(j.code === 'expired' ? TIME_UP : j.error || 'This case was updated.');
       void reload();
       return 'error';
     }

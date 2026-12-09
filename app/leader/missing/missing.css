@@ -5,7 +5,10 @@
    the top-layer dialog, inputs and menu never fall back to a browser default. */
 .agent-app .ms,.agent-app .ms-sr,.agent-app .ms-tabs,.agent-app .ms-dlg,.agent-app .ms-dlg *,.agent-app .ms-menu button,.agent-app .ms-in{font-family:var(--ag-ff)}
 .agent-app .ms-sr{display:flex;gap:8px;align-items:center;margin-top:12px}
-.agent-app .ms-sr .ms-search{flex:1;margin-top:0;border-radius:999px}
+.agent-app .ms-sr{min-width:0}
+.agent-app .ms-sr .ms-search{flex:1 1 0;min-width:0;margin-top:0;border-radius:999px}
+.agent-app .ms-sr .ms-search input{width:0;min-width:0}
+.agent-app .ms-dd span{white-space:nowrap}
 .agent-app .ms-tools{display:flex;gap:6px;position:relative;flex:none}
 .agent-app .ms-dd{display:inline-flex;align-items:center;gap:4px;height:42px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);font-size:13.5px;font-weight:500;cursor:pointer;color:var(--muted)}
 .agent-app .ms-dd[aria-expanded=true]{border-color:var(--ink);color:var(--ink)}
@@ -147,3 +150,26 @@
 .agent-app .ms-lnk code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:inherit}
 .agent-app .ms-lnk a{color:var(--brand);font-weight:600;text-decoration:none;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.agent-app .ms-dlg[open]{animation:none}.agent-app .ms-bar i{transition:none}}
+
+/* Missing PIN screen (MissingPin.tsx) */
+.agent-app .ms-pin{display:grid;justify-items:center;text-align:center;padding:36px 4px 24px;font-family:var(--ag-ff);-webkit-user-select:none;user-select:none}
+.agent-app .ms-pin[aria-busy]{min-height:320px}
+.agent-app .ms-pin-ic{width:60px;height:60px;border-radius:18px;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center}
+.agent-app .ms-pin h2{font-size:22px;margin:16px 0 4px;font-weight:700;color:var(--ink)}
+.agent-app .ms-pin-sub{color:var(--muted);font-size:14px;margin:0 0 22px}
+.agent-app .ms-otp{position:relative;display:flex;gap:8px;justify-content:center}
+.agent-app .ms-otp i{width:46px;height:54px;border-radius:12px;border:1.5px solid var(--line);background:var(--fill);display:grid;place-items:center;font-style:normal;font-size:22px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;transition:border-color .15s}
+.agent-app .ms-otp i.f{background:var(--surface)}
+.agent-app .ms-otp i.cur{border-color:var(--brand);background:var(--surface)}
+.agent-app .ms-otp.err i{border-color:var(--tx-red);animation:ms-shake .3s}
+.agent-app .ms-otp.off i{opacity:.45}
+@keyframes ms-shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+.agent-app .ms-otp input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;border:0;caret-color:transparent;background:transparent}
+@media(max-width:360px){.agent-app .ms-otp{gap:6px}.agent-app .ms-otp i{width:40px;height:50px}}
+.agent-app .ms-eye{margin-top:12px;border:0;background:none;color:var(--muted);display:inline-flex;gap:6px;align-items:center;font-size:13px;cursor:pointer;min-height:36px;font-family:inherit}
+.agent-app .ms-pin-msg{min-height:20px;margin:10px 0 0;font-size:13.5px;font-weight:500;color:var(--tx-red)}
+.agent-app .ms-pin-hint{font-size:13px;background:var(--brand-soft);color:var(--ink);border-radius:12px;padding:10px 12px;margin:10px 0 0;max-width:320px}
+.agent-app .ms-pin-links{display:flex;gap:18px;margin-top:18px}
+.agent-app .ms-pin-links button{border:0;background:none;color:var(--brand);opacity:.75;font-size:13.5px;font-weight:500;text-decoration:underline;text-underline-offset:3px;cursor:pointer;min-height:40px;font-family:inherit}
+.agent-app .ms-pin-links button:hover{opacity:1}
+@media (prefers-reduced-motion:reduce){.agent-app .ms-otp.err i{animation:none}}

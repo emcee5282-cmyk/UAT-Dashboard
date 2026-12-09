@@ -7,6 +7,7 @@ import { and, asc, eq, gt } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { missingCases } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { requireMissingUnlocked } from '@/app/lib/services/missingPinService';
 import { MISSING_HISTORY_DAYS, type MissingCaseDto, type MissingKind, type MissingMethod, type MissingAnswerStatus } from '@/app/lib/missingCases';
 
 export async function GET(request: NextRequest) {
@@ -14,6 +15,8 @@ export async function GET(request: NextRequest) {
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
   if (!session.leaderId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const locked = await requireMissingUnlocked(session);
+  if (locked) return locked;
 
   const since = new Date(Date.now() - MISSING_HISTORY_DAYS * 86400000);
   const rows = await getDb()
