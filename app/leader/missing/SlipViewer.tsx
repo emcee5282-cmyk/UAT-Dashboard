@@ -9,7 +9,7 @@
 //   fades; let go past ~100px (or a quick flick) = back to the preview
 // - × button, Esc and Android back close it too (own back-stack layer)
 // Image: double-tap zooms 2.5× at that spot / back to fit.
-// Video: plays on open; a tap plays/pauses; bottom bar = play/pause, seek, time
+// Video: plays on open, from where the preview was; a tap plays/pauses; bottom bar = play/pause, seek, time
 // (the native controls would fight the gestures, so they're replaced).
 // Gestures write the transform straight to the DOM (no React re-render per move).
 import { useEffect, useRef, useState } from 'react';
@@ -26,10 +26,23 @@ const clock = (sec: number) => {
   return `${m}:${String(s).padStart(2, '0')}`;
 };
 
-export default function SlipViewer({ url, video = false, onClose }: { url: string; video?: boolean; onClose: () => void }) {
+export default function SlipViewer({
+  url,
+  video = false,
+  startAt = 0,
+  muted = false,
+  onClose,
+}: {
+  url: string;
+  video?: boolean;
+  startAt?: number; // video: carry on from the preview's position
+  muted?: boolean;
+  onClose: (videoTime?: number) => void; // video: hands the position back to the preview
+}) {
   const dlg = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const media = useRef<HTMLImageElement & HTMLVideoElement>(null);
+  const startRef = useRef({ startAt, muted }); // read once, on open
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -53,7 +66,7 @@ export default function SlipViewer({ url, video = false, onClose }: { url: strin
       // 'close' is queued, so a remount (StrictMode) can get the old one after re-opening
       if (d.open) return;
       popLayer('ms-zoom');
-      onCloseRef.current();
+      onCloseRef.current(video ? el.currentTime : undefined);
     };
     d.addEventListener('close', onDlgClose);
 
@@ -203,7 +216,19 @@ export default function SlipViewer({ url, video = false, onClose }: { url: strin
     el.addEventListener(loaded, fit);
     window.addEventListener('resize', fit);
     if (video ? el.readyState >= 1 : el.complete) fit();
-    if (video) void el.play().catch(() => {}); // blocked autoplay just leaves it paused (tap to play)
+    if (video) {
+      el.muted = startRef.current.muted;
+      const go = () => {
+        if (startRef.current.startAt > 0) el.currentTime = startRef.current.startAt;
+        // sound refused → play muted rather than not at all
+        void el.play().catch(() => {
+          el.muted = true;
+          void el.play().catch(() => {});
+        });
+      };
+      if (el.readyState >= 1) go();
+      else el.addEventListener('loadedmetadata', go, { once: true });
+    }
     return () => {
       st.removeEventListener('pointerdown', down);
       st.removeEventListener('pointermove', move);

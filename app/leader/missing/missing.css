@@ -22,7 +22,10 @@
 .agent-app .ms-menu button[aria-checked=true]{background:var(--brand);color:#fff;font-weight:600}
 .agent-app .ms-menu button:hover:not([aria-checked=true]){background:var(--fill)}
 
-.agent-app .ms-tabs{display:flex;justify-content:space-evenly;margin:10px -6px 0}
+/* space-between (not space-evenly): if the tabs don't fit (narrow phone / big system font) the row scrolls
+   sideways from the first tab instead of pushing History off both edges */
+.agent-app .ms-tabs{display:flex;justify-content:space-between;gap:2px;margin:10px -6px 0;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.agent-app .ms-tabs::-webkit-scrollbar{display:none}
 .agent-app .ms-tab{flex:none;border:0;background:none;padding:7px;border-radius:999px;font-size:13px;font-weight:500;color:var(--muted);cursor:pointer;white-space:nowrap;min-height:36px}
 .agent-app .ms-tab[aria-selected=true]{background:var(--brand-soft);color:var(--brand);font-weight:600}
 @media(max-width:370px){.agent-app .ms-tab{font-size:12.5px;padding:7px 5px}}
@@ -53,8 +56,15 @@
 .agent-app .ms-pill{flex:none;font-size:11.5px;font-weight:600;border-radius:999px;padding:3px 9px;white-space:nowrap}
 .agent-app .m-cashout{background:var(--brand-soft);color:var(--brand)}
 .agent-app .m-send{background:var(--fill);color:var(--ink)}
-.agent-app .ms-grid{display:grid;grid-template-columns:1.15fr 1fr auto;gap:8px;margin-top:8px;align-items:end}
-.agent-app .ms-grid>div{min-width:0}
+/* Reference | Amount | Time left. Flex-wrap, not fixed columns: each block is as wide as its text, and on a narrow
+   phone or a big system font (the app WebView follows Android font size) Amount / Time left move to the next line
+   instead of the reference running over them. A very long reference breaks inside itself. */
+.agent-app .ms-grid{display:flex;flex-wrap:wrap;align-items:flex-end;column-gap:16px;row-gap:6px;margin-top:8px}
+.agent-app .ms-grid>div{min-width:0;max-width:100%}
+.agent-app .ms-grid>div:first-child{flex:0 1 auto}
+.agent-app .ms-grid>div:nth-child(2){flex:1 0 auto}
+.agent-app .ms-grid>.ms-tc{margin-left:auto}
+.agent-app .ms-grid .ms-refv .ms-big{white-space:normal;overflow-wrap:anywhere;min-width:0}
 .agent-app .ms-grid small{display:block;font-size:12px;color:var(--muted)}
 .agent-app .ms-grid span{font-size:15.5px;font-weight:500;white-space:nowrap}
 .agent-app .ms-grid .ms-big{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums}
@@ -198,3 +208,4 @@
 .agent-app .ms-zoom-bar{position:absolute;z-index:1;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 14px);display:flex;align-items:center;gap:10px;padding:8px 12px 8px 8px;border-radius:14px;background:rgb(0 0 0/.55);color:#fff;font-size:12px;font-variant-numeric:tabular-nums}
 .agent-app .ms-zoom-bar button{flex:none;width:36px;height:36px;border:0;border-radius:50%;background:rgb(255 255 255/.16);color:#fff;display:grid;place-items:center;cursor:pointer}
 .agent-app .ms-zoom-bar input{flex:1;min-width:0;accent-color:#fff;height:28px}
+.agent-app .ms-pv-pp{position:absolute;left:10px;bottom:10px;z-index:1;width:36px;height:36px;border:0;border-radius:50%;background:rgb(0 0 0/.55);color:#fff;display:grid;place-items:center;cursor:pointer}

@@ -321,9 +321,11 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
             role="tab"
             className="ms-tab"
             aria-selected={tab === k}
-            onClick={() => {
+            onClick={(e) => {
               setTab(k);
               setF('all');
+              // tabs scroll sideways when they don't fit: keep the chosen one fully in view
+              e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
             }}
           >
             {l}
@@ -732,25 +734,89 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
 // server or database; we only keep the link. Closing the dialog unmounts it.
 function ProofMedia({ url, video }: { url: string; video: boolean }) {
   const [st, setSt] = useState<'loading' | 'ok' | 'err'>('loading');
-  const [full, setFull] = useState(false); // tap the slip → full-screen viewer (SlipViewer)
+  // tap the slip → full-screen viewer (SlipViewer); a video carries on from where the preview was
+  const [full, setFull] = useState<{ t: number; muted: boolean } | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const vid = useRef<HTMLVideoElement>(null);
+  const autoPlayed = useRef(false);
+  // Video plays by itself ONCE: as soon as it can play on this first open of the
+  // preview. After that only when the leader starts it. Sound first (the tap that
+  // opened the dialog allows it), muted if the browser refuses.
+  const autoPlay = () => {
+    const v = vid.current;
+    if (!v || autoPlayed.current) return;
+    autoPlayed.current = true;
+    void v.play().catch(() => {
+      v.muted = true;
+      void v.play().catch(() => {});
+    });
+  };
+  const togglePlay = () => {
+    const v = vid.current;
+    if (!v) return;
+    autoPlayed.current = true; // the leader took over: no late autoplay
+    if (v.paused) void v.play().catch(() => {});
+    else v.pause();
+  };
+  const openFull = () => {
+    if (st !== 'ok') return;
+    const v = vid.current;
+    autoPlayed.current = true;
+    v?.pause();
+    setFull({ t: v?.currentTime ?? 0, muted: v?.muted ?? false });
+  };
   return (
     <div className={`ms-pv${video ? '' : ' ph'}`} aria-busy={st === 'loading'}>
       {video ? (
         <>
-          {/* first frame as a still (#t=0.1 makes mobile browsers paint it); tap = full-screen player */}
-          <video className={`ms-media${st === 'ok' ? ' tap' : ''}`} src={`${url}#t=0.1`} muted playsInline preload="metadata" onLoadedMetadata={() => setSt('ok')} onError={() => setSt('err')} onClick={() => st === 'ok' && setFull(true)} />
-          {st === 'ok' && (
+          {/* tap the video = full-screen player; the small corner button = play / pause right here */}
+          <video
+            ref={vid}
+            className={`ms-media${st === 'ok' ? ' tap' : ''}`}
+            src={url}
+            playsInline
+            preload="auto"
+            onLoadedMetadata={() => setSt('ok')}
+            onCanPlay={autoPlay}
+            onError={() => setSt('err')}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onEnded={() => setPlaying(false)}
+            onClick={openFull}
+          />
+          {st === 'ok' && !playing && (
             <span className="ms-play ms-pv-play" aria-hidden>
               <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
             </span>
           )}
+          {st === 'ok' && (
+            <button type="button" className="ms-pv-pp" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlay}>
+              {playing ? (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
+              )}
+            </button>
+          )}
         </>
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- external slip link, shown as-is (no Next image optimiser / no copy on our server)
-        <img className={`ms-media${st === 'ok' ? ' tap' : ''}`} src={url} alt="Slip proof" referrerPolicy="no-referrer" decoding="async" onLoad={() => setSt('ok')} onError={() => setSt('err')} onClick={() => st === 'ok' && setFull(true)} />
+        <img className={`ms-media${st === 'ok' ? ' tap' : ''}`} src={url} alt="Slip proof" referrerPolicy="no-referrer" decoding="async" onLoad={() => setSt('ok')} onError={() => setSt('err')} onClick={openFull} />
       )}
       {st === 'loading' && <span className="ms-pv-msg"><span className="ms-spin" aria-hidden />Loading…</span>}
-      {full && <SlipViewer url={url} video={video} onClose={() => setFull(false)} />}
+      {full && (
+        <SlipViewer
+          url={url}
+          video={video}
+          startAt={full.t}
+          muted={full.muted}
+          onClose={(t) => {
+            setFull(null);
+            // back on the preview: same spot, paused (it never starts by itself again)
+            if (vid.current && t !== undefined) vid.current.currentTime = t;
+          }}
+        />
+      )}
       {st === 'err' && <span className="ms-pv-msg err">Could not load the {video ? 'video' : 'slip'}. Try “Open link”.</span>}
     </div>
   );
