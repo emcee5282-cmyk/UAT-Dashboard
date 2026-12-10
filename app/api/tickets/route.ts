@@ -6,6 +6,7 @@ import { agents, leaders, ticketFiles, ticketMessages, ticketReads, tickets, use
 import { NEW_ACCOUNT_TEMPLATE_FROM, checkNewAccountFile, formatSubmittedAccounts, formatSubmittedReplacement, newAccountFileError, type AccountEntry } from '@/app/lib/newAccountTemplate';
 import { ackTicketRead } from '@/app/lib/ticketReadState';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { filterByScope, getAgentScope, type AgentScope } from '@/app/lib/auth/agentScope';
 import { can, canSettleTicket, queueTitlesFor } from '@/app/lib/auth/permissions';
 import { classifyTicketPriority } from '@/app/lib/ticketPriorityClassifier';
 import { REQUEST_TITLES, REQUEST_WALLETS, isRequestTitle, parseRequestAmount } from '@/app/lib/leaderRequests';
@@ -70,14 +71,15 @@ async function markOwnNoteRead(ticketId: number, userId: number, noteId: number 
 // with no real FK constraint possible on an array, so this app-layer check
 // is the only thing standing between a leader and referencing someone
 // else's agents.
-async function idsBelongToLeader(ids: number[], leaderId: number): Promise<boolean> {
+// A sub agent (getAgentScope) is additionally held to its own families.
+async function idsBelongToLeader(ids: number[], scope: AgentScope): Promise<boolean> {
   if (ids.length === 0) return true;
   const db = getDb();
   const rows = await db
-    .select({ id: agents.id })
+    .select({ id: agents.id, code: agents.agentCode })
     .from(agents)
-    .where(and(inArray(agents.id, ids), eq(agents.leaderId, leaderId)));
-  return rows.length === ids.length;
+    .where(and(inArray(agents.id, ids), eq(agents.leaderId, scope.leaderId)));
+  return filterByScope(scope, rows, (r) => r.code).length === ids.length;
 }
 
 // Leader's own ticket history (scoped to the logged-in user, not the
@@ -289,7 +291,8 @@ export async function POST(request: NextRequest) {
   const auth = await authorizeApi(request, ['tickets.raise']);
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
-  if (!session.leaderId) {
+  const scope = getAgentScope(session);
+  if (!scope) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
@@ -321,7 +324,7 @@ export async function POST(request: NextRequest) {
     if (agentIds.length === 0) {
       return NextResponse.json({ error: 'At least one agent ID is required.' }, { status: 400 });
     }
-    if (!(await idsBelongToLeader(agentIds, session.leaderId))) {
+    if (!(await idsBelongToLeader(agentIds, scope))) {
       return NextResponse.json({ error: 'One or more agent IDs are not in your roster.' }, { status: 403 });
     }
 
@@ -339,7 +342,7 @@ export async function POST(request: NextRequest) {
     if (shopIds.length === 0) {
       return NextResponse.json({ error: 'At least one shop is required.' }, { status: 400 });
     }
-    if (!(await idsBelongToLeader(shopIds, session.leaderId))) {
+    if (!(await idsBelongToLeader(shopIds, scope))) {
       return NextResponse.json({ error: 'One or more shops are not in your roster.' }, { status: 403 });
     }
     // Additive: optional replacement reason (agent app makes it required),
@@ -380,7 +383,7 @@ export async function POST(request: NextRequest) {
     if (shopIds.length !== 1) {
       return NextResponse.json({ error: 'Pick exactly one shop.' }, { status: 400 });
     }
-    if (!(await idsBelongToLeader(shopIds, session.leaderId))) {
+    if (!(await idsBelongToLeader(shopIds, scope))) {
       return NextResponse.json({ error: 'That shop is not in your roster.' }, { status: 403 });
     }
     const requestAmount = parseRequestAmount(body.amount);

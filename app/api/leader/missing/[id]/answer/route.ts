@@ -9,6 +9,7 @@ import { and, eq, gt, isNull } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { missingCases } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { getAgentScope, shopInScope } from '@/app/lib/auth/agentScope';
 import { requireMissingUnlocked } from '@/app/lib/services/missingPinService';
 import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX } from '@/app/lib/missingCases';
 
@@ -19,7 +20,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const auth = await authorizeApi(request, ['tickets.raise']);
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
-  if (!session.leaderId) return bad('Forbidden', 403);
+  const scope = getAgentScope(session);
+  if (!scope) return bad('Forbidden', 403);
   const locked = await requireMissingUnlocked(session);
   if (locked) return locked;
 
@@ -57,20 +59,27 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
 
   const db = getDb();
+  // A sub agent can only answer its own families' cases: anything else is "not found".
+  const [own] = await db
+    .select({ shopName: missingCases.shopName })
+    .from(missingCases)
+    .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, scope.leaderId)))
+    .limit(1);
+  if (!own || !shopInScope(scope, own.shopName)) return bad('Not found', 404);
   const openFrom = new Date(Date.now() - MISSING_ANSWER_WINDOW_MS);
   const updated = await db
     .update(missingCases)
     .set({ ...values, answeredAt: new Date(), answeredBy: session.userId })
-    .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, session.leaderId), isNull(missingCases.answerStatus), gt(missingCases.createdAt, openFrom)))
+    .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, scope.leaderId), isNull(missingCases.answerStatus), gt(missingCases.createdAt, openFrom)))
     .returning({ id: missingCases.id, answeredAt: missingCases.answeredAt });
 
-  if (updated.length) return NextResponse.json({ ok: true, answeredAt: updated[0].answeredAt?.toISOString() });
+  if (updated.length) return NextResponse.json({ ok: true, answeredAt: updated[0].answeredAt?.toISOString(), answeredBy: session.username });
 
   // Why not: say exactly, so the page can move the card to the right tab.
   const [row] = await db
     .select({ answerStatus: missingCases.answerStatus })
     .from(missingCases)
-    .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, session.leaderId)))
+    .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, scope.leaderId)))
     .limit(1);
   if (!row) return bad('Not found', 404);
   if (row.answerStatus) return NextResponse.json({ error: 'Already answered', code: 'answered' }, { status: 409 });

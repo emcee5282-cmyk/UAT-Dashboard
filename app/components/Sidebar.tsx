@@ -6,7 +6,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useEffect, useState, type ComponentType } from 'react';
 import { getActiveProduct, getCounterpartPath } from '@/app/lib/productRoutes';
 import { fetchTransferQueueCount, fetchSendMoneyTransferQueueCount } from '@/app/lib/transferQueueCount';
-import { Menu, X, ChevronLeft, Hourglass, Users } from 'lucide-react';
+import { Menu, X, ChevronLeft, Hourglass, SearchX, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { SIDEBAR_SYNC_DURATION_CLASS } from '@/app/design-system/transitions';
@@ -245,7 +245,12 @@ const PENDING_BALANCE_ITEM = { href: '/monitoring/pending-balance', label: 'Pend
 
 // Staff/admin only — the leader-facing ticket flow (/tickets, /tickets/create)
 // stays a completely separate standalone destination, not in this nav.
-const SUPPORT_ITEMS = [{ href: '/staff/tickets', label: 'Tickets', icon: IconTickets }];
+// Each item shows only if the role may open it (Tickets: a ticket queue right;
+// Missing: missing.view).
+const SUPPORT_ITEMS = [
+  { href: '/staff/tickets', label: 'Tickets', icon: IconTickets },
+  { href: '/missing', label: 'Missing', icon: SearchX },
+];
 
 export default function Sidebar() {
   const pathname = usePathname();
@@ -277,7 +282,7 @@ export default function Sidebar() {
   // Same check the proxy applies to the page itself (roles are edited on
   // Users → Roles, so this list is never hardcoded per role).
   const canSee = (href: string) => canOpenPage(permissions, href);
-  const canSeeTickets = canSee('/staff/tickets');
+  const supportItems = SUPPORT_ITEMS.filter((item) => canSee(item.href));
   const canSeeDailyEntry = canSee(DAILY_ENTRY_ITEM.href);
   const canSeePending = canSee(PENDING_BALANCE_ITEM.href);
   const canSeeSettings = canSee('/settings');
@@ -444,10 +449,10 @@ export default function Sidebar() {
                 />
               )}
 
-              {canSeeTickets && (
+              {supportItems.length > 0 && (
                 <>
                   <NavSection label="Support" expanded />
-                  {SUPPORT_ITEMS.map((item) => (
+                  {supportItems.map((item) => (
                     <DockRow
                       key={item.href}
                       href={item.href}
@@ -591,10 +596,10 @@ export default function Sidebar() {
                 />
               )}
 
-              {canSeeTickets && (
+              {supportItems.length > 0 && (
                 <>
                   <NavSection label="Support" expanded={panelOpen} />
-                  {SUPPORT_ITEMS.map((item) => (
+                  {supportItems.map((item) => (
                     <DockRow
                       key={item.href}
                       href={item.href}

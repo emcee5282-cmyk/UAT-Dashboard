@@ -3,6 +3,7 @@
 // The confirm step is checked on the phone; the weak rule is re-checked here.
 import { NextRequest, NextResponse } from 'next/server';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { getAgentScope } from '@/app/lib/auth/agentScope';
 import { logAudit, requestMeta } from '@/app/lib/auth/audit';
 import { isPinShape, isWeakPin } from '@/app/lib/missingPin';
 import { setPin } from '@/app/lib/services/missingPinService';
@@ -13,7 +14,7 @@ export async function POST(request: NextRequest) {
   const auth = await authorizeApi(request, ['tickets.raise']);
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
-  if (!session.leaderId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  if (!getAgentScope(session)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const body = (await request.json().catch(() => null)) as { pin?: unknown } | null;
   const pin = body?.pin;

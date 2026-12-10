@@ -22,7 +22,7 @@ export type BalanceExportRow = {
 };
 
 const STATUS_LABEL: Record<BalanceExportRow['status'], string> = { active: 'Active', disconnected: 'Disconnected', disabled: 'Disabled' };
-const HEADERS = ['No.', 'Shop Name', 'Status', 'Company Balance', 'Balance Inside', 'Agent WD'];
+const HEADERS = ['No.', 'Shop Name', 'Status', 'Company Balance', 'Balance Inside', 'Discrepancy'];
 const NUMERIC_COLS = [4, 5, 6];
 const SHOP_COL = 2;
 

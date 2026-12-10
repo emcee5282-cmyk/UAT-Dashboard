@@ -16,6 +16,7 @@ import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { sessions, users } from '@/app/lib/db/schema';
 import { effectivePermissions, normalizeRoleKey, type Permission } from './permissions';
+import { AGENT_ROLE, subAgentScope, type AgentScope } from './agentScope';
 import { logoutCode, type EndReason } from './logoutReason';
 
 export const SESSION_COOKIE_NAME = 'dashboard_session';
@@ -50,7 +51,12 @@ export type SessionPayload = {
   roleName: string;
   // Effective permissions (see effectivePermissions in permissions.ts).
   permissions: Permission[];
+  // Leader accounts: their leaders row. ALWAYS null for a sub agent (role
+  // 'agent') — their parent leader + families live in agentScope, read only
+  // through getAgentScope() (app/lib/auth/agentScope.ts), so a leader route
+  // that wasn't made family-aware refuses them instead of leaking.
   leaderId: number | null;
+  agentScope: AgentScope | null;
   mustChangePassword: boolean;
   exp: number;
 };
@@ -118,6 +124,7 @@ export async function verifySessionToken(
       roleName: sql<string | null>`(select r.name from roles r where r.key = (case when ${users.role} = 'staff' then 'ops' else ${users.role} end))`,
       storedPermissions: sql<string[] | null>`(select array_agg(rp.permission) from role_permissions rp join roles r on r.id = rp.role_id where r.key = (case when ${users.role} = 'staff' then 'ops' else ${users.role} end))`,
       leaderId: users.leaderId,
+      agentFamilies: users.agentFamilies,
       status: users.status,
       mustChangePassword: users.mustChangePassword,
     })
@@ -150,7 +157,8 @@ export async function verifySessionToken(
     roleName: row.roleName ?? row.role,
     // A role missing from `roles` (deleted / typo) gets nothing.
     permissions: row.roleName == null ? [] : effectivePermissions(normalizeRoleKey(row.role), row.storedPermissions ?? []),
-    leaderId: row.leaderId,
+    leaderId: normalizeRoleKey(row.role) === AGENT_ROLE ? null : row.leaderId,
+    agentScope: normalizeRoleKey(row.role) === AGENT_ROLE ? subAgentScope(row.leaderId, row.agentFamilies) : null,
     mustChangePassword: row.mustChangePassword,
     exp: row.expiresAt.getTime(),
   };

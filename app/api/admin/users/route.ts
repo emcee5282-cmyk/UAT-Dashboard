@@ -8,7 +8,8 @@ import { hashPassword } from '@/app/lib/auth/password';
 import { isKnownTeam } from '@/app/lib/auth/teams';
 import { logAudit, requestMeta } from '@/app/lib/auth/audit';
 import { isAssignableRole, listRoles, storedPermissionsFor } from '@/app/lib/auth/roles';
-import { USERNAME_PATTERN, USERNAME_RULE, cleanText, leaderExists, listLeaders, listUsers } from '@/app/lib/auth/userAdmin';
+import { USERNAME_PATTERN, USERNAME_RULE, checkAgentFamilies, cleanText, leaderExists, listLeaders, listUsers } from '@/app/lib/auth/userAdmin';
+import { AGENT_ROLE_KEY } from '@/app/lib/auth/permissions';
 
 // User Management (users.manage in permissions.ts). Only an Admin may see,
 // create or assign the Admin role — users.manage alone stops at non-Admins. Also
@@ -62,6 +63,15 @@ export async function POST(request: NextRequest) {
   if (needsLeader && (!leaderId || !Number.isInteger(leaderId) || !(await leaderExists(leaderId)))) {
     return NextResponse.json({ error: 'This role raises tickets, so the account must be linked to a leader name.', field: 'leaderId' }, { status: 400 });
   }
+  // Agent (sub agent): Parent leader (leaderId above) + at least one of that
+  // leader's families. Read on every request by the session, so a change
+  // applies at once. Every other role: no families.
+  let agentFamilies: string[] | null = null;
+  if (role === AGENT_ROLE_KEY) {
+    const fam = await checkAgentFamilies(leaderId!, body.agentFamilies);
+    if ('error' in fam) return NextResponse.json({ error: fam.error, field: 'agentFamilies' }, { status: 400 });
+    agentFamilies = fam.families;
+  }
 
   const db = getDb();
   const [existing] = await db.select({ id: users.id }).from(users).where(sql`lower(${users.username}) = ${username}`).limit(1);
@@ -76,6 +86,7 @@ export async function POST(request: NextRequest) {
       team,
       role,
       leaderId: needsLeader ? leaderId : null,
+      agentFamilies,
       passwordHash: await hashPassword(tempPassword),
       mustChangePassword: true,
       status: 'active',
@@ -87,7 +98,7 @@ export async function POST(request: NextRequest) {
     actorUserId: auth.session.userId,
     targetUserId: created.id,
     meta: requestMeta(request),
-    details: { username, role, team, leaderId: needsLeader ? leaderId : null },
+    details: { username, role, team, leaderId: needsLeader ? leaderId : null, agentFamilies },
   });
 
   return NextResponse.json({ ok: true, userId: created.id, username, tempPassword }, { headers: { 'Cache-Control': 'no-store' } });

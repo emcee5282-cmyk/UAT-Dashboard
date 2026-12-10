@@ -4,6 +4,7 @@
 // · 404 { error:'no_pin' } (reset by an admin → create a new one).
 import { NextRequest, NextResponse } from 'next/server';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { getAgentScope } from '@/app/lib/auth/agentScope';
 import { logAudit, requestMeta } from '@/app/lib/auth/audit';
 import { isPinShape } from '@/app/lib/missingPin';
 import { verifyPin } from '@/app/lib/services/missingPinService';
@@ -14,7 +15,7 @@ export async function POST(request: NextRequest) {
   const auth = await authorizeApi(request, ['tickets.raise']);
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
-  if (!session.leaderId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  if (!getAgentScope(session)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const body = (await request.json().catch(() => null)) as { pin?: unknown } | null;
   const pin = body?.pin;

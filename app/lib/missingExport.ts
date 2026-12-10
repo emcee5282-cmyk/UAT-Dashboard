@@ -22,14 +22,15 @@ export type MissingExportRow = {
   created: string; // BDT
   expired: string; // BDT, created + 2 hrs
   answered: string; // BDT, '' if not answered
+  answeredBy: string; // username of the account that answered, '' if not answered
   reason: string;
   correctReference: string;
   remark: string;
   proofLink: string;
 };
 
-const HEADERS = ['No.', 'Shop Name', 'Reference', 'Amount', 'Method', 'Type', 'Created (BDT)', 'Expired (BDT)', 'Answered (BDT)', 'Status', 'Remaining Time', 'Reason', 'Correct Reference', 'Remark', 'Slip Proof Link'];
-const WIDTHS = [8, 30, 16, 14, 14, 14, 20, 20, 20, 16, 16, 24, 18, 30, 44];
+const HEADERS = ['No.', 'Shop Name', 'Reference', 'Amount', 'Method', 'Type', 'Created (BDT)', 'Expired (BDT)', 'Answered (BDT)', 'Answered By', 'Status', 'Remaining Time', 'Reason', 'Correct Reference', 'Remark', 'Slip Proof Link'];
+const WIDTHS = [8, 30, 16, 14, 14, 14, 20, 20, 20, 20, 16, 16, 24, 18, 30, 44];
 const NUMERIC_COLS = [4];
 const SHOP_COL = 2;
 const DASH = '−';
@@ -53,6 +54,7 @@ function buildSheet(workbook: ExcelJS.Workbook, name: string, rows: MissingExpor
         r.created,
         r.expired,
         r.answered || DASH,
+        r.answeredBy || DASH,
         r.status,
         r.remaining || DASH,
         r.reason || DASH,

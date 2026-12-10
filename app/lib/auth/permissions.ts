@@ -44,6 +44,8 @@ export const PAGES = {
   transferQueue: { label: 'Transfer Queue', paths: [{ path: '/transfer-queue' }, { path: '/sendmoney/transfer-queue' }], editable: false, actions: [] },
   walletStatus: { label: 'Wallet Status', paths: [{ path: '/wallet-status' }, { path: '/sendmoney/wallet-status' }], editable: true, actions: ['bulkEdit'] },
   pendingBalance: { label: 'Pending Balance', paths: [{ path: '/monitoring/pending-balance' }], editable: false, actions: ['telegram'] },
+  // Every Missing / Video case received from the sender system (all leaders), read-only.
+  missing: { label: 'Missing', paths: [{ path: '/missing' }], editable: false, actions: [] },
 } satisfies Record<string, PageDef>;
 export type PageId = keyof typeof PAGES;
 export const PAGE_IDS = Object.keys(PAGES) as PageId[];
@@ -63,6 +65,7 @@ export const SECTIONS: { id: string; label: string; pages: PageId[] }[] = [
   { id: 'overview', label: 'Overview', pages: ['dashboard'] },
   { id: 'operations', label: 'Operations', pages: ['balance', 'opening', 'settlement', 'topup', 'dailyEntry'] },
   { id: 'monitoring', label: 'Monitoring', pages: ['transferQueue', 'walletStatus', 'pendingBalance'] },
+  { id: 'support', label: 'Support', pages: ['missing'] },
 ];
 
 // The role editor's Settings section — grantable to any role (Admin always
@@ -126,6 +129,11 @@ export const ADMIN_ROLE = 'admin';
 // The scheduler's service-account role — hidden from Users/Roles, never
 // editable there, and its only possible permission is system.sync.
 export const SYSTEM_ROLE = 'system';
+// Sub agent role (Users & Roles → "Agent"): pinned to the agent app only —
+// whatever role_permissions holds, it gets tickets.raise and nothing else, so
+// no staff page, Settings, Adjustments or Commission Rates endpoint (all
+// permission-guarded) can ever answer it. Its data scope: agentScope.ts.
+export const AGENT_ROLE_KEY = 'agent';
 // Legacy users.role values mapped to a real role key instead of rewriting rows.
 export const ROLE_ALIASES: Record<string, string> = { staff: 'ops' };
 
@@ -145,6 +153,7 @@ const ADMIN_PERMISSIONS: Permission[] = ALL_PERMISSIONS.filter((p) => p !== 'tic
 export function effectivePermissions(roleKey: string, stored: readonly string[]): Permission[] {
   if (roleKey === ADMIN_ROLE) return ADMIN_PERMISSIONS;
   if (roleKey === SYSTEM_ROLE) return stored.includes('system.sync') ? ['system.sync'] : [];
+  if (roleKey === AGENT_ROLE_KEY) return ['tickets.raise'];
   const set = new Set(stored.filter(isGrantable));
   for (const id of PAGE_IDS) if (set.has(editPerm(id))) set.add(viewPerm(id));
   for (const t of TICKET_TITLES) if (set.has(ticketSettlePerm(t))) set.add(ticketViewPerm(t));
@@ -237,6 +246,8 @@ function recordPage(prefix: string, id: 'opening' | 'settlement' | 'topup', also
 const QUEUE_READERS: Permission[] = [v('transferQueue'), v('balance'), v('walletStatus'), v('dashboard')];
 
 export const API_RULES: ApiRule[] = [
+  // Staff → Missing (read-only list of the sender system's cases).
+  { prefix: '/api/missing-cases', read: [v('missing')], write: [ADMIN_UNLISTED] },
   // Record pages. Bulk edit (PATCH with several ids) is additionally
   // checked inside the handler — see requireBulkEdit in guard.ts.
   recordPage('/api/v2/opening', 'opening', ['settlement', 'topup', 'walletStatus']),

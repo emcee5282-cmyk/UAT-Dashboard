@@ -85,6 +85,9 @@ export const users = pgTable('users', {
   // "shop replacement" search to that leader's own agents (agents.leaderId)
   // without any string-matching between users.name and leaders.name.
   leaderId: integer('leader_id').references(() => leaders.id),
+  // Role 'agent' (sub agent) only: the families of the parent leader's shops
+  // this account may see (app/lib/shopFamily.ts). Null for every other role.
+  agentFamilies: text('agent_families').array(),
   // 'active' | 'deactivated' — users are never hard-deleted (audit history
   // references them). "Locked" is not a status value; it's derived from
   // lockedUntil being in the future.

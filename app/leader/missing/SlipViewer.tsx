@@ -14,6 +14,7 @@
 // Gestures write the transform straight to the DOM (no React re-render per move).
 import { useEffect, useRef, useState } from 'react';
 import { popLayer, pushLayer } from '@/app/components/agent/backStack';
+import { useMissingT } from './missingI18n';
 
 type Pt = { x: number; y: number };
 const MAX = 5;
@@ -39,6 +40,7 @@ export default function SlipViewer({
   muted?: boolean;
   onClose: (videoTime?: number) => void; // video: hands the position back to the preview
 }) {
+  const { m } = useMissingT();
   const dlg = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const media = useRef<HTMLImageElement & HTMLVideoElement>(null);
@@ -252,7 +254,7 @@ export default function SlipViewer({
   };
 
   return (
-    <dialog ref={dlg} className="ms-zoom" aria-label={video ? 'Slip video proof, full view' : 'Slip proof, full view'}>
+    <dialog ref={dlg} className="ms-zoom" aria-label={video ? m('fullVideo') : m('fullSlip')}>
       <div ref={stage} className="ms-zoom-st" tabIndex={-1}>
         {video ? (
           <video
@@ -272,14 +274,14 @@ export default function SlipViewer({
           <img ref={media} src={url} alt="Slip proof" referrerPolicy="no-referrer" draggable={false} />
         )}
       </div>
-      <button type="button" className="ms-zoom-x" aria-label="Close" onClick={() => dlg.current?.close()}>
+      <button type="button" className="ms-zoom-x" aria-label={m('close')} onClick={() => dlg.current?.close()}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden>
           <path d="M6 6l12 12M18 6L6 18" />
         </svg>
       </button>
       {video && (
         <div className="ms-zoom-bar">
-          <button type="button" aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>
+          <button type="button" aria-label={playing ? m('pause') : m('play')} onClick={toggle}>
             {playing ? (
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
                 <rect x="6" y="5" width="4" height="14" rx="1" />
@@ -298,7 +300,7 @@ export default function SlipViewer({
             max={dur || 0}
             step={0.1}
             value={Math.min(time, dur || 0)}
-            aria-label="Seek"
+            aria-label={m('seek')}
             onChange={(e) => {
               const v = media.current;
               if (v) v.currentTime = Number(e.target.value);

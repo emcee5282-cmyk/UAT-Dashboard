@@ -24,6 +24,7 @@ import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX, type Missi
 import type { MissingPinStatus } from '@/app/lib/missingPin';
 import MissingPin from './MissingPin';
 import SlipViewer from './SlipViewer';
+import { useMissingT, type MsKey } from './missingI18n';
 
 const LIMIT = MISSING_ANSWER_WINDOW_MS; // answer window, counted from when the case was posted
 const MIN = 60000;
@@ -32,7 +33,7 @@ const PAGE = 30; // cards rendered at first / added per scroll
 
 type Kind = 'missing' | 'vdo';
 type Method = 'cashout' | 'send';
-type Answer = { status: 'received' | 'not'; reason: string; fix: string; remark: string; at: number };
+type Answer = { status: 'received' | 'not'; reason: string; fix: string; remark: string; at: number; by: string };
 type Case = { id: number; shop: string; ref: string; amt: number; method: Method; kind: Kind; created: number; proof: string; answer: Answer | null };
 type Tab = 'all' | 'missing' | 'vdo' | 'nr' | 'hist';
 
@@ -56,6 +57,7 @@ function toCase(c: MissingCaseDto, skew: number): Case {
           fix: c.answer.correctReference,
           remark: c.answer.remark,
           at: Date.parse(c.answer.answeredAt) - skew,
+          by: c.answer.answeredBy,
         }
       : null,
   };
@@ -64,15 +66,16 @@ function toCase(c: MissingCaseDto, skew: number): Case {
 type Load = { cases: Case[]; maxId: number } | null;
 type SubmitResult = 'ok' | 'error';
 
-const TABS: [Tab, string][] = [
-  ['all', 'All'],
-  ['missing', 'Missing'],
-  ['vdo', 'Video Case'],
-  ['nr', 'No Response'],
-  ['hist', 'History'],
+// labels: missingI18n.ts (EN / বাংলা). TAB_NAME stays English — it names the export file.
+const TABS: [Tab, MsKey][] = [
+  ['all', 'tAll'],
+  ['missing', 'tMissing'],
+  ['vdo', 'tVdo'],
+  ['nr', 'tNr'],
+  ['hist', 'tHist'],
 ];
 const TAB_NAME: Record<Tab, string> = { all: 'All', missing: 'Missing', vdo: 'Video Case', nr: 'No Response', hist: 'History' };
-const EMPTY: Record<Tab, string> = { all: 'No open cases', missing: 'No missing cases', vdo: 'No video cases', nr: 'No overdue cases', hist: 'No answered cases yet' };
+const EMPTY: Record<Tab, MsKey> = { all: 'eAll', missing: 'eMissing', vdo: 'eVdo', nr: 'eNr', hist: 'eHist' };
 // Same list the server validates against (app/lib/missingCases.ts).
 const REASONS: [string, null | 'ref' | 'txt'][] = MISSING_REASONS.map((r) => [r.label, r.need]);
 
@@ -98,14 +101,14 @@ const inTab = (d: Case, t: Tab, now: number) => {
   if (t === 'nr') return s === 'nr';
   return s === 'hist';
 };
-const methodLabel = (m: Method) => (m === 'cashout' ? 'Cashout' : 'Send Money');
-const TIME_UP = 'Time is up. Moved to No Response.';
+const methodKey = (m: Method): MsKey => (m === 'cashout' ? 'cashout' : 'send');
 
 // Entry: the Missing PIN comes first. One status call on open; the case list
 // is only fetched once this login session is unlocked. Any 403 from a Missing
 // route (e.g. an admin reset the PIN) drops back to the PIN screen.
 export default function LeaderMissingPage() {
   const { g } = useI18n();
+  const { m } = useMissingT();
   const [pin, setPin] = useState<MissingPinStatus | 'error' | null>(null);
   const [justSet, setJustSet] = useState(false);
   const check = useCallback(
@@ -125,7 +128,7 @@ export default function LeaderMissingPage() {
     void check();
   }, [check]);
 
-  if (pin && pin !== 'error' && pin.unlocked) return <MissingMain onPinRequired={onPinRequired} notice={justSet ? 'PIN set' : ''} />;
+  if (pin && pin !== 'error' && pin.unlocked) return <MissingMain onPinRequired={onPinRequired} notice={justSet ? m('pinSet') : ''} />;
   return (
     <AgentShell tab="missing" title={g('missing')} onRefresh={check}>
       {pin === 'error' ? (
@@ -162,6 +165,7 @@ const NOTE_SVG = '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 
 
 function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; notice: string }) {
   const { g } = useI18n();
+  const { m } = useMissingT();
   const [tab, setTab] = useState<Tab>('all');
   const [f, setF] = useState('all');
   const [q, setQ] = useState('');
@@ -232,14 +236,14 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
   const opts: [string, string][] =
     tab === 'hist'
       ? [
-          ['all', 'All'],
-          ['received', 'Received'],
-          ['not', 'Not Received'],
+          ['all', m('fAll')],
+          ['received', m('received')],
+          ['not', m('notReceived')],
         ]
       : [
-          ['all', 'All'],
-          ['cashout', 'Cashout'],
-          ['send', 'Send Money'],
+          ['all', m('fAll')],
+          ['cashout', m('cashout')],
+          ['send', m('send')],
         ];
 
   const rows = useMemo(() => {
@@ -269,7 +273,7 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
       <div className="ms-sr">
         <label className="tk-search ms-search">
           <Svg inner={I.search} sw={2.2} />
-          <input type="search" autoComplete="off" placeholder={g('search')} aria-label="Search shop or reference" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input type="search" autoComplete="off" placeholder={g('search')} aria-label={m('searchAria')} value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
         <div className="ms-tools">
           <button
@@ -287,7 +291,7 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
               });
             }}
           >
-            <span>{f === 'all' ? (tab === 'hist' ? 'Status' : 'Method') : sel?.[1]}</span>
+            <span>{f === 'all' ? (tab === 'hist' ? m('status') : m('method')) : sel?.[1]}</span>
             <Svg inner={I.chevDown} size={14} sw={2.4} />
           </button>
           {menuOpen && (
@@ -328,7 +332,7 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
               e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
             }}
           >
-            {l}
+            {m(l)}
           </button>
         ))}
       </div>
@@ -336,7 +340,7 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
       {newCount > 0 && (
         <button type="button" className="ms-new" onClick={() => void reload()}>
           <span className="ms-new-dot" aria-hidden />
-          {newCount} new {newCount === 1 ? 'case' : 'cases'} · Pull down or tap to refresh
+          {m(newCount === 1 ? 'newCase1' : 'newCaseN', { n: newCount })}
         </button>
       )}
     </>
@@ -372,10 +376,11 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
 // sheets, every case matching the tab + filter + search (not only the loaded 30s).
 function ExportBtn({ rows, tab, f }: { rows: Case[]; tab: Tab; f: string }) {
   const { toast } = useAgent();
+  const { m } = useMissingT();
   const [busy, setBusy] = useState(false);
   const run = async () => {
     if (busy) return;
-    if (!rows.length) return toast('Nothing to export');
+    if (!rows.length) return toast(m('nothingExport'));
     setBusy(true);
     try {
       const at = Date.now();
@@ -396,6 +401,7 @@ function ExportBtn({ rows, tab, f }: { rows: Case[]; tab: Tab; f: string }) {
             created: fmtT(d.created),
             expired: fmtT(d.created + LIMIT),
             answered: a ? fmtT(a.at) : '',
+            answeredBy: a?.by || '',
             reason: a?.reason || '',
             correctReference: a?.fix || '',
             remark: a?.remark || '',
@@ -406,13 +412,13 @@ function ExportBtn({ rows, tab, f }: { rows: Case[]; tab: Tab; f: string }) {
         TAB_NAME[tab]
       );
     } catch {
-      toast('Export failed');
+      toast(m('exportFailed'));
     } finally {
       setBusy(false);
     }
   };
   return (
-    <button type="button" className="ms-ex" aria-label="Export" title="Export" onClick={run} disabled={busy} aria-busy={busy}>
+    <button type="button" className="ms-ex" aria-label={m('exportAria')} title={m('exportAria')} onClick={run} disabled={busy} aria-busy={busy}>
       <Svg inner={I.download} size={16} sw={2.2} />
     </button>
   );
@@ -420,6 +426,7 @@ function ExportBtn({ rows, tab, f }: { rows: Case[]; tab: Tab; f: string }) {
 
 // Loads the next 30 when it nears the viewport (same as the Balance tab's sentinel).
 function Sentinel({ onReach }: { onReach: () => void }) {
+  const { m } = useMissingT();
   const ref = useRef<HTMLDivElement>(null);
   const cb = useRef(onReach);
   useEffect(() => {
@@ -432,7 +439,7 @@ function Sentinel({ onReach }: { onReach: () => void }) {
     io.observe(el);
     return () => io.disconnect();
   }, []);
-  return <div ref={ref} className="ms-more" aria-label="Loading more" />;
+  return <div ref={ref} className="ms-more" aria-label={m('loading')} />;
 }
 
 function MissingBody({
@@ -457,6 +464,7 @@ function MissingBody({
   notice?: string;
 }) {
   const { toast } = useAgent();
+  const { m } = useMissingT();
   // One-off notice handed over by the PIN screen ("PIN set").
   const shownNotice = useRef(false);
   useEffect(() => {
@@ -496,20 +504,20 @@ function MissingBody({
 
   const copy = (ref: string) =>
     navigator.clipboard.writeText(ref).then(
-      () => toast('Reference copied'),
-      () => toast('Copy blocked')
+      () => toast(m('refCopied')),
+      () => toast(m('copyBlocked'))
     );
 
   // Saves on the server first; the card only moves to History once it's stored.
   // Expired / already answered → close, say so, reload so the card moves tab.
-  const submit = async (ans: Omit<Answer, 'at'>): Promise<SubmitResult> => {
+  const submit = async (ans: Omit<Answer, 'at' | 'by'>): Promise<SubmitResult> => {
     if (!dlg) return 'error';
     const d = dlg.d;
     // Window ran out while the popup was open: blocked here, and the server
     // refuses late answers too (410 expired).
     if (leftOf(d, Date.now()) <= 0) {
       closeDlg();
-      toast(TIME_UP);
+      toast(m('timeUp'));
       return 'error';
     }
     const body =
@@ -522,14 +530,14 @@ function MissingBody({
         await fetch(`/api/leader/missing/${d.id}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       );
     } catch {
-      toast('Not sent. Check your connection.');
+      toast(m('notSentConn'));
       return 'error';
     }
-    const j = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+    const j = (await res.json().catch(() => ({}))) as { error?: string; code?: string; answeredBy?: string };
     if (res.ok) {
       closeDlg();
-      applyAnswer(d.id, { ...ans, at: Date.now() });
-      toast('Submitted · moved to History');
+      applyAnswer(d.id, { ...ans, at: Date.now(), by: j.answeredBy ?? '' });
+      toast(m('submitted'));
       return 'ok';
     }
     if (res.status === 403) {
@@ -539,11 +547,11 @@ function MissingBody({
     }
     if (j.code === 'expired' || j.code === 'answered' || res.status === 404) {
       closeDlg();
-      toast(j.code === 'expired' ? TIME_UP : j.error || 'This case was updated.');
+      toast(m(j.code === 'expired' ? 'timeUp' : j.code === 'answered' ? 'alreadyAnswered' : 'caseUpdated'));
       void reload();
       return 'error';
     }
-    toast(j.error || 'Not sent. Try again.');
+    toast(m('notSentRetry'));
     return 'error';
   };
 
@@ -559,12 +567,12 @@ function MissingBody({
   const total = rows.reduce((a, d) => a + d.amt, 0);
   const guide =
     tab === 'nr' ? (
-      'Not answered within 2 hrs. View only.'
+      m('guideNr')
     ) : tab === 'hist' ? (
-      'Cases already answered.'
+      m('guideHist')
     ) : (
       <>
-        <b>Answer before timer expires.</b> Unanswered transaction will be added to your report.
+        <b>{m('guideB')}</b> {m('guideR')}
       </>
     );
 
@@ -572,11 +580,11 @@ function MissingBody({
     <div className="ms">
       <section className="ms-sum" aria-live="polite">
         <div>
-          <small>Total amount</small>
+          <small>{m('totalAmount')}</small>
           <strong>{num(total)}</strong>
         </div>
         <div>
-          <small>Total count</small>
+          <small>{m('totalCount')}</small>
           <strong>{num(rows.length)}</strong>
         </div>
       </section>
@@ -599,8 +607,8 @@ function MissingBody({
           </>
         ) : (
           <div className="ms-empty">
-            <strong>{EMPTY[tab]}</strong>
-            {q ? 'Try another search.' : 'You are all caught up.'}
+            <strong>{m(EMPTY[tab])}</strong>
+            {q ? m('tryAnother') : m('caughtUp')}
           </div>
         )}
       </div>
@@ -619,54 +627,63 @@ function MissingBody({
 }
 
 function CopyBtn({ refNo, onCopy }: { refNo: string; onCopy: (r: string) => void }) {
+  const { m } = useMissingT();
   return (
-    <button type="button" className="ms-cpy" aria-label="Copy reference" onClick={() => onCopy(refNo)}>
+    <button type="button" className="ms-cpy" aria-label={m('copyRef')} onClick={() => onCopy(refNo)}>
       <Svg inner={COPY_SVG} size={14} sw={2} />
     </button>
   );
 }
 
 function ProofBtn({ d, onOpen }: { d: Case; onOpen: (d: Case, m: 'proof') => void }) {
+  const { m } = useMissingT();
   const v = d.kind === 'vdo';
   return (
     <button type="button" className="ms-vid" onClick={() => onOpen(d, 'proof')}>
       {v ? <Svg inner={PLAY_SVG} size={12} sw={0} fill /> : <Svg inner={PHOTO_SVG} size={13} sw={2.2} />}
-      {v ? 'Slip Video Proof' : 'Slip Proof'}
+      {v ? m('slipVideoProof') : m('slipProof')}
     </button>
   );
 }
 
 function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: number; onCopy: (r: string) => void; onOpen: (d: Case, m: Mode) => void }) {
+  const { m, reason } = useMissingT();
   const s = stateOf(d, now);
   const l = leftOf(d, now);
   const tn = tone(l);
+  const hist = s === 'hist';
+  // History: tapping the card (anywhere but its buttons) opens the Case details page
+  const openDetails = (e: React.MouseEvent) => {
+    if (!hist || (e.target as HTMLElement).closest('button, a')) return;
+    onOpen(d, 'note');
+  };
   return (
-    <article className="ms-card">
+    <article className={`ms-card${hist ? ' ms-card-tap' : ''}`} onClick={openDetails}>
       <div className="ms-top">
         <span className="ms-n">{i + 1}</span>
         <span className="ms-shop">{d.shop}</span>
-        <span className={`ms-pill ${d.method === 'cashout' ? 'm-cashout' : 'm-send'}`}>{methodLabel(d.method)}</span>
+        <span className={`ms-pill ${d.method === 'cashout' ? 'm-cashout' : 'm-send'}`}>{m(methodKey(d.method))}</span>
       </div>
       <div className="ms-grid">
         <div>
-          <small>Reference</small>
+          <small>{m('reference')}</small>
           <span className="ms-refv">
             <span className="ms-big">{d.ref}</span>
             <CopyBtn refNo={d.ref} onCopy={onCopy} />
           </span>
         </div>
         <div>
-          <small>Amount</small>
+          <small>{m('amount')}</small>
           <span className="ms-big">{num(d.amt)}</span>
         </div>
         {s === 'open' ? (
           <div className="ms-tc">
-            <small>Time left</small>
+            <small>{m('timeLeft')}</small>
             <span className={`ms-tm t-${tn}`}>{clock(l)}</span>
           </div>
         ) : s === 'nr' ? (
           <div className="ms-tc">
-            <small>Overdue</small>
+            <small>{m('overdue')}</small>
             <span className="ms-tm t-x">{ago(-l)}</span>
           </div>
         ) : (
@@ -674,26 +691,26 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
         )}
       </div>
 
-      {s === 'hist' ? (
+      {hist ? (
         <>
           <div className="ms-meta">
             {d.answer!.status === 'received' ? (
-              <span className="ms-ans a-ok">Received</span>
+              <span className="ms-ans a-ok">{m('received')}</span>
             ) : (
               <span className="ms-ans a-no">
-                Not Received{d.answer!.reason ? ` · ${d.answer!.reason}` : ''}
+                {m('notReceived')}
+                {d.answer!.reason ? ` · ${reason(d.answer!.reason)}` : ''}
               </span>
             )}
-            {(d.answer!.remark || d.answer!.fix) && (
-              <button type="button" className="ms-ri" aria-label="View remark" title="View remark" onClick={() => onOpen(d, 'note')}>
-                <Svg inner={NOTE_SVG} size={15} sw={2} join />
-              </button>
-            )}
+            {d.answer!.by && <span className="ms-by">{m('by', { u: d.answer!.by })}</span>}
+            <button type="button" className="ms-ri" aria-label={m('viewDetails')} title={m('viewDetails')} onClick={() => onOpen(d, 'note')}>
+              <Svg inner={NOTE_SVG} size={15} sw={2} join />
+            </button>
           </div>
           <div className="ms-meta">
             <span className="ms-dts">
-              <span className="ms-ct">Created {fmtT(d.created)}</span>
-              <span className="ms-ct">Answered {fmtT(d.answer!.at)}</span>
+              <span className="ms-ct">{m('createdTime', { t: fmtT(d.created) })}</span>
+              <span className="ms-ct">{m('closeTime', { t: fmtT(d.answer!.at) })}</span>
             </span>
             <ProofBtn d={d} onOpen={onOpen} />
           </div>
@@ -707,18 +724,18 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
           )}
           <div className="ms-meta">
             <span className="ms-dts">
-              <span className="ms-ct">Created {fmtT(d.created)}</span>
-              {s === 'nr' && <span className="ms-ct">Expired {fmtT(d.created + LIMIT)}</span>}
+              <span className="ms-ct">{m('created', { t: fmtT(d.created) })}</span>
+              {s === 'nr' && <span className="ms-ct">{m('expired', { t: fmtT(d.created + LIMIT) })}</span>}
             </span>
             <ProofBtn d={d} onOpen={onOpen} />
           </div>
           {s === 'open' && (
             <div className="ms-acts">
               <button type="button" className="ms-btn ok" onClick={() => onOpen(d, 'ok')}>
-                Received
+                {m('received')}
               </button>
               <button type="button" className="ms-btn no" onClick={() => onOpen(d, 'no')}>
-                Not Received
+                {m('notReceived')}
               </button>
             </div>
           )}
@@ -733,6 +750,7 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
 // straight from the link (S3) — it never passes through or is saved by our
 // server or database; we only keep the link. Closing the dialog unmounts it.
 function ProofMedia({ url, video }: { url: string; video: boolean }) {
+  const { m } = useMissingT();
   const [st, setSt] = useState<'loading' | 'ok' | 'err'>('loading');
   // tap the slip → full-screen viewer (SlipViewer); a video carries on from where the preview was
   const [full, setFull] = useState<{ t: number; muted: boolean } | null>(null);
@@ -790,7 +808,7 @@ function ProofMedia({ url, video }: { url: string; video: boolean }) {
             </span>
           )}
           {st === 'ok' && (
-            <button type="button" className="ms-pv-pp" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlay}>
+            <button type="button" className="ms-pv-pp" aria-label={playing ? m('pause') : m('play')} onClick={togglePlay}>
               {playing ? (
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
               ) : (
@@ -801,9 +819,9 @@ function ProofMedia({ url, video }: { url: string; video: boolean }) {
         </>
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- external slip link, shown as-is (no Next image optimiser / no copy on our server)
-        <img className={`ms-media${st === 'ok' ? ' tap' : ''}`} src={url} alt="Slip proof" referrerPolicy="no-referrer" decoding="async" onLoad={() => setSt('ok')} onError={() => setSt('err')} onClick={openFull} />
+        <img className={`ms-media${st === 'ok' ? ' tap' : ''}`} src={url} alt={m('slipProof')} referrerPolicy="no-referrer" decoding="async" onLoad={() => setSt('ok')} onError={() => setSt('err')} onClick={openFull} />
       )}
-      {st === 'loading' && <span className="ms-pv-msg"><span className="ms-spin" aria-hidden />Loading…</span>}
+      {st === 'loading' && <span className="ms-pv-msg"><span className="ms-spin" aria-hidden />{m('loading')}</span>}
       {full && (
         <SlipViewer
           url={url}
@@ -817,7 +835,7 @@ function ProofMedia({ url, video }: { url: string; video: boolean }) {
           }}
         />
       )}
-      {st === 'err' && <span className="ms-pv-msg err">Could not load the {video ? 'video' : 'slip'}. Try “Open link”.</span>}
+      {st === 'err' && <span className="ms-pv-msg err">{m(video ? 'videoErr' : 'slipErr')}</span>}
     </div>
   );
 }
@@ -835,15 +853,16 @@ function DialogBody({
   onClose: () => void;
   onCopy: (r: string) => void;
   onOpen: (d: Case, m: Mode) => void;
-  onSubmit: (a: Omit<Answer, 'at'>) => Promise<SubmitResult>;
+  onSubmit: (a: Omit<Answer, 'at' | 'by'>) => Promise<SubmitResult>;
 }) {
+  const { m, reason: reasonLabel } = useMissingT();
   const { d, mode } = dlg;
   const [remark, setRemark] = useState('');
   const [reason, setReason] = useState<number | null>(null);
   const [fix, setFix] = useState('');
   // Submit waits for the server; a second tap can't send it twice.
   const [busy, setBusy] = useState(false);
-  const send = (a: Omit<Answer, 'at'>) => {
+  const send = (a: Omit<Answer, 'at' | 'by'>) => {
     if (busy) return;
     setBusy(true);
     void onSubmit(a).then((r) => r !== 'ok' && setBusy(false));
@@ -852,7 +871,7 @@ function DialogBody({
   const hd = (t: string) => (
     <div className="ms-hd">
       <h2>{t}</h2>
-      <button type="button" className="ms-xb" aria-label="Close" onClick={onClose}>
+      <button type="button" className="ms-xb" aria-label={m('close')} onClick={onClose}>
         <Svg inner={CLOSE_SVG} size={16} sw={2.2} />
       </button>
     </div>
@@ -862,10 +881,10 @@ function DialogBody({
       <span className="ms-txs">{d.shop}</span>
       <b>{num(d.amt)}</b>
       <span className="ms-refv">
-        Ref <span className="ms-txs">{d.ref}</span>
+        {m('ref')} <span className="ms-txs">{d.ref}</span>
         <CopyBtn refNo={d.ref} onCopy={onCopy} />
       </span>
-      <span>{methodLabel(d.method)}</span>
+      <span>{m(methodKey(d.method))}</span>
     </div>
   );
 
@@ -873,20 +892,20 @@ function DialogBody({
     const a = d.answer;
     return (
       <div className="ms-sh">
-        {hd('Answer details')}
+        {hd(m('caseDetails'))}
         {tx}
         <dl className="ms-kv">
-          <dt>Status</dt>
-          <dd className={a.status === 'received' ? 'ok' : 'no'}>{a.status === 'received' ? 'Received' : 'Not Received'}</dd>
+          <dt>{m('status')}</dt>
+          <dd className={a.status === 'received' ? 'ok' : 'no'}>{a.status === 'received' ? m('received') : m('notReceived')}</dd>
           {a.reason && (
             <>
-              <dt>Reason</dt>
-              <dd>{a.reason}</dd>
+              <dt>{m('reason')}</dt>
+              <dd>{reasonLabel(a.reason)}</dd>
             </>
           )}
           {a.fix && (
             <>
-              <dt>Correct reference</dt>
+              <dt>{m('correctRef')}</dt>
               <dd className="ms-refv">
                 <span className="ms-txs">{a.fix}</span>
                 <CopyBtn refNo={a.fix} onCopy={onCopy} />
@@ -895,16 +914,24 @@ function DialogBody({
           )}
           {a.remark && (
             <>
-              <dt>Remark</dt>
+              <dt>{m('remark')}</dt>
               <dd className="ms-rmk">{a.remark}</dd>
             </>
           )}
-          <dt>Answered</dt>
+          {a.by && (
+            <>
+              <dt>{m('answeredBy')}</dt>
+              <dd>{a.by}</dd>
+            </>
+          )}
+          <dt>{m('createdTimeL')}</dt>
+          <dd>{fmtT(d.created)}</dd>
+          <dt>{m('closeTimeL')}</dt>
           <dd>{fmtT(a.at)}</dd>
         </dl>
         <div className="ms-foot one">
           <button type="button" className="ms-btn" onClick={onClose}>
-            Close
+            {m('close')}
           </button>
         </div>
       </div>
@@ -915,28 +942,39 @@ function DialogBody({
     const v = d.kind === 'vdo';
     return (
       <div className="ms-sh">
-        {hd(v ? 'Slip Video Proof' : 'Slip Proof')}
+        {hd(v ? m('slipVideoProof') : m('slipProof'))}
         {tx}
         <ProofMedia url={d.proof} video={v} />
         <div className="ms-lnk">
           <code>{d.proof}</code>
           <a href={d.proof} target="_blank" rel="noopener noreferrer">
-            Open link
+            {m('openLink')}
           </a>
         </div>
         {stateOf(d, now) === 'open' && (
           <div className="ms-acts">
             <button type="button" className="ms-btn ok" onClick={() => onOpen(d, 'ok')}>
-              Received
+              {m('received')}
             </button>
             <button type="button" className="ms-btn no" onClick={() => onOpen(d, 'no')}>
-              Not Received
+              {m('notReceived')}
             </button>
           </div>
         )}
       </div>
     );
   }
+
+  const confirm = (x: string) => {
+    const [pre, post] = m('confirmX').split('{x}');
+    return (
+      <>
+        {pre}
+        <b>{x}</b>
+        {post}
+      </>
+    );
+  };
 
   if (mode === 'ok') {
     return (
@@ -947,21 +985,19 @@ function DialogBody({
           send({ status: 'received', reason: '', fix: '', remark: remark.trim() });
         }}
       >
-        {hd('Received')}
+        {hd(m('received'))}
         {tx}
         <label className="ms-lbl" htmlFor="ms-rm">
-          Remark <em>(optional)</em>
+          {m('remark')} <em>{m('optional')}</em>
         </label>
-        <textarea id="ms-rm" className="ms-in" maxLength={MISSING_TEXT_MAX} placeholder="Add a note" value={remark} onChange={(e) => setRemark(e.target.value)} />
-        <p className="ms-note">
-          Tap Submit to confirm <b>Received</b>.
-        </p>
+        <textarea id="ms-rm" className="ms-in" maxLength={MISSING_TEXT_MAX} placeholder={m('addNote')} value={remark} onChange={(e) => setRemark(e.target.value)} />
+        <p className="ms-note">{confirm(m('received'))}</p>
         <div className="ms-foot">
           <button type="button" className="ms-btn" onClick={onClose}>
-            Cancel
+            {m('cancel')}
           </button>
           <button type="submit" className="ms-btn sub" disabled={busy}>
-            Submit
+            {m('submit')}
           </button>
         </div>
       </form>
@@ -979,9 +1015,9 @@ function DialogBody({
         send({ status: 'not', reason: REASONS[reason][0], fix: need === 'ref' ? fix.trim() : '', remark: need === 'txt' ? fix.trim() : '' });
       }}
     >
-      {hd('Not Received')}
+      {hd(m('notReceived'))}
       {tx}
-      <span className="ms-lbl">Select reason</span>
+      <span className="ms-lbl">{m('selectReason')}</span>
       <div className="ms-opts">
         {REASONS.map(([r], i) => (
           <label key={r} className="ms-opt">
@@ -994,43 +1030,41 @@ function DialogBody({
                 setFix('');
               }}
             />
-            {r}
+            {reasonLabel(r)}
           </label>
         ))}
       </div>
       {need === 'ref' && (
         <>
           <label className="ms-lbl" htmlFor="ms-fx">
-            Correct reference
+            {m('correctRef')}
           </label>
-          <input id="ms-fx" className="ms-in" autoComplete="off" placeholder="Correct reference" value={fix} onChange={(e) => setFix(e.target.value)} />
+          <input id="ms-fx" className="ms-in" autoComplete="off" placeholder={m('correctRef')} value={fix} onChange={(e) => setFix(e.target.value)} />
         </>
       )}
       {need === 'txt' && (
         <>
           <label className="ms-lbl" htmlFor="ms-fx">
-            Remark
+            {m('remark')}
           </label>
-          <textarea id="ms-fx" className="ms-in" maxLength={MISSING_TEXT_MAX} placeholder="Type remark" value={fix} onChange={(e) => setFix(e.target.value)} />
+          <textarea id="ms-fx" className="ms-in" maxLength={MISSING_TEXT_MAX} placeholder={m('typeRemark')} value={fix} onChange={(e) => setFix(e.target.value)} />
         </>
       )}
       <p className="ms-note">
         {reason === null ? (
-          'Select a reason.'
+          m('selectAReason')
         ) : missingInput ? (
-          need === 'ref' ? 'Enter correct reference to proceed.' : 'Enter remark to proceed.'
+          need === 'ref' ? m('enterRef') : m('enterRemark')
         ) : (
-          <>
-            Tap Submit to confirm <b>Not Received · {REASONS[reason][0]}</b>.
-          </>
+          confirm(`${m('notReceived')} · ${reasonLabel(REASONS[reason][0])}`)
         )}
       </p>
       <div className="ms-foot">
         <button type="button" className="ms-btn" onClick={onClose}>
-          Cancel
+          {m('cancel')}
         </button>
         <button type="submit" className="ms-btn sub" disabled={busy || reason === null || missingInput}>
-          Submit
+          {m('submit')}
         </button>
       </div>
     </form>

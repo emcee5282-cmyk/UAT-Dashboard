@@ -1,6 +1,7 @@
 // Leader portal → Balance. Every shop under the signed-in leader (both
 // products), with the same figures the Balance page computes
-// (getAgentBalances), plus a total row. Scoped ONLY by session.leaderId —
+// (getAgentBalances), plus a total row. Scoped ONLY by getAgentScope (the
+// leader's shops; a sub agent: only its families, so the total too) —
 // no leader/shop id is ever read from the request, so a leader can never
 // see another leader's shops. SDP, frozen amount and the other internal
 // columns are deliberately never sent.
@@ -10,6 +11,7 @@ import { getDb } from '@/app/lib/db/client';
 import { agents, importBatches } from '@/app/lib/db/schema';
 import { toAgentShopStatus, type AgentShopStatus } from '@/app/lib/agentShopStatus';
 import { authorizeApi } from '@/app/lib/auth/guard';
+import { filterByScope, getAgentScope } from '@/app/lib/auth/agentScope';
 import { getAgentBalances, type Product } from '@/app/lib/services/balanceService';
 
 type LeaderBalanceRow = {
@@ -35,11 +37,13 @@ export async function GET(request: NextRequest) {
   const auth = await authorizeApi(request, ['tickets.raise']);
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
-  if (!session.leaderId) {
+  const scope = getAgentScope(session);
+  if (!scope) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
-  const own = await getDb().select({ id: agents.id }).from(agents).where(eq(agents.leaderId, session.leaderId));
+  const roster = await getDb().select({ id: agents.id, code: agents.agentCode }).from(agents).where(eq(agents.leaderId, scope.leaderId));
+  const own = filterByScope(scope, roster, (a) => a.code);
   const ownIds = new Set(own.map((a) => a.id));
 
   const products: Product[] = ['cashout', 'sendmoney'];

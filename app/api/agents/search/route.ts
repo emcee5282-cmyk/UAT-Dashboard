@@ -9,12 +9,15 @@ import { agents, agentWallets, walletTypes } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { getAgentBalances } from '@/app/lib/services/balanceService';
 import { toAgentShopStatus, walletName } from '@/app/lib/agentShopStatus';
+import { filterByScope, getAgentScope } from '@/app/lib/auth/agentScope';
 
 export async function GET(request: NextRequest) {
   const auth = await authorizeApi(request, ['tickets.raise']);
   if (auth instanceof NextResponse) return auth;
   const { session } = auth;
-  if (!session.leaderId) {
+  // Leader = whole roster; sub agent = parent leader's roster, own families only.
+  const scope = getAgentScope(session);
+  if (!scope) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
@@ -28,17 +31,18 @@ export async function GET(request: NextRequest) {
   // here previously truncated a large leader's roster silently (some of
   // their real agents would just never appear in search).
   const db = getDb();
-  const rows = await db
+  const all = await db
     .select({ id: agents.id, agentCode: agents.agentCode, product: agents.product })
     .from(agents)
     .where(
       and(
-        eq(agents.leaderId, session.leaderId),
+        eq(agents.leaderId, scope.leaderId),
         eq(agents.isActive, true),
         q ? ilike(agents.agentCode, `%${q}%`) : undefined
       )
     )
     .orderBy(agents.agentCode);
+  const rows = filterByScope(scope, all, (r) => r.agentCode);
 
   // Additive (agent app shop picker): `wallet` = the shop's wallet names
   // ("Bkash" or "Bkash, Nagad"; every wallet row, logged in or not, '' if

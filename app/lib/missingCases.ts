@@ -39,5 +39,6 @@ export type MissingCaseDto = {
     correctReference: string;
     remark: string;
     answeredAt: string; // ISO
+    answeredBy: string; // username of the account that answered ('' if unknown)
   } | null;
 };
