@@ -95,6 +95,7 @@ type RawRow = {
   agentId: number;
   agentCode: string;
   amount: string;
+  fee: string | null;
   wallet: string | null;
   occurredOn: string;
   remarks: string | null;
@@ -117,6 +118,7 @@ async function getTransactionRowsRaw(product: Product, transactionType: Transact
       agentId: schema.walletTransactions.agentId,
       agentCode: schema.agents.agentCode,
       amount: schema.walletTransactions.amount,
+      fee: schema.walletTransactions.fee,
       wallet: schema.walletTransactions.wallet,
       occurredOn: schema.walletTransactions.occurredOn,
       remarks: schema.walletTransactions.remarks,
@@ -173,6 +175,7 @@ export type SettlementPgRow = {
   agentName: string; // bare agent_code — what Edit/Create resolve against, never shown
   displayName: string; // Opening's own name for this row's shop+wallet (shopDisplayName.ts)
   amount: string;
+  fee: string | null; // optional Settlement Fee, shown apart from amount (NULL = none)
   remarks: string;
   date: string;
   wallet: string;
@@ -207,6 +210,7 @@ export async function getSettlementRows(product: Product, range?: DateRange): Pr
     agentName: r.agentCode,
     displayName: resolveShopDisplayName(r.agentCode, lineNames.get(r.agentId) ?? [], r.wallet),
     amount: r.amount,
+    fee: r.fee,
     remarks: r.remarks ?? '',
     date: toSlashDate(r.occurredOn),
     wallet: r.wallet ?? '',

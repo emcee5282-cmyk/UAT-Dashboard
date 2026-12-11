@@ -30,6 +30,7 @@ import { eq, and, inArray, sql, lt } from 'drizzle-orm';
 import { formatEstimateDay as formatDay, type EstimateKind, type EstimateWalletSum } from '../estimateTransactions';
 import { getDb } from '../db/client';
 import * as schema from '../db/schema';
+import { txEffectiveAmount } from '../db/txAmount';
 import { aggregateByShop, aggregateByShopWithLines, aggregateByWalletType, formatUploadTimestamp } from '../estimatedOpening';
 import { CASHOUT_ESTIMATE_WALLET_TYPES, findBankColumn, isIgnoredWalletRow } from '../estimateUpload';
 import { extractRealShopName, extractSendMoneyShopName, extractOpeningWalletTypeSuffix } from '../realShopName';
@@ -217,7 +218,7 @@ export async function importEstimatedOpeningFromUpload(
     .select({
       agentId: schema.walletTransactions.agentId,
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
       wallet: schema.walletTransactions.wallet,
     })
     .from(schema.walletTransactions)

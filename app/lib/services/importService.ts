@@ -22,7 +22,7 @@ import { eq, and, or, gt, inArray, notInArray, desc, sql } from 'drizzle-orm';
 import { getDb } from '../db/client';
 import * as schema from '../db/schema';
 import { parseWorkbookFile, mapSettlementRows, mapTopUpRows, mapOpeningRows, type SettlementImportRow, type TopUpImportRow, type OpeningImportRow } from '../xlsxParser';
-import { validateSettlementRows, parseImportDate, type ValidationEntry, type ValidationConfig } from '../settlementValidation';
+import { validateSettlementRows, parseImportDate, feeForStorage, type ValidationEntry, type ValidationConfig } from '../settlementValidation';
 import { validateTopUpRows, type TopUpValidationConfig } from '../topupValidation';
 import { validateOpeningRows, normalizeShopNameForMatch } from '../openingValidation';
 import { resolveOrCreateLeaderId } from './openingActionsService';
@@ -212,7 +212,7 @@ export async function importSettlementFile(params: { product: Product; file: Fil
     assertNoBrandErrors(allIssues);
 
     const result = await insertTransactionRows(params.product, 'settlement', batch.id, rows, allIssues, (row) => ({
-      agentName: row.agentName, brand: row.brand, wallet: row.wallet, amount: row.amount, date: row.date, remarks: row.remarks,
+      agentName: row.agentName, brand: row.brand, wallet: row.wallet, amount: row.amount, fee: row.fee, date: row.date, remarks: row.remarks,
     }), params.excludedRows);
 
     await db.update(schema.importBatches).set({
@@ -310,7 +310,7 @@ async function insertTransactionRows<T extends { row: number; agentName: string 
   batchId: number,
   rows: T[],
   issues: ValidationEntry[],
-  extract: (row: T) => { agentName: string; brand: string; wallet: string; amount: string; date: string; remarks: string | null },
+  extract: (row: T) => { agentName: string; brand: string; wallet: string; amount: string; fee?: string; date: string; remarks: string | null },
   excludedRows?: Set<number>
 ): Promise<{ validCount: number; duplicateCount: number; errorCount: number; insertedIds: number[]; flaggedDuplicateIds: number[] }> {
   const db = getDb();
@@ -358,6 +358,8 @@ async function insertTransactionRows<T extends { row: number; agentName: string 
         brandId,
         transactionType,
         amount: amount.toFixed(2),
+        // Settlement only (optional column); never part of the fingerprint.
+        fee: transactionType === 'settlement' ? feeForStorage(fields.fee) : null,
         wallet: fields.wallet || null,
         occurredOn,
         remarks: fields.remarks || null,

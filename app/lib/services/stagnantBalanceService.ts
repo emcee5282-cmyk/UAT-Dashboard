@@ -18,6 +18,7 @@
 import { eq, and, gte, lte, inArray, sql } from 'drizzle-orm';
 import { getDb } from '../db/client';
 import * as schema from '../db/schema';
+import { txEffectiveAmount } from '../db/txAmount';
 import { getAgentBalances, getAgentBalancesForBalancePage } from './balanceService';
 import { computeSendMoneyWalletStatus } from '../balanceEngine';
 import { extractOpeningWalletTypeSuffix } from '../realShopName';
@@ -343,7 +344,7 @@ export async function getStagnantBalanceRows(options?: { force?: boolean; asOfDa
       .select({
         agentId: schema.walletTransactions.agentId,
         wallet: schema.walletTransactions.wallet,
-        amount: schema.walletTransactions.amount,
+        amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
         occurredOn: schema.walletTransactions.occurredOn,
       })
       .from(schema.walletTransactions)

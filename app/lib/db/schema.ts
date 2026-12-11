@@ -329,6 +329,10 @@ export const walletTransactions = pgTable(
     // same thing regardless of product.
     transactionType: transactionTypeEnum('transaction_type').notNull(),
     amount: numeric('amount', { precision: 18, scale: 2 }).notNull(), // always positive; sign implied by transactionType
+    // Settlement only, optional (migration 0067). NULL = no fee (all rows
+    // before the column existed). Shown apart from amount on the Settlement
+    // tab; every balance sum uses txEffectiveAmount (amount + fee).
+    fee: numeric('fee', { precision: 18, scale: 2 }),
     wallet: text('wallet'), // Bkash/Nagad/Rocket/Upay
     occurredOn: date('occurred_on').notNull(),
     // Originally Settlement-only (Cashout's own free-text Remarks column

@@ -12,6 +12,7 @@
 import { eq, and, gte, desc, inArray } from 'drizzle-orm';
 import { getDb } from '../db/client';
 import * as schema from '../db/schema';
+import { txEffectiveAmount } from '../db/txAmount';
 import {
   computeCompanyBalance,
   computeAgentWithdrawal,
@@ -194,7 +195,7 @@ export async function getTopUpSettlementTotals(product: Product): Promise<Map<st
     .select({
       agentId: schema.walletTransactions.agentId,
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
     })
     .from(schema.walletTransactions)
     .where(and(
@@ -346,7 +347,7 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
     .select({
       agentId: schema.walletTransactions.agentId,
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
     })
     .from(schema.walletTransactions)
     .where(and(
@@ -599,7 +600,7 @@ async function getAgentBalancesForBalancePageUncached(product: Product): Promise
     .select({
       agentId: schema.walletTransactions.agentId,
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
       wallet: schema.walletTransactions.wallet,
     })
     .from(schema.walletTransactions)

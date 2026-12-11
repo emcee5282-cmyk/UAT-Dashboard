@@ -393,6 +393,7 @@ type StlmRow = {
   agentName: string; // bare agent_code — Edit/Create only
   displayName: string; // Opening's name, what every view shows
   amount: string;
+  fee: string | null; // optional Settlement Fee; null = none (old rows)
   remarks: string;
   date: string;
   wallet: string;
@@ -441,6 +442,7 @@ const COLUMN_IDS = {
   AGENT_NAME: 'agentName',
   WALLET: 'wallet',
   AMOUNT: 'amount',
+  FEE: 'fee',
   REMARKS: 'remarks',
   DATE: 'date',
   ACTIONS: 'actions',
@@ -575,7 +577,8 @@ const DEFAULT_COLUMNS: ColumnDef[] = [
   { id: COLUMN_IDS.LEADER, label: 'Leader', visible: true, sortable: true, hideable: true, align: 'left', minWidth: 100, preferredWidth: 150, grow: 1 },
   { id: COLUMN_IDS.AGENT_NAME, label: 'Agent Name', visible: true, sortable: true, hideable: true, align: 'left', minWidth: 140, preferredWidth: 216, grow: 1 },
   { id: COLUMN_IDS.WALLET, label: 'Wallet', visible: true, sortable: true, hideable: true, align: 'center', minWidth: 90, preferredWidth: 208, grow: 0 },
-  { id: COLUMN_IDS.AMOUNT, label: 'Amount', visible: true, sortable: true, hideable: true, align: 'right', minWidth: 115, preferredWidth: 244, grow: 0 },
+  { id: COLUMN_IDS.AMOUNT, label: 'Amount', visible: true, sortable: true, hideable: true, align: 'right', minWidth: 115, preferredWidth: 200, grow: 0 },
+  { id: COLUMN_IDS.FEE, label: 'Fee', visible: true, sortable: true, hideable: true, align: 'right', minWidth: 90, preferredWidth: 130, grow: 0 },
   { id: COLUMN_IDS.REMARKS, label: 'Type', visible: true, sortable: true, hideable: true, align: 'center', minWidth: 160, preferredWidth: 243, grow: 1 },
   { id: COLUMN_IDS.DATE, label: 'Date', visible: true, sortable: true, hideable: true, align: 'right', minWidth: 110, preferredWidth: 149, grow: 0 },
   { id: COLUMN_IDS.ACTIONS, label: 'Action', visible: true, sortable: false, hideable: false, align: 'center', minWidth: 56, preferredWidth: 109, grow: 0 },
@@ -803,6 +806,7 @@ function RowActionsCell({ row, onEdit, onDelete }: { row: StlmRow; onEdit: (row:
       `Agent Name: ${row.displayName.toUpperCase()}`,
       `Wallet: ${toProperCase(row.wallet)}`,
       `Amount: ${displayNum(row.amount)}`,
+      `Fee: ${displayNum(row.fee ?? '')}`,
       `Type: ${toProperCase(row.remarks)}`,
       `Date: ${formatDateDisplay(row.date)}`,
     ].join('\n');
@@ -916,6 +920,10 @@ function renderCell(row: StlmRow, col: ColumnDef, style: CSSProperties, onEdit: 
       // total/sum. Bold is reserved for genuine totals (e.g. the stat bar's
       // Total Amount above), per explicit instruction.
       return <div key={key} role="cell" style={style} className={`${base} tabular-nums`}>{highlightMatch(displayNum(row.amount), searchTerm)}</div>;
+    case COLUMN_IDS.FEE:
+      // Optional Settlement Fee (migration 0067) — its own figure, never
+      // merged into Amount here. Old rows / no fee = "−".
+      return <div key={key} role="cell" style={style} className={`${base} tabular-nums`}>{highlightMatch(displayNum(row.fee ?? ''), searchTerm)}</div>;
     case COLUMN_IDS.REMARKS: {
       // rawVal() never returns '' — blanks come through as '-', which reads
       // like a typo next to real remarks. Normalize to the project's own
@@ -1130,7 +1138,7 @@ export default function StlmPage() {
         const body = await res.json().catch(() => null);
         throw new Error(body?.error || `Request failed with status ${res.status}`);
       }
-      type RawStlmRow = { id: number; agentName: string; displayName: string; amount: string; remarks: string; date: string; wallet: string; brand: string; leader: string };
+      type RawStlmRow = { id: number; agentName: string; displayName: string; amount: string; fee: string | null; remarks: string; date: string; wallet: string; brand: string; leader: string };
       const data: {
         rows: RawStlmRow[];
         total: number; count: number; previousPeriodTotal: number; previousPeriodCount: number;
@@ -1141,6 +1149,7 @@ export default function StlmPage() {
         agentName: r.agentName,
         displayName: r.displayName,
         amount: r.amount,
+        fee: r.fee ?? null,
         remarks: r.remarks,
         date: r.date,
         wallet: r.wallet,
@@ -1342,6 +1351,8 @@ export default function StlmPage() {
             return row.wallet.toLowerCase();
           case COLUMN_IDS.AMOUNT:
             return parseAmount(row.amount);
+          case COLUMN_IDS.FEE:
+            return parseAmount(row.fee ?? '');
           case COLUMN_IDS.REMARKS:
             return row.remarks.toLowerCase();
           case COLUMN_IDS.DATE:
@@ -1443,6 +1454,7 @@ export default function StlmPage() {
       agentName: values.agentName,
       wallet: values.wallet,
       amount: values.amount,
+      fee: values.fee ?? '',
       remarks: values.remarks ?? '',
       date: parseDisplayDateToStorage(values.date),
     });
@@ -1457,6 +1469,7 @@ export default function StlmPage() {
         agentName: values.agentName,
         wallet: values.wallet,
         amount: values.amount,
+        fee: values.fee ?? '',
         remarks: values.remarks ?? '',
         date: parseDisplayDateToStorage(values.date),
       }),
@@ -1517,6 +1530,7 @@ export default function StlmPage() {
     { key: 'agentName', label: 'Agent Name', kind: 'combobox', options: openingAgentNames, required: true },
     { key: 'wallet', label: 'Wallet', kind: 'combobox', options: CASHOUT_WALLET_OPTIONS, required: true },
     { key: 'amount', label: 'Amount', kind: 'amount', required: true },
+    { key: 'fee', label: 'Fee', kind: 'amount', placeholder: 'Optional' },
     { key: 'remarks', label: 'Type', kind: 'combobox', options: SETTLEMENT_REMARKS_SUGGESTIONS, allowCustom: true },
     { key: 'date', label: 'Date', kind: 'date', required: true },
   ], [openingAgentNames]);
@@ -1537,6 +1551,8 @@ export default function StlmPage() {
           return row.wallet;
         case COLUMN_IDS.AMOUNT:
           return exportNum(row.amount);
+        case COLUMN_IDS.FEE:
+          return row.fee == null ? '' : exportNum(row.fee);
         case COLUMN_IDS.REMARKS:
           return row.remarks;
         case COLUMN_IDS.DATE:
@@ -1609,6 +1625,8 @@ export default function StlmPage() {
     bigValue: fmtAbbrev(filteredTotal),
     subtitle: fmt(filteredTotal),
   }), [filteredTotal]);
+  // Settlement Fee — its own total, never part of Total Amount above.
+  const filteredFeeTotal = useMemo(() => filteredRows.reduce((sum, r) => sum + parseAmount(r.fee ?? ''), 0), [filteredRows]);
   const todayCountKpi = useMemo(() => ({
     label: isTodayRange ? "Today's Count" : 'Count',
     bigValue: filteredRows.length.toLocaleString('en-US'),
@@ -1688,6 +1706,10 @@ export default function StlmPage() {
                     <div className="h-4 w-24 dt-skeleton rounded-md" />
                   </div>
                   <div className="flex items-center gap-2 border-l border-border pl-6">
+                    <div className="h-2.5 w-14 dt-skeleton rounded-md" />
+                    <div className="h-4 w-12 dt-skeleton rounded-md" />
+                  </div>
+                  <div className="flex items-center gap-2 border-l border-border pl-6">
                     <div className="h-2.5 w-16 dt-skeleton rounded-md" />
                     <div className="h-4 w-8 dt-skeleton rounded-md" />
                   </div>
@@ -1713,6 +1735,10 @@ export default function StlmPage() {
                         {amountTrend === 'up' ? '▲' : '▼'} {fmt(Math.abs(amountChange))} {dateRange && today ? deltaVsLabel(dateRange, today) : 'vs yesterday'}
                       </span>
                     )}
+                  </div>
+                  <div className="flex shrink-0 items-baseline gap-2 border-l border-border pl-6">
+                    <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Total Fee</span>
+                    <FadeValue value={fmt(filteredFeeTotal)} className="text-[14px] font-semibold tabular-nums text-foreground" />
                   </div>
                   <div className="flex shrink-0 items-baseline gap-2 border-l border-border pl-6">
                     <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{todayCountKpi.label}</span>
@@ -2081,7 +2107,10 @@ export default function StlmPage() {
 
                       <div className="mt-2.5 flex items-baseline justify-between border-t border-border pt-2.5">
                         <span className="text-[11px] font-normal text-muted-foreground">{row.remarks && row.remarks !== '-' ? toProperCase(row.remarks) : '−'}</span>
-                        <span className="text-lg font-bold tabular-nums text-foreground">{displayNum(row.amount)}</span>
+                        <span className="text-right">
+                          <span className="block text-lg font-bold tabular-nums text-foreground">{displayNum(row.amount)}</span>
+                          {row.fee != null && <span className="block text-[11px] font-normal tabular-nums text-muted-foreground">Fee {displayNum(row.fee)}</span>}
+                        </span>
                       </div>
                     </div>
                   ))
@@ -2128,6 +2157,7 @@ export default function StlmPage() {
           agentName: editingRow.displayName.toUpperCase(),
           wallet: toProperCase(editingRow.wallet),
           amount: String(parseAmount(editingRow.amount)),
+          fee: editingRow.fee == null ? '' : String(parseAmount(editingRow.fee)),
           remarks: editingRow.remarks,
           date: formatDateDisplay(editingRow.date),
         } : {}}

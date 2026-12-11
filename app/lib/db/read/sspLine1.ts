@@ -15,6 +15,7 @@
 import { and, eq, gte, isNotNull } from 'drizzle-orm';
 import { getDb } from '../client';
 import * as schema from '../schema';
+import { txEffectiveAmount } from '../txAmount';
 
 export type Product = 'cashout' | 'sendmoney';
 
@@ -35,7 +36,7 @@ export async function getSspLine1TopUpSettlement(product: Product, cutoffDate: s
     .select({
       brandCode: schema.brands.code,
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
     })
     .from(schema.walletTransactions)
     .innerJoin(schema.brands, eq(schema.walletTransactions.brandId, schema.brands.id))

@@ -25,7 +25,7 @@
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import { getDb } from '../db/client';
 import * as schema from '../db/schema';
-import { checkWalletField, checkShopNameWalletField, checkAmountField, checkDateField, parseImportDate } from '../settlementValidation';
+import { checkWalletField, checkShopNameWalletField, checkAmountField, checkFeeField, feeForStorage, checkDateField, parseImportDate } from '../settlementValidation';
 import { loadShopNameToAgentId } from './shopNameLookup';
 import { parseAmount } from '../format';
 import { manilaFields } from '../businessDate';
@@ -77,6 +77,7 @@ export type TransactionFieldUpdates = {
   agentName?: string; // re-points the row to a different agent (validated against the roster)
   wallet?: string;
   amount?: string;
+  fee?: string; // Settlement only, optional: '' clears it (NULL = no fee). Ignored for Top Up.
   remarks?: string; // Settlement's free-text Remarks, or Top Up's Type — same column, meaning implied by transactionType
   date?: string; // 'M/D/YYYY', matching the page's own existing storage convention
 };
@@ -95,6 +96,11 @@ export async function updateTransactions(
   }
   if (updates.amount !== undefined) {
     const result = checkAmountField(updates.amount);
+    if (result) throw new TransactionActionError(result.message, 400);
+  }
+  const feeUpdate = transactionType === 'settlement' && updates.fee !== undefined;
+  if (feeUpdate) {
+    const result = checkFeeField(updates.fee);
     if (result) throw new TransactionActionError(result.message, 400);
   }
   if (updates.agentName !== undefined && updates.wallet !== undefined) {
@@ -127,6 +133,7 @@ export async function updateTransactions(
     if (agentId !== undefined) setValues.agentId = agentId;
     if (updates.wallet !== undefined) setValues.wallet = updates.wallet;
     if (updates.amount !== undefined) setValues.amount = parseAmount(updates.amount).toFixed(2);
+    if (feeUpdate) setValues.fee = feeForStorage(updates.fee);
     if (storageDate !== undefined) setValues.occurredOn = storageDate;
     if (updates.remarks !== undefined) setValues.remarks = updates.remarks || null;
 
@@ -144,6 +151,7 @@ export type NewTransaction = {
   agentName: string;
   wallet: string;
   amount: string;
+  fee?: string; // Settlement only, optional; blank = no fee (NULL)
   date: string; // 'M/D/YYYY'
   remarks?: string; // Settlement's free-text Remarks, or Top Up's Type — same column, meaning implied by transactionType
 };
@@ -161,6 +169,11 @@ export async function createTransaction(product: Product, transactionType: Trans
   if (walletCheck) throw new TransactionActionError(walletCheck.message, 400);
   const amountCheck = checkAmountField(input.amount);
   if (amountCheck) throw new TransactionActionError(amountCheck.message, 400);
+  const withFee = transactionType === 'settlement';
+  if (withFee) {
+    const feeCheck = checkFeeField(input.fee);
+    if (feeCheck) throw new TransactionActionError(feeCheck.message, 400);
+  }
   const storageDate = toStorageDate(input.date);
 
   const db = getDb();
@@ -175,6 +188,7 @@ export async function createTransaction(product: Product, transactionType: Trans
       agentId,
       transactionType,
       amount: parseAmount(input.amount).toFixed(2),
+      fee: withFee ? feeForStorage(input.fee) : null,
       wallet: input.wallet || null,
       occurredOn: storageDate,
       remarks: input.remarks || null,

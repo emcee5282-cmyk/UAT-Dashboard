@@ -21,7 +21,7 @@ import { downloadTemplate, type TemplateModule } from '../lib/templates';
 import { displayNum, parseAmount } from '../lib/format';
 import { parseWorkbookFile, mapSettlementRows, mapTopUpRows, mapOpeningRows, type SettlementImportRow, type TopUpImportRow, type OpeningImportRow } from '../lib/xlsxParser';
 import {
-  validateSettlementRows, checkBrandField, checkAgentNameField, checkWalletField, checkAmountField, checkDateField, parseImportDate,
+  validateSettlementRows, checkBrandField, checkAgentNameField, checkWalletField, checkAmountField, checkFeeField, checkDateField, parseImportDate,
   type ValidationEntry, type ValidationConfig,
 } from '../lib/settlementValidation';
 import { getBusinessToday, manilaFields, formatManilaClockTime } from '../lib/businessDate';
@@ -55,6 +55,7 @@ type ImportRow = {
   brand?: string;
   wallet?: string;
   amount?: string;
+  fee?: string; // Settlement only, optional
   date?: string;
   remarks?: string;
   type?: string;
@@ -138,6 +139,7 @@ const ISSUE_FIELD_TO_KEY: Record<string, string> = {
   'Agent Name Format': 'agentName',
   Wallet: 'wallet',
   Amount: 'amount',
+  Fee: 'fee',
   Date: 'date',
   Type: 'type',
   Remarks: 'remarks',
@@ -663,6 +665,8 @@ export default function BulkImportModal({
     const sixthField: RecordFormField = moduleKind === 'topup'
       ? { key: 'type', label: 'Type', kind: 'combobox', options: typeOptions, required: true }
       : { key: 'remarks', label: 'Remarks', kind: 'combobox', options: remarksSuggestions, allowCustom: true };
+    // Settlement's optional Fee sits beside Amount (adjacent amount fields pair up).
+    if (moduleKind === 'settlement') base.push({ key: 'fee', label: 'Fee', kind: 'amount', placeholder: 'Optional' });
     return [...base, sixthField, { key: 'date', label: 'Date', kind: 'date', required: true }];
   }, [brandOptions, agentRoster, walletOptions, remarksSuggestions, typeOptions, moduleKind]);
 
@@ -679,6 +683,7 @@ export default function BulkImportModal({
         : checkAgentNameField(value, validationConfig);
       case 'wallet': return checkWalletField(value, validationConfig);
       case 'amount': return checkAmountField(value);
+      case 'fee': return checkFeeField(value);
       case 'date': return checkDateField(value);
       case 'type': return checkTypeField(value, validationConfig);
       case 'openingBalance': return checkOptionalAmountField(value);
@@ -754,6 +759,7 @@ export default function BulkImportModal({
       agentName: toProperCase(editingRow.agentName),
       wallet: toProperCase(editingRow.wallet ?? ''),
       amount: editingRow.amount ? String(parseAmount(editingRow.amount)) : '',
+      ...(moduleKind === 'settlement' ? { fee: editingRow.fee ? String(parseAmount(editingRow.fee)) : '' } : {}),
       [sixthKey]: moduleKind === 'topup' ? (editingRow.type ?? '') : (editingRow.remarks ?? ''),
       date: formatDateForEdit(editingRow.date ?? ''),
     };
@@ -806,7 +812,7 @@ export default function BulkImportModal({
           wallet: values.wallet ?? '',
           amount: values.amount ?? '',
           date: values.date ?? '',
-          ...(moduleKind === 'topup' ? { type: values.type ?? '' } : { remarks: values.remarks ?? '' }),
+          ...(moduleKind === 'topup' ? { type: values.type ?? '' } : { remarks: values.remarks ?? '', fee: values.fee ?? '' }),
         };
       });
       const { entries: newEntries, alreadyImportedMatchByRow: newMatches } = runValidation(updatedRows, existingRecords);

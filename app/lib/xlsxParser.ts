@@ -49,6 +49,9 @@ export type SettlementImportRow = {
   agentName: string;
   wallet: string;
   amount: string;
+  // Optional "Fee" column (migration 0067). No column / blank cell = '' =
+  // no fee (stored NULL).
+  fee: string;
   remarks: string;
   date: string;
 };
@@ -106,6 +109,7 @@ export function mapSettlementRows(parsed: ParsedWorkbook, product?: 'cashout' | 
     agentName: colIndex('agent name', 'to agent'),
     wallet: colIndex('wallet'),
     amount: colIndex('amount'),
+    fee: colIndex('fee'),
     remarks: colIndex('remarks', 'type'),
     date: colIndex('date'),
   };
@@ -118,6 +122,7 @@ export function mapSettlementRows(parsed: ParsedWorkbook, product?: 'cashout' | 
       agentName: resolveTransactionAgentName(String(cols[indices.agentName] ?? '').trim(), product),
       wallet: String(cols[indices.wallet] ?? '').trim(),
       amount: String(cols[indices.amount] ?? '').trim(),
+      fee: indices.fee === -1 ? '' : String(cols[indices.fee] ?? '').trim(),
       remarks: String(cols[indices.remarks] ?? '').trim(),
       date: normalizeDateCell(cols[indices.date]),
     }));
