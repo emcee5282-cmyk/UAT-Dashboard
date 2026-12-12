@@ -8,7 +8,7 @@ import { ackTicketRead } from '@/app/lib/ticketReadState';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { filterByScope, getAgentScope, type AgentScope } from '@/app/lib/auth/agentScope';
 import { can, canSettleTicket, queueTitlesFor } from '@/app/lib/auth/permissions';
-import { classifyTicketPriority } from '@/app/lib/ticketPriorityClassifier';
+import { classifyTicketPriority, concernNeedsDetails } from '@/app/lib/ticketPriorityClassifier';
 import { REQUEST_TITLES, REQUEST_WALLETS, isRequestTitle, parseRequestAmount } from '@/app/lib/leaderRequests';
 import { CLOSED_TICKET_STATUSES, LEADER_HIDDEN_KINDS, leaderFacingMessageText, leaderFacingStatus } from '@/app/lib/ticketKinds';
 import { sweepTicketAutoStatus } from '@/app/lib/services/ticketAutoStatusService';
@@ -327,9 +327,12 @@ export async function POST(request: NextRequest) {
     if (!(await idsBelongToLeader(agentIds, scope))) {
       return NextResponse.json({ error: 'One or more agent IDs are not in your roster.' }, { status: 403 });
     }
+    if (concernNeedsDetails(issueType) && !details) {
+      return NextResponse.json({ error: 'Details are required for this issue type.' }, { status: 400 });
+    }
 
     const db = getDb();
-    const priority = classifyTicketPriority(issueType, details);
+    const priority = classifyTicketPriority(title, issueType);
     const [created] = await db
       .insert(tickets)
       .values({ title, issueType, agentIds, details, priority, prioritySource: 'rule', createdBy: session.userId })
@@ -354,7 +357,7 @@ export async function POST(request: NextRequest) {
     const issueType = reasonRaw || null;
 
     const db = getDb();
-    const priority = classifyTicketPriority(null, details);
+    const priority = classifyTicketPriority(title, null);
     // Shop codes + line, in the order picked, for the "submitted data" note.
     const shopRows = await db.select({ id: agents.id, code: agents.agentCode, product: agents.product }).from(agents).where(inArray(agents.id, shopIds));
     const byId = new Map(shopRows.map((r) => [r.id, r]));
@@ -396,7 +399,7 @@ export async function POST(request: NextRequest) {
     }
 
     const db = getDb();
-    const priority = classifyTicketPriority(null, details);
+    const priority = classifyTicketPriority(title, null);
     const [created] = await db
       .insert(tickets)
       .values({ title, shopIds, requestAmount, requestWallet: wallet, details, priority, prioritySource: 'rule', createdBy: session.userId })
@@ -435,7 +438,7 @@ export async function POST(request: NextRequest) {
   }
 
   const db = getDb();
-  const priority = classifyTicketPriority(null, details);
+  const priority = classifyTicketPriority(title, null);
   let noteId: number | null = null;
   const created = await db.transaction(async (tx) => {
     const [row] = await tx

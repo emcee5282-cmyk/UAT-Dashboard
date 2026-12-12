@@ -2,16 +2,17 @@
 // (/api/integrations/missing-cases), all leaders, newest first — read-only.
 // Paged by id cursor so the page only ever loads 30 at a time:
 //   ?limit=30&before_id=<smallest id shown>  → the next (older) 30
-// Filters: ?q= (shop / reference / leader), ?status= pending | nr |
-// received | not_received, ?method= cashout | sendmoney, ?kind= missing | video.
+// Filters: ?q= (shop / reference / leader / wallet), ?status= pending | nr |
+// received | not_received, ?method= cashout | sendmoney, ?kind= missing | video,
+// ?wallet= nagad | bkash | rocket | upay.
 // The first page (no before_id) also returns the status counts for the chips
-// (same q / method / kind filters, every status). Permission: page.missing.view
+// (same q / method / kind / wallet filters, every status). Permission: page.missing.view
 // (API rule in permissions.ts). Only the slip LINK is sent — never the file.
 import { NextRequest, NextResponse } from 'next/server';
 import { sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { authorizeApi } from '@/app/lib/auth/guard';
-import { MISSING_ANSWER_WINDOW_MS } from '@/app/lib/missingCases';
+import { MISSING_ANSWER_WINDOW_MS, parseMissingWalletType, type MissingWalletType } from '@/app/lib/missingCases';
 
 const MAX_LIMIT = 100;
 const STATUSES = ['pending', 'nr', 'received', 'not_received'] as const;
@@ -27,6 +28,7 @@ export type StaffMissingCase = {
   amount: number;
   method: 'cashout' | 'sendmoney';
   kind: 'missing' | 'video';
+  walletType: MissingWalletType | null;
   proofUrl: string;
   status: Status;
   reason: string;
@@ -45,6 +47,7 @@ type Row = {
   amount: string;
   method: string;
   kind: string;
+  wallet_type: string | null;
   proof_url: string;
   status: Status;
   answer_reason: string | null;
@@ -68,6 +71,7 @@ export async function GET(request: NextRequest) {
   const status = (STATUSES as readonly string[]).includes(statusRaw) ? (statusRaw as Status) : null;
   const method = p.get('method') === 'cashout' || p.get('method') === 'sendmoney' ? p.get('method') : null;
   const kind = p.get('kind') === 'missing' || p.get('kind') === 'video' ? p.get('kind') : null;
+  const wallet = parseMissingWalletType(p.get('wallet'));
 
   // A case still unanswered after the 2-hour window is No Response.
   const openFrom = new Date(Date.now() - MISSING_ANSWER_WINDOW_MS).toISOString();
@@ -80,10 +84,11 @@ export async function GET(request: NextRequest) {
   const base: SQL[] = [];
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
-    base.push(sql`(m.shop_name ilike ${like} or m.reference ilike ${like} or l.name ilike ${like})`);
+    base.push(sql`(m.shop_name ilike ${like} or m.reference ilike ${like} or l.name ilike ${like} or m.wallet_type ilike ${like})`);
   }
   if (method) base.push(sql`m.method = ${method}`);
   if (kind) base.push(sql`m.kind = ${kind}`);
+  if (wallet) base.push(sql`m.wallet_type = ${wallet}`);
   const where = (extra: SQL[]) => {
     const all = [...base, ...extra];
     return all.length ? sql`where ${sql.join(all, sql` and `)}` : sql``;
@@ -97,7 +102,7 @@ export async function GET(request: NextRequest) {
   const from = sql`from missing_cases m left join leaders l on l.id = m.leader_id left join users u on u.id = m.answered_by`;
   const [list, counts] = await Promise.all([
     db.execute(sql`
-      select m.id, m.created_at, l.name as leader, m.shop_name, m.reference, m.amount, m.method, m.kind, m.proof_url,
+      select m.id, m.created_at, l.name as leader, m.shop_name, m.reference, m.amount, m.method, m.kind, m.wallet_type, m.proof_url,
              ${statusExpr} as status, m.answer_reason, m.correct_reference, m.remark, m.answered_at, u.username as answered_by
       ${from} ${where(listFilters)}
       order by m.id desc
@@ -119,6 +124,7 @@ export async function GET(request: NextRequest) {
     amount: Number(r.amount),
     method: r.method === 'cashout' ? 'cashout' : 'sendmoney',
     kind: r.kind === 'video' ? 'video' : 'missing',
+    walletType: parseMissingWalletType(r.wallet_type),
     proofUrl: r.proof_url,
     status: r.status,
     reason: r.answer_reason ?? '',

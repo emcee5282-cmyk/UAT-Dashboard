@@ -8,20 +8,28 @@ import type { G } from './i18n';
 import type { TicketRow, TicketStatus } from './store';
 
 // Stored issueType strings (POST /api/tickets) → design label keys.
+// Tickets from before 2026-12-12 stored Open/Close as "Open/Close Wallet (Urgent)"
+// — findIssue() maps that old string too. No "Urgent" tag on the agent side.
 export const ISSUES = [
-  { v: 'Open/Close Wallet (Urgent)', key: 'tOpenClose', formKey: 'iss1', urgent: true },
+  { v: 'Open/Close Wallet', key: 'tOpenClose', formKey: 'iss1' },
   { v: 'Reconnect wallet/OTP', key: 'tReconnect', formKey: 'iss2' },
   { v: 'Clear Balance', key: 'tClear', formKey: 'iss3' },
   { v: 'Reduce Balance', key: 'tReduce', formKey: 'iss4' },
   { v: 'Others', key: 'tOthers', formKey: 'iss5' },
 ] as const;
 
+const LEGACY_ISSUE: Record<string, string> = { 'Open/Close Wallet (Urgent)': 'Open/Close Wallet' };
+export function findIssue(v: string | null | undefined) {
+  const k = v ? (LEGACY_ISSUE[v] ?? v) : '';
+  return ISSUES.find((i) => i.v === k);
+}
+
 type T = Pick<TicketRow, 'title' | 'issueType' | 'requestAmount'>;
 
 export function ticketTitle(t: T, g: G): string {
   switch (t.title) {
     case 'agent_concern': {
-      const m = ISSUES.find((i) => i.v === t.issueType);
+      const m = findIssue(t.issueType);
       // Older "Others" tickets stored the typed text itself — user content, shown as is.
       return m ? g(m.key) : t.issueType || g('tOthers');
     }

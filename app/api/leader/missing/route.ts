@@ -1,18 +1,62 @@
-// Leader portal → Missing: the signed-in leader's cases (open, No Response
-// and History of the last MISSING_HISTORY_DAYS days), oldest first so new
-// posts land at the bottom. Scoped ONLY by getAgentScope (a sub agent: its
-// families' shops only). `now` is the
-// server clock so the page's timers don't depend on the phone's clock.
-// answer.answeredBy = the username of the leader account that answered
-// (History card + details page; a leader group can have several accounts).
+// Leader portal → Missing: the signed-in leader's cases of the last
+// MISSING_HISTORY_DAYS days, PAGED by the server — 30 at a time, never the
+// whole list. Scoped ONLY by getAgentScope (a sub agent: its families' shops).
+//
+//   ?tab=     all | missing | vdo   open cases (unanswered, inside 2 h)
+//             nr                    No Response (unanswered, past 2 h)
+//             hist                  History = answered + No Response
+//   ?f=       open tabs / nr: cashout | send     hist: received | not | nr
+//   ?q=       shop, reference or wallet (Nagad / bKash / Rocket / Upay)
+//   ?cursor=  nextCursor of the previous page (keyset, so new cases arriving
+//             in between never duplicate or skip a card)
+//   ?export=1 every matching case (≤ MISSING_EXPORT_MAX) for the Excel export
+//
+// Order: open tabs + nr = oldest first (new posts land at the bottom);
+// hist = newest close first (answer time, or expiry for No Response).
+// The first page (no cursor) also carries the totals over every match and the
+// leader's highest case id. `now` is the server clock so the page's timers
+// don't depend on the phone's clock. answer.answeredBy = username.
 import { NextRequest, NextResponse } from 'next/server';
-import { and, asc, eq, gt } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { missingCases, users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { filterByScope, getAgentScope } from '@/app/lib/auth/agentScope';
 import { requireMissingUnlocked } from '@/app/lib/services/missingPinService';
-import { MISSING_HISTORY_DAYS, type MissingCaseDto, type MissingKind, type MissingMethod, type MissingAnswerStatus } from '@/app/lib/missingCases';
+import {
+  MISSING_ANSWER_WINDOW_MS,
+  MISSING_EXPORT_MAX,
+  MISSING_HISTORY_DAYS,
+  MISSING_PAGE_SIZE,
+  MISSING_TABS,
+  parseMissingWalletType,
+  type MissingAnswerStatus,
+  type MissingCaseDto,
+  type MissingKind,
+  type MissingListResponse,
+  type MissingMethod,
+  type MissingTab,
+} from '@/app/lib/missingCases';
+
+type Row = {
+  id: number;
+  shop_name: string;
+  reference: string;
+  amount: string;
+  method: string;
+  kind: string;
+  wallet_type: string | null;
+  proof_url: string;
+  created_at: string | Date;
+  answer_status: string | null;
+  answer_reason: string | null;
+  correct_reference: string | null;
+  remark: string | null;
+  answered_at: string | Date | null;
+  answered_by: string | null;
+  sk: string; // sort key as Postgres text (full microsecond precision)
+};
+
+const iso = (v: string | Date) => new Date(v).toISOString();
 
 export async function GET(request: NextRequest) {
   const auth = await authorizeApi(request, ['tickets.raise']);
@@ -23,36 +67,129 @@ export async function GET(request: NextRequest) {
   const locked = await requireMissingUnlocked(session);
   if (locked) return locked;
 
-  const since = new Date(Date.now() - MISSING_HISTORY_DAYS * 86400000);
-  const all = await getDb()
-    .select({ c: missingCases, answeredBy: users.username })
-    .from(missingCases)
-    .leftJoin(users, eq(users.id, missingCases.answeredBy))
-    .where(and(eq(missingCases.leaderId, scope.leaderId), gt(missingCases.createdAt, since)))
-    .orderBy(asc(missingCases.id));
-  const rows = filterByScope(scope, all, (r) => r.c.shopName);
+  const p = request.nextUrl.searchParams;
+  const tabRaw = p.get('tab') ?? 'all';
+  const tab: MissingTab = (MISSING_TABS as readonly string[]).includes(tabRaw) ? (tabRaw as MissingTab) : 'all';
+  const f = p.get('f') ?? 'all';
+  const q = (p.get('q') ?? '').trim().slice(0, 100);
+  const isExport = p.get('export') === '1';
+  const cursor = isExport ? null : parseCursor(p.get('cursor'));
 
-  const cases: MissingCaseDto[] = rows.map(({ c: r, answeredBy }) => ({
-    id: r.id,
-    shopName: r.shopName,
+  const db = getDb();
+  const nowMs = Date.now();
+  const since = new Date(nowMs - MISSING_HISTORY_DAYS * 86400000).toISOString();
+  const openFrom = new Date(nowMs - MISSING_ANSWER_WINDOW_MS).toISOString();
+
+  // Leader scope. A sub agent's families are matched with the same JS rule
+  // as everywhere else (getShopGroup), so pick its case ids first (cheap:
+  // id + shop only, one leader, 30 days) and page over those.
+  const base: SQL[] = [sql`m.leader_id = ${scope.leaderId}`, sql`m.created_at > ${since}::timestamptz`];
+  if (scope.families !== null) {
+    const res = await db.execute(sql`select id, shop_name from missing_cases m where ${sql.join(base, sql` and `)}`);
+    const ids = filterByScope(scope, res.rows as { id: number; shop_name: string }[], (r) => r.shop_name).map((r) => Number(r.id));
+    base.push(ids.length ? sql`m.id in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})` : sql`false`);
+  }
+
+  const isOpen = sql`(m.answer_status is null and m.created_at > ${openFrom}::timestamptz)`;
+  const isNr = sql`(m.answer_status is null and m.created_at <= ${openFrom}::timestamptz)`;
+  const where: SQL[] = [...base];
+  if (tab === 'all') where.push(isOpen);
+  else if (tab === 'missing') where.push(isOpen, sql`m.kind = 'missing'`);
+  else if (tab === 'vdo') where.push(isOpen, sql`m.kind = 'video'`);
+  else if (tab === 'nr') where.push(isNr);
+  else where.push(sql`(m.answer_status is not null or ${isNr})`);
+
+  if (tab === 'hist') {
+    if (f === 'received') where.push(sql`m.answer_status = 'received'`);
+    else if (f === 'not') where.push(sql`m.answer_status = 'not_received'`);
+    else if (f === 'nr') where.push(isNr);
+  } else if (f === 'cashout' || f === 'send') {
+    where.push(sql`m.method = ${f === 'cashout' ? 'cashout' : 'sendmoney'}`);
+  }
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+    where.push(sql`(m.shop_name ilike ${like} or m.reference ilike ${like} or m.wallet_type ilike ${like})`);
+  }
+
+  // Sort key: created_at (oldest first) or close time (newest first).
+  const hist = tab === 'hist';
+  const sortKey = hist ? sql`coalesce(m.answered_at, m.created_at + ${`${MISSING_ANSWER_WINDOW_MS} milliseconds`}::interval)` : sql`m.created_at`;
+  const pageWhere = [...where];
+  if (cursor) {
+    pageWhere.push(
+      hist
+        ? sql`(${sortKey}, m.id) < (${cursor.sk}::timestamptz, ${cursor.id})`
+        : sql`(${sortKey}, m.id) > (${cursor.sk}::timestamptz, ${cursor.id})`
+    );
+  }
+  const limit = isExport ? MISSING_EXPORT_MAX : MISSING_PAGE_SIZE;
+  const order = hist ? sql`${sortKey} desc, m.id desc` : sql`${sortKey} asc, m.id asc`;
+
+  const [list, summary] = await Promise.all([
+    db.execute(sql`
+      select m.id, m.shop_name, m.reference, m.amount, m.method, m.kind, m.wallet_type, m.proof_url, m.created_at,
+             m.answer_status, m.answer_reason, m.correct_reference, m.remark, m.answered_at, u.username as answered_by,
+             ${sortKey}::text as sk
+      from missing_cases m left join users u on u.id = m.answered_by
+      where ${sql.join(pageWhere, sql` and `)}
+      order by ${order}
+      limit ${limit + 1}`),
+    cursor || isExport
+      ? Promise.resolve(null)
+      : db.execute(sql`
+          select (select count(*)::int from missing_cases m where ${sql.join(where, sql` and `)}) as count,
+                 (select coalesce(sum(m.amount), 0)::float8 from missing_cases m where ${sql.join(where, sql` and `)}) as total,
+                 (select coalesce(max(m.id), 0)::int from missing_cases m where ${sql.join(base, sql` and `)}) as max_id`),
+  ]);
+
+  const rows = list.rows as Row[];
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const s = summary?.rows[0] as { count: number; total: number; max_id: number } | undefined;
+
+  const body: MissingListResponse = {
+    now: new Date().toISOString(),
+    cases: page.map(toDto),
+    nextCursor: !isExport && rows.length > limit && last ? `${last.sk}|${last.id}` : null,
+    summary: s ? { count: Number(s.count), total: Number(s.total), maxId: Number(s.max_id) } : null,
+  };
+  return NextResponse.json(body, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+// "<postgres timestamptz text>|<id>" — validated so only a real timestamp
+// and integer ever reach the query (both are bound parameters anyway).
+const PG_TS = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,6})?([+-]\d{2}(:?\d{2})?|Z)?$/;
+function parseCursor(v: string | null): { sk: string; id: number } | null {
+  if (!v) return null;
+  const i = v.lastIndexOf('|');
+  if (i <= 0) return null;
+  const sk = v.slice(0, i);
+  const id = Number(v.slice(i + 1));
+  if (!Number.isInteger(id) || id <= 0 || !PG_TS.test(sk)) return null;
+  return { sk, id };
+}
+
+function toDto(r: Row): MissingCaseDto {
+  return {
+    id: Number(r.id),
+    shopName: r.shop_name,
     reference: r.reference,
     amount: Number(r.amount),
     method: r.method as MissingMethod,
     kind: r.kind as MissingKind,
-    proofUrl: r.proofUrl,
-    createdAt: r.createdAt.toISOString(),
+    walletType: parseMissingWalletType(r.wallet_type),
+    proofUrl: r.proof_url,
+    createdAt: iso(r.created_at),
     answer:
-      r.answerStatus && r.answeredAt
+      r.answer_status && r.answered_at
         ? {
-            status: r.answerStatus as MissingAnswerStatus,
-            reason: r.answerReason ?? '',
-            correctReference: r.correctReference ?? '',
+            status: r.answer_status as MissingAnswerStatus,
+            reason: r.answer_reason ?? '',
+            correctReference: r.correct_reference ?? '',
             remark: r.remark ?? '',
-            answeredAt: r.answeredAt.toISOString(),
-            answeredBy: answeredBy ?? '',
+            answeredAt: iso(r.answered_at),
+            answeredBy: r.answered_by ?? '',
           }
         : null,
-  }));
-
-  return NextResponse.json({ now: new Date().toISOString(), cases }, { headers: { 'Cache-Control': 'no-store' } });
+  };
 }

@@ -1622,6 +1622,7 @@ export const missingCases = pgTable(
     amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
     method: text('method').notNull(), // 'cashout' | 'sendmoney'
     kind: text('kind').notNull(), // 'missing' | 'video'
+    walletType: text('wallet_type'), // 'nagad' | 'bkash' | 'rocket' | 'upay'; NULL only on cases from before migration 0068
     proofUrl: text('proof_url').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     answerStatus: text('answer_status'), // null | 'received' | 'not_received'
@@ -1631,7 +1632,7 @@ export const missingCases = pgTable(
     answeredAt: timestamp('answered_at', { withTimezone: true }),
     answeredBy: integer('answered_by').references(() => users.id),
   },
-  (t) => [uniqueIndex('missing_cases_reference_uq').on(t.reference), index('missing_cases_leader_id_idx').on(t.leaderId, t.id)]
+  (t) => [uniqueIndex('missing_cases_reference_kind_uq').on(t.reference, t.kind), index('missing_cases_leader_id_idx').on(t.leaderId, t.id)]
 );
 
 // Agent app → Missing PIN, one row per user account (migration 0063).

@@ -25,7 +25,7 @@ import { markTicketReadLocal, refreshTicketRow, useListLastMessageId, useShops, 
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { popLayer, pushLayer } from './backStack';
 import { useAgent } from './AgentShell';
-import { ISSUES, REPLACE_REASONS, StatusBadge, isClosed, sentAt, ticketIconOf, timeOf } from './ticketDisplay';
+import { findIssue, REPLACE_REASONS, StatusBadge, isClosed, sentAt, ticketIconOf, timeOf } from './ticketDisplay';
 import { formatAmount } from '@/app/lib/leaderRequests';
 import { albumLayout, CHAT_IMG_MAX_W, groupAlbums, singleImageSize } from '@/app/lib/chatAlbum';
 import { ActionSheet, ImageViewer, OverlayScrollbar, ReplyQuote, downloadImage, useBubbleGestures, type ReplyPreview } from './ChatExtras';
@@ -488,7 +488,7 @@ export default function TicketDetail({ id, open, onBack, onCreateNew }: { id: nu
     ? ''
     : ticket.title === 'agent_concern'
       ? (() => {
-          const m = ISSUES.find((i) => i.v === ticket.issueType);
+          const m = findIssue(ticket.issueType);
           return m ? g(m.key) : ticket.issueType || g('tOthers');
         })()
       : g({ shop_replacement: 'tReplace', adding_new_account: 'tAdd', settlement_request: 'tSettlement', topup_request: 'tTopup' }[ticket.title]);

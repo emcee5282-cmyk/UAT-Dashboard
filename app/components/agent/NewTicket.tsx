@@ -16,6 +16,7 @@ import { AGENT_TICKET_TYPES, type AgentTicketCode } from '@/app/lib/agentTicketT
 import { agentWhen, type HoursStatus } from '@/app/lib/ticketHours';
 import ShopPicker, { type PickItem } from './ShopPicker';
 import { ISSUES, REPLACE_REASONS } from './ticketDisplay';
+import { concernNeedsDetails } from '@/app/lib/ticketPriorityClassifier';
 
 type Type = 'concern' | 'replace' | 'add';
 type Done = { id: number; rows: [string, React.ReactNode][] };
@@ -176,7 +177,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
   const limitNum = Number(limit.replace(/,/g, ''));
   const valid =
     type === 'concern'
-      ? !!issue && agentPicks.length > 0 && (issue !== 'Others' || details.trim() !== '')
+      ? !!issue && agentPicks.length > 0 && (!concernNeedsDetails(issue) || details.trim() !== '')
       : type === 'replace'
         ? !!reason && shopPicks.length > 0
         : type === 'add'
@@ -357,7 +358,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
     );
   };
 
-  const othersReq = issue === 'Others';
+  const detailsReq = concernNeedsDetails(issue);
 
   return (
     <>
@@ -394,14 +395,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
                 <div className="opts">
                   {ISSUES.map((i) => (
                     <button key={i.v} type="button" className={`o${issue === i.v ? ' sel' : ''}`} onClick={() => setIssue(i.v)}>
-                      {'urgent' in i ? (
-                        <>
-                          <span>{t(i.formKey)}</span>
-                          <span className="u">{t('urgent')}</span>
-                        </>
-                      ) : (
-                        t(i.formKey)
-                      )}
+                      {t(i.formKey)}
                     </button>
                   ))}
                 </div>
@@ -416,8 +410,8 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
               <div className="field">
                 <div className="f-lbl">
                   <span>{t('details')}</span>
-                  {/* Others: details become required (agreed) */}
-                  {othersReq ? <span className="req">*</span> : <span className="opt-tag">{t('optional')}</span>}
+                  {/* Others, Clear Balance, Reduce Balance: details required */}
+                  {detailsReq ? <span className="req">*</span> : <span className="opt-tag">{t('optional')}</span>}
                 </div>
                 <textarea className="ta" autoComplete="off" maxLength={500} placeholder={t('detailsPh')} value={details} onChange={(e) => setDetails(e.target.value)} />
                 <div className="ta-count">

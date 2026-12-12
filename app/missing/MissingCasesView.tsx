@@ -14,11 +14,12 @@ import TableLoadingSpinner from '@/app/components/TableLoadingSpinner';
 import ConnectionErrorState from '@/app/components/ConnectionErrorState';
 import { classifyFetchError } from '@/app/lib/errors';
 import type { StaffMissingCase } from '@/app/api/missing-cases/route';
+import { MISSING_WALLET_LABEL, MISSING_WALLET_TYPES, missingWalletLabel } from '@/app/lib/missingCases';
 
 const PAGE = 30;
 type Status = StaffMissingCase['status'];
 type Counts = Record<Status | 'all', number>;
-type Filters = { status: Status | 'all'; method: string; kind: string; q: string };
+type Filters = { status: Status | 'all'; method: string; kind: string; wallet: string; q: string };
 type List = { key: string; cases: StaffMissingCase[]; hasMore: boolean; counts: Counts | null; error: unknown };
 
 const STATUS_TABS: [Status | 'all', string][] = [
@@ -52,6 +53,7 @@ function query(f: Filters, beforeId?: number) {
   if (f.status !== 'all') p.set('status', f.status);
   if (f.method !== 'all') p.set('method', f.method);
   if (f.kind !== 'all') p.set('kind', f.kind);
+  if (f.wallet !== 'all') p.set('wallet', f.wallet);
   if (f.q) p.set('q', f.q);
   if (beforeId) p.set('before_id', String(beforeId));
   return `/api/missing-cases?${p}`;
@@ -61,6 +63,7 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
   const [status, setStatus] = useState<Status | 'all'>('all');
   const [method, setMethod] = useState('all');
   const [kind, setKind] = useState('all');
+  const [wallet, setWallet] = useState('all');
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
   useEffect(() => {
@@ -68,9 +71,9 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
     return () => clearTimeout(t);
   }, [search]);
 
-  const filters: Filters = { status, method, kind, q };
+  const filters: Filters = { status, method, kind, wallet, q };
   const [retry, setRetry] = useState(0);
-  const key = `${refreshKey}.${retry}|${status}|${method}|${kind}|${q}`;
+  const key = `${refreshKey}.${retry}|${status}|${method}|${kind}|${wallet}|${q}`;
   const [list, setList] = useState<List | null>(null);
   const [moreBusy, setMoreBusy] = useState(false);
   const [viewing, setViewing] = useState<StaffMissingCase | null>(null);
@@ -80,7 +83,7 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
   // First page whenever the query changes (or Refresh). A stale answer is dropped.
   useEffect(() => {
     const ctrl = new AbortController();
-    fetch(query({ status, method, kind, q }), { cache: 'no-store', signal: ctrl.signal })
+    fetch(query({ status, method, kind, wallet, q }), { cache: 'no-store', signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((j: { cases: StaffMissingCase[]; hasMore: boolean; counts: Counts | null }) => {
         setList({ key, cases: j.cases, hasMore: j.hasMore, counts: j.counts, error: null });
@@ -90,7 +93,7 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
         if (!ctrl.signal.aborted) setList({ key, cases: [], hasMore: false, counts: null, error: err });
       });
     return () => ctrl.abort();
-  }, [key, status, method, kind, q]);
+  }, [key, status, method, kind, wallet, q]);
 
   const current = list && list.key === key ? list : null;
   const rows = current?.cases ?? [];
@@ -130,7 +133,7 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
   }, [current?.hasMore, rows.length]);
 
   const firstLoad = !counts && !current;
-  const headers = ['Created (BDT)', 'Leader', 'Shop', 'Reference', 'Amount', 'Method', 'Type', 'Status', 'Answered by', 'Answered (BDT)', 'Reason / Remark', 'Slip'];
+  const headers = ['Created (BDT)', 'Leader', 'Shop', 'Reference', 'Amount', 'Method', 'Wallet', 'Type', 'Status', 'Answered by', 'Answered (BDT)', 'Reason / Remark', 'Slip'];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">
@@ -162,9 +165,10 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
             })}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <SearchPill value={search} onChange={setSearch} loading={firstLoad} placeholder="Search shop, reference or leader" />
+            <SearchPill value={search} onChange={setSearch} loading={firstLoad} placeholder="Search shop, reference, leader or wallet" />
             <Select label="Filter by method" value={method} onChange={setMethod} options={[['all', 'All methods'], ['cashout', 'Cashout'], ['sendmoney', 'Send Money']]} />
             <Select label="Filter by type" value={kind} onChange={setKind} options={[['all', 'All types'], ['missing', 'Missing'], ['video', 'Video Case']]} />
+            <Select label="Filter by wallet" value={wallet} onChange={setWallet} options={[['all', 'All wallets'], ...MISSING_WALLET_TYPES.map((w): [string, string] => [w, MISSING_WALLET_LABEL[w]])]} />
           </div>
         </div>
 
@@ -175,7 +179,7 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
               <ConnectionErrorState error={classifyFetchError(current.error instanceof Error ? current.error.message : String(current.error))} onRetry={() => setRetry((r) => r + 1)} />
             </div>
           ) : (
-            <table className="w-full min-w-[1380px] border-separate border-spacing-0 text-xs">
+            <table className="w-full min-w-[1460px] border-separate border-spacing-0 text-xs">
               <thead>
                 <tr className="h-[38px]">
                   {headers.map((h) => (
@@ -189,7 +193,7 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
                 {current && rows.length === 0 && (
                   <tr>
                     <td colSpan={headers.length} className="px-5 py-12 text-center text-[12px] text-muted-foreground">
-                      {q || status !== 'all' || method !== 'all' || kind !== 'all' ? 'No cases match these filters.' : 'No cases received yet.'}
+                      {q || status !== 'all' || method !== 'all' || kind !== 'all' || wallet !== 'all' ? 'No cases match these filters.' : 'No cases received yet.'}
                     </td>
                   </tr>
                 )}
@@ -201,6 +205,7 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
                     <td className={`${TD_CLASS} whitespace-nowrap tabular-nums text-foreground`}>{c.reference}</td>
                     <td className={`${TD_CLASS} whitespace-nowrap text-right font-semibold tabular-nums text-foreground`}>{num(c.amount)}</td>
                     <td className={`${TD_CLASS} whitespace-nowrap text-foreground`}>{methodLabel(c.method)}</td>
+                    <td className={`${TD_CLASS} whitespace-nowrap text-foreground`}>{missingWalletLabel(c.walletType)}</td>
                     <td className={`${TD_CLASS} whitespace-nowrap text-foreground`}>{c.kind === 'video' ? 'Video Case' : 'Missing'}</td>
                     <td className={`${TD_CLASS} whitespace-nowrap`}>
                       <span className={`inline-flex items-center rounded-md border px-2.5 py-1 text-[11px] font-medium ${STATUS_TONE[c.status]}`}>{STATUS_LABEL[c.status]}</span>
@@ -288,6 +293,7 @@ function SlipDialog({ c, onClose }: { c: StaffMissingCase; onClose: () => void }
     ['Reference', c.reference],
     ['Amount', num(c.amount)],
     ['Method', methodLabel(c.method)],
+    ['Wallet', missingWalletLabel(c.walletType)],
     ['Type', video ? 'Video Case' : 'Missing'],
     ['Status', STATUS_LABEL[c.status]],
     ['Created', when(c.createdAt)],

@@ -20,7 +20,7 @@ import { popLayer, pushLayer } from '@/app/components/agent/backStack';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { redirectIfSessionExpired } from '@/app/lib/notesApp';
-import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX, type MissingCaseDto } from '@/app/lib/missingCases';
+import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX, MISSING_WALLET_LABEL, type MissingCaseDto, type MissingListResponse, type MissingWalletType } from '@/app/lib/missingCases';
 import type { MissingPinStatus } from '@/app/lib/missingPin';
 import MissingPin from './MissingPin';
 import SlipViewer from './SlipViewer';
@@ -29,12 +29,11 @@ import { useMissingT, type MsKey } from './missingI18n';
 const LIMIT = MISSING_ANSWER_WINDOW_MS; // answer window, counted from when the case was posted
 const MIN = 60000;
 const COUNTS_POLL_MS = 3000;
-const PAGE = 30; // cards rendered at first / added per scroll
 
 type Kind = 'missing' | 'vdo';
 type Method = 'cashout' | 'send';
 type Answer = { status: 'received' | 'not'; reason: string; fix: string; remark: string; at: number; by: string };
-type Case = { id: number; shop: string; ref: string; amt: number; method: Method; kind: Kind; created: number; proof: string; answer: Answer | null };
+type Case = { id: number; shop: string; ref: string; amt: number; method: Method; kind: Kind; wallet: MissingWalletType | null; created: number; proof: string; answer: Answer | null };
 type Tab = 'all' | 'missing' | 'vdo' | 'nr' | 'hist';
 
 // API case → page case. `skew` = server clock − phone clock, so every time
@@ -48,6 +47,7 @@ function toCase(c: MissingCaseDto, skew: number): Case {
     amt: c.amount,
     method: c.method === 'cashout' ? 'cashout' : 'send',
     kind: c.kind === 'video' ? 'vdo' : 'missing',
+    wallet: c.walletType ?? null,
     created: Date.parse(c.createdAt) - skew,
     proof: c.proofUrl,
     answer: c.answer
@@ -63,7 +63,9 @@ function toCase(c: MissingCaseDto, skew: number): Case {
   };
 }
 
-type Load = { cases: Case[]; maxId: number } | null;
+// One server page set for the current tab + filter + search (key). count /
+// total are the server's totals over EVERY match, not only the loaded pages.
+type Load = { key: string; cases: Case[]; next: string | null; count: number; total: number; maxId: number } | null;
 type SubmitResult = 'ok' | 'error';
 
 // labels: missingI18n.ts (EN / বাংলা). TAB_NAME stays English — it names the export file.
@@ -88,10 +90,6 @@ const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 };
-const ago = (ms: number) => {
-  const m = Math.floor(ms / MIN);
-  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
-};
 const tone = (ms: number) => (ms > 60 * MIN ? 'g' : ms > 30 * MIN ? 'y' : 'r');
 const inTab = (d: Case, t: Tab, now: number) => {
   const s = stateOf(d, now);
@@ -99,7 +97,8 @@ const inTab = (d: Case, t: Tab, now: number) => {
   if (t === 'missing') return s === 'open' && d.kind === 'missing';
   if (t === 'vdo') return s === 'open' && d.kind === 'vdo';
   if (t === 'nr') return s === 'nr';
-  return s === 'hist';
+  // History = answered cases + No Response ones (shown highlighted)
+  return s === 'hist' || s === 'nr';
 };
 const methodKey = (m: Method): MsKey => (m === 'cashout' ? 'cashout' : 'send');
 
@@ -173,36 +172,86 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
   const [load, setLoad] = useState<Load>(null);
   const [error, setError] = useState(false);
   const [newCount, setNewCount] = useState(0);
-  const data = useMemo(() => load?.cases ?? [], [load]);
+  // Search goes to the server once typing pauses.
+  const [qDeb, setQDeb] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setQDeb(q.trim()), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  const listKey = `${tab}|${f}|${qDeb}`;
+  const listUrl = useCallback(
+    (extra: Record<string, string>) => `/api/leader/missing?${new URLSearchParams({ tab, f, ...(qDeb ? { q: qDeb } : {}), ...extra })}`,
+    [tab, f, qDeb]
+  );
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
 
-  // List: on open + pull-to-refresh (+ the "new cases" banner tap). A failed
-  // refresh keeps the list already shown.
+  // List: the first 30 on open, on every tab / filter / search change,
+  // pull-to-refresh and the "new cases" banner tap — then 30 more per scroll
+  // (loadMore). Never the whole list. A failed refresh keeps the list shown;
+  // an answer for an older key is dropped.
   const alive = useRef(true);
-  const reload = useCallback(
-    () =>
-      fetch('/api/leader/missing', { cache: 'no-store' })
+  const keyRef = useRef(listKey);
+  useEffect(() => {
+    keyRef.current = listKey;
+  }, [listKey]);
+  const [moreFailed, setMoreFailed] = useState(false);
+  const getPage = useCallback(
+    (cursor: string | null) =>
+      fetch(listUrl(cursor ? { cursor } : {}), { cache: 'no-store' })
         .then(redirectIfSessionExpired)
         .then((r) => {
           if (r.status === 403) onPinRequired();
-          return r.ok ? (r.json() as Promise<{ now: string; cases: MissingCaseDto[] }>) : Promise.reject();
-        })
-        .then((d) => {
-          if (!alive.current) return;
-          const skew = Date.parse(d.now) - Date.now();
-          setLoad({ cases: d.cases.map((c) => toCase(c, skew)), maxId: d.cases.reduce((m, c) => Math.max(m, c.id), 0) });
-          setNewCount(0);
-          setError(false);
-        })
-        .catch(() => {
-          if (alive.current) setError(true);
+          return r.ok ? (r.json() as Promise<MissingListResponse>) : Promise.reject();
         }),
-    [onPinRequired]
+    [listUrl, onPinRequired]
   );
+  const reload = useCallback(() => {
+    const key = listKey;
+    return getPage(null)
+      .then((d) => {
+        if (!alive.current || keyRef.current !== key) return;
+        const skew = Date.parse(d.now) - Date.now();
+        const s = d.summary ?? { count: d.cases.length, total: 0, maxId: 0 };
+        setLoad({ key, cases: d.cases.map((c) => toCase(c, skew)), next: d.nextCursor, count: s.count, total: s.total, maxId: s.maxId });
+        setNewCount(0);
+        setError(false);
+        setMoreFailed(false);
+      })
+      .catch(() => {
+        if (alive.current && keyRef.current === key) setError(true);
+      });
+  }, [getPage, listKey]);
+  const moreBusy = useRef(false);
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+  const loadMore = useCallback(() => {
+    const cur = loadRef.current;
+    if (!cur?.next || cur.key !== listKey || moreBusy.current) return;
+    moreBusy.current = true;
+    getPage(cur.next)
+      .then((d) => {
+        if (!alive.current || keyRef.current !== cur.key) return;
+        const skew = Date.parse(d.now) - Date.now();
+        setLoad((l) => {
+          if (!l || l.key !== cur.key || l.next !== cur.next) return l;
+          const have = new Set(l.cases.map((c) => c.id));
+          return { ...l, cases: [...l.cases, ...d.cases.filter((c) => !have.has(c.id)).map((c) => toCase(c, skew))], next: d.nextCursor };
+        });
+        setMoreFailed(false);
+      })
+      .catch(() => {
+        if (alive.current) setMoreFailed(true);
+      })
+      .finally(() => {
+        moreBusy.current = false;
+      });
+  }, [listKey, getPage]);
   useEffect(() => {
     alive.current = true;
     void reload();
@@ -239,6 +288,7 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
           ['all', m('fAll')],
           ['received', m('received')],
           ['not', m('notReceived')],
+          ['nr', m('tNr')],
         ]
       : [
           ['all', m('fAll')],
@@ -246,15 +296,25 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
           ['send', m('send')],
         ];
 
-  const rows = useMemo(() => {
-    const qq = q.trim().toLowerCase();
-    let r = data.filter((d) => inTab(d, tab, now));
-    if (tab === 'hist') {
-      if (f !== 'all') r = r.filter((d) => d.answer!.status === f);
-    } else if (f !== 'all') r = r.filter((d) => d.method === f);
-    if (qq) r = r.filter((d) => d.shop.toLowerCase().includes(qq) || d.ref.includes(qq));
-    return tab === 'hist' ? r.sort((a, b) => b.answer!.at - a.answer!.at) : r.sort((a, b) => a.created - b.created);
-  }, [data, tab, f, q, now]);
+  // Server already filtered + sorted (shop / reference / wallet search,
+  // method or status filter). Here only cards that left this tab since they
+  // loaded (answered, or their 2 hours ran out) drop out — and the totals
+  // drop with them.
+  const fresh = load && load.key === listKey ? load : null;
+  const { rows, count, total } = useMemo(() => {
+    if (!fresh) return { rows: [] as Case[], count: 0, total: 0 };
+    const keep: Case[] = [];
+    let goneN = 0;
+    let goneAmt = 0;
+    for (const d of fresh.cases) {
+      if (inTab(d, tab, now)) keep.push(d);
+      else {
+        goneN += 1;
+        goneAmt += d.amt;
+      }
+    }
+    return { rows: keep, count: Math.max(0, fresh.count - goneN), total: Math.max(0, fresh.total - goneAmt) };
+  }, [fresh, tab, now]);
 
   const closeMenu = useCallback(() => {
     setMenuOpen(false);
@@ -314,7 +374,7 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
               ))}
             </ul>
           )}
-          <ExportBtn rows={rows} tab={tab} f={f} />
+          <ExportBtn url={listUrl({ export: '1' })} tab={tab} f={f} />
         </div>
       </div>
       <div className="ms-tabs" role="tablist">
@@ -348,8 +408,22 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
 
   return (
     <AgentShell tab="missing" title={g('missing')} headerExtra={header} onRefresh={reload}>
-      {load ? (
-        <MissingBody rows={rows} tab={tab} filterKey={f} q={q} now={now} applyAnswer={applyAnswer} reload={reload} onPinRequired={onPinRequired} notice={notice} />
+      {fresh ? (
+        <MissingBody
+          rows={rows}
+          count={count}
+          total={total}
+          hasMore={!!fresh.next}
+          moreFailed={moreFailed}
+          onMore={loadMore}
+          tab={tab}
+          q={qDeb}
+          now={now}
+          applyAnswer={applyAnswer}
+          reload={reload}
+          onPinRequired={onPinRequired}
+          notice={notice}
+        />
       ) : (
         <div className="ms">
           {error ? (
@@ -373,16 +447,22 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
 }
 
 // Balance-tab export template (app/lib/missingExport.ts): Cashout / Send Money
-// sheets, every case matching the tab + filter + search (not only the loaded 30s).
-function ExportBtn({ rows, tab, f }: { rows: Case[]; tab: Tab; f: string }) {
+// sheets, every case matching the tab + filter + search (not only the loaded
+// 30s) — fetched from the server only when Export is tapped.
+function ExportBtn({ url, tab, f }: { url: string; tab: Tab; f: string }) {
   const { toast } = useAgent();
   const { m } = useMissingT();
   const [busy, setBusy] = useState(false);
   const run = async () => {
     if (busy) return;
-    if (!rows.length) return toast(m('nothingExport'));
     setBusy(true);
     try {
+      const res = await fetch(url, { cache: 'no-store' }).then(redirectIfSessionExpired);
+      if (!res.ok) throw new Error(String(res.status));
+      const d = (await res.json()) as MissingListResponse;
+      const skew = Date.parse(d.now) - Date.now();
+      const rows = d.cases.map((c) => toCase(c, skew));
+      if (!rows.length) return toast(m('nothingExport'));
       const at = Date.now();
       const { downloadMissingExport } = await import('@/app/lib/missingExport');
       const lines: ('cashout' | 'sendmoney')[] = tab !== 'hist' && f === 'cashout' ? ['cashout'] : tab !== 'hist' && f === 'send' ? ['sendmoney'] : ['cashout', 'sendmoney'];
@@ -396,6 +476,7 @@ function ExportBtn({ rows, tab, f }: { rows: Case[]; tab: Tab; f: string }) {
             amount: d.amt,
             product: d.method === 'cashout' ? 'cashout' : 'sendmoney',
             type: d.kind === 'vdo' ? 'Video Case' : 'Missing',
+            wallet: d.wallet ? MISSING_WALLET_LABEL[d.wallet] : '',
             status: s === 'hist' ? (a!.status === 'received' ? 'Received' : 'Not Received') : s === 'nr' ? 'No Response' : 'Pending',
             remaining: s === 'open' ? clock(leftOf(d, at)) : '',
             created: fmtT(d.created),
@@ -444,8 +525,12 @@ function Sentinel({ onReach }: { onReach: () => void }) {
 
 function MissingBody({
   rows,
+  count,
+  total,
+  hasMore,
+  moreFailed,
+  onMore,
   tab,
-  filterKey,
   q,
   now,
   applyAnswer,
@@ -454,8 +539,12 @@ function MissingBody({
   notice,
 }: {
   rows: Case[];
+  count: number;
+  total: number;
+  hasMore: boolean;
+  moreFailed: boolean;
+  onMore: () => void;
   tab: Tab;
-  filterKey: string;
   q: string;
   now: number;
   applyAnswer: (id: number, a: Answer) => void;
@@ -465,6 +554,7 @@ function MissingBody({
 }) {
   const { toast } = useAgent();
   const { m } = useMissingT();
+  const { g } = useI18n();
   // One-off notice handed over by the PIN screen ("PIN set").
   const shownNotice = useRef(false);
   useEffect(() => {
@@ -555,16 +645,8 @@ function MissingBody({
     return 'error';
   };
 
-  // Only 30 cards render at first; 30 more each time the list end nears the
-  // screen. Totals and export still cover every matching case. Resets to 30
-  // when the tab / filter / search changes.
-  const listKey = `${tab}|${filterKey}|${q}`;
-  const [shown, setShown] = useState({ key: listKey, n: PAGE });
-  if (shown.key !== listKey) setShown({ key: listKey, n: PAGE });
-  const n = shown.key === listKey ? shown.n : PAGE;
-  const visible = rows.slice(0, n);
-
-  const total = rows.reduce((a, d) => a + d.amt, 0);
+  // The server sends 30 cases at a time; the next 30 load when the list end
+  // nears the screen. Totals (count / total) cover every matching case.
   const guide =
     tab === 'nr' ? (
       m('guideNr')
@@ -585,7 +667,7 @@ function MissingBody({
         </div>
         <div>
           <small>{m('totalCount')}</small>
-          <strong>{num(rows.length)}</strong>
+          <strong>{num(count)}</strong>
         </div>
       </section>
       {tab === 'nr' || tab === 'hist' ? (
@@ -600,10 +682,17 @@ function MissingBody({
       <div className="ms-list">
         {rows.length ? (
           <>
-            {visible.map((d, i) => (
+            {rows.map((d, i) => (
               <CaseCard key={d.id} d={d} i={i} now={now} onCopy={copy} onOpen={openDlg} />
             ))}
-            {rows.length > n && <Sentinel onReach={() => setShown({ key: listKey, n: n + PAGE })} />}
+            {hasMore &&
+              (moreFailed ? (
+                <button type="button" className="ms-btn ms-retry" onClick={onMore}>
+                  {g('retry')}
+                </button>
+              ) : (
+                <Sentinel onReach={onMore} />
+              ))}
           </>
         ) : (
           <div className="ms-empty">
@@ -672,6 +761,10 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
             <CopyBtn refNo={d.ref} onCopy={onCopy} />
           </span>
         </div>
+        <div className="ms-wal">
+          <small>{m('wallet')}</small>
+          <span className="ms-big">{d.wallet ? MISSING_WALLET_LABEL[d.wallet] : '−'}</span>
+        </div>
         <div>
           <small>{m('amount')}</small>
           <span className="ms-big">{num(d.amt)}</span>
@@ -680,11 +773,6 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
           <div className="ms-tc">
             <small>{m('timeLeft')}</small>
             <span className={`ms-tm t-${tn}`}>{clock(l)}</span>
-          </div>
-        ) : s === 'nr' ? (
-          <div className="ms-tc">
-            <small>{m('overdue')}</small>
-            <span className="ms-tm t-x">{ago(-l)}</span>
           </div>
         ) : (
           <div />
@@ -720,6 +808,13 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
           {s === 'open' && (
             <div className={`ms-bar t-${tn}`}>
               <i style={{ width: `${((l / LIMIT) * 100).toFixed(1)}%` }} />
+            </div>
+          )}
+          {s === 'nr' && (
+            <div className="ms-meta">
+              <span className="ms-ans a-nr">
+                {m('tNr')} · {m('nrAuto')}
+              </span>
             </div>
           )}
           <div className="ms-meta">
@@ -885,6 +980,7 @@ function DialogBody({
         <CopyBtn refNo={d.ref} onCopy={onCopy} />
       </span>
       <span>{m(methodKey(d.method))}</span>
+      {d.wallet && <span>{MISSING_WALLET_LABEL[d.wallet]}</span>}
     </div>
   );
 
@@ -895,6 +991,12 @@ function DialogBody({
         {hd(m('caseDetails'))}
         {tx}
         <dl className="ms-kv">
+          {d.wallet && (
+            <>
+              <dt>{m('wallet')}</dt>
+              <dd>{MISSING_WALLET_LABEL[d.wallet]}</dd>
+            </>
+          )}
           <dt>{m('status')}</dt>
           <dd className={a.status === 'received' ? 'ok' : 'no'}>{a.status === 'received' ? m('received') : m('notReceived')}</dd>
           {a.reason && (
@@ -965,17 +1067,6 @@ function DialogBody({
     );
   }
 
-  const confirm = (x: string) => {
-    const [pre, post] = m('confirmX').split('{x}');
-    return (
-      <>
-        {pre}
-        <b>{x}</b>
-        {post}
-      </>
-    );
-  };
-
   if (mode === 'ok') {
     return (
       <form
@@ -991,7 +1082,6 @@ function DialogBody({
           {m('remark')} <em>{m('optional')}</em>
         </label>
         <textarea id="ms-rm" className="ms-in" maxLength={MISSING_TEXT_MAX} placeholder={m('addNote')} value={remark} onChange={(e) => setRemark(e.target.value)} />
-        <p className="ms-note">{confirm(m('received'))}</p>
         <div className="ms-foot">
           <button type="button" className="ms-btn" onClick={onClose}>
             {m('cancel')}
@@ -1017,8 +1107,11 @@ function DialogBody({
     >
       {hd(m('notReceived'))}
       {tx}
-      <span className="ms-lbl">{m('selectReason')}</span>
-      <div className="ms-opts">
+      <span className="ms-lbl" id="ms-rs-l">
+        {m('selectReason')}
+        <span className="req" aria-hidden="true">*</span>
+      </span>
+      <div className="ms-opts" role="radiogroup" aria-labelledby="ms-rs-l" aria-required="true">
         {REASONS.map(([r], i) => (
           <label key={r} className="ms-opt">
             <input
@@ -1038,27 +1131,20 @@ function DialogBody({
         <>
           <label className="ms-lbl" htmlFor="ms-fx">
             {m('correctRef')}
+            <span className="req" aria-hidden="true">*</span>
           </label>
-          <input id="ms-fx" className="ms-in" autoComplete="off" placeholder={m('correctRef')} value={fix} onChange={(e) => setFix(e.target.value)} />
+          <input id="ms-fx" aria-required="true" className="ms-in" autoComplete="off" placeholder={m('correctRef')} value={fix} onChange={(e) => setFix(e.target.value)} />
         </>
       )}
       {need === 'txt' && (
         <>
           <label className="ms-lbl" htmlFor="ms-fx">
             {m('remark')}
+            <span className="req" aria-hidden="true">*</span>
           </label>
-          <textarea id="ms-fx" className="ms-in" maxLength={MISSING_TEXT_MAX} placeholder={m('typeRemark')} value={fix} onChange={(e) => setFix(e.target.value)} />
+          <textarea id="ms-fx" aria-required="true" className="ms-in" maxLength={MISSING_TEXT_MAX} placeholder={m('typeRemark')} value={fix} onChange={(e) => setFix(e.target.value)} />
         </>
       )}
-      <p className="ms-note">
-        {reason === null ? (
-          m('selectAReason')
-        ) : missingInput ? (
-          need === 'ref' ? m('enterRef') : m('enterRemark')
-        ) : (
-          confirm(`${m('notReceived')} · ${reasonLabel(REASONS[reason][0])}`)
-        )}
-      </p>
       <div className="ms-foot">
         <button type="button" className="ms-btn" onClick={onClose}>
           {m('cancel')}

@@ -59,11 +59,10 @@
 /* Reference | Amount | Time left. Flex-wrap, not fixed columns: each block is as wide as its text, and on a narrow
    phone or a big system font (the app WebView follows Android font size) Amount / Time left move to the next line
    instead of the reference running over them. A very long reference breaks inside itself. */
-.agent-app .ms-grid{display:flex;flex-wrap:wrap;align-items:flex-end;column-gap:16px;row-gap:6px;margin-top:8px}
-.agent-app .ms-grid>div{min-width:0;max-width:100%}
-.agent-app .ms-grid>div:first-child{flex:0 1 auto}
-.agent-app .ms-grid>div:nth-child(2){flex:1 0 auto}
-.agent-app .ms-grid>.ms-tc{margin-left:auto}
+/* Reference | Wallet | Amount | Time: spread across the row, Wallet sits in the middle */
+.agent-app .ms-grid{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;column-gap:16px;row-gap:6px;margin-top:8px}
+.agent-app .ms-grid>div{flex:0 1 auto;min-width:0;max-width:100%}
+.agent-app .ms-grid>.ms-wal{text-align:center}
 .agent-app .ms-grid .ms-refv .ms-big{white-space:normal;overflow-wrap:anywhere;min-width:0}
 .agent-app .ms-grid small{display:block;font-size:12px;color:var(--muted)}
 .agent-app .ms-grid span{font-size:15.5px;font-weight:500;white-space:nowrap}
@@ -76,7 +75,6 @@
 .agent-app .t-g{background:var(--t-green);color:var(--tx-green)}
 .agent-app .t-y{background:var(--t-amber);color:var(--tx-amber)}
 .agent-app .t-r{background:var(--t-red);color:var(--tx-red)}
-.agent-app .t-x{background:var(--fill);color:var(--muted)}
 .agent-app .ms-bar{height:5px;background:var(--fill)!important;border-radius:5px;margin-top:10px;overflow:hidden}
 .agent-app .ms-card:nth-child(odd) .ms-bar{background:var(--surface)!important}
 .agent-app .ms-bar i{display:block;height:100%;background:currentColor;border-radius:3px;transition:width 1s linear}
@@ -91,10 +89,11 @@
 .agent-app .ms-btn.ok{background:#16803c;color:#fff;border-color:transparent}
 .agent-app .ms-btn.no{color:var(--tx-red);border-color:color-mix(in srgb,var(--tx-red) 45%,transparent)}
 .agent-app .ms-btn:active{transform:scale(.98)}
-.agent-app .ms-btn:focus-visible,.agent-app .ms-tab:focus-visible,.agent-app .ms-opt:focus-within{outline:2px solid var(--brand);outline-offset:2px}
+.agent-app .ms-btn:focus-visible,.agent-app .ms-tab:focus-visible,.agent-app .ms-opt:has(input:focus-visible){outline:2px solid var(--brand);outline-offset:2px}
 .agent-app .ms-ans{font-size:12.5px;font-weight:600;display:inline-flex;gap:6px;align-items:center;border-radius:10px;padding:6px 10px}
 .agent-app .a-ok{background:var(--t-green);color:var(--tx-green)}
 .agent-app .a-no{background:var(--t-red);color:var(--tx-red)}
+.agent-app .a-nr{background:var(--t-amber);color:var(--tx-amber)}
 .agent-app .ms-more{height:1px}
 /* live "N new cases" banner (sticky header) */
 .agent-app .ms-new{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:8px;min-height:36px;padding:6px 12px;border:0;border-radius:10px;background:var(--brand);color:#fff;font-size:13px;font-weight:600;cursor:pointer;animation:ms-up .2s ease-out}
@@ -136,6 +135,7 @@
 .agent-app .ms-tx span{color:var(--muted)}
 .agent-app .ms-tx b{text-align:right;font-weight:600}
 .agent-app .ms-lbl{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}
+.agent-app .ms-lbl .req{color:var(--urgent);margin-left:2px}
 .agent-app .ms-lbl em{font-style:normal;color:var(--muted);font-weight:400}
 .agent-app .ms-in{width:100%;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);padding:10px 12px;font:inherit;font-size:16px;resize:vertical;min-height:46px;box-sizing:border-box}
 .agent-app textarea.ms-in{min-height:72px}

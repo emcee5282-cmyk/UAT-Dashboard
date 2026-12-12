@@ -1,16 +1,22 @@
-// Rule-based priority classifier, run server-side at ticket creation
-// (app/api/tickets POST) — never re-run, never LLM-based this pass. Matches
-// case-insensitively against issueType + details combined; first matching
-// tier wins (urgent beats moderate), 'normal' is the default when nothing
-// matches (a ticket's priority is never left blank).
+// Ticket priority, set once server-side at creation (app/api/tickets POST),
+// never re-run. Rule (2026-12-12): ONLY an Agent concern with issue
+// "Clear Balance" or "Reduce Balance" is 'urgent'; every other ticket is
+// 'normal'. (The old keyword rule on the details text was removed; tickets
+// created before keep the priority they got then.) Client-safe, no imports.
 export type TicketPriority = 'urgent' | 'moderate' | 'normal';
 
-const URGENT_KEYWORDS = ['block', 'frozen', 'unauthorized', 'balance clear', 'balance wiped', 'negative balance', 'hacked'];
-const MODERATE_KEYWORDS = ['delay', 'mismatch', 'not updating', 'stuck', 'pending too long'];
+// Agent concern issues that are urgent for staff — these also REQUIRE details.
+export const URGENT_CONCERN_ISSUES = ['Clear Balance', 'Reduce Balance'] as const;
 
-export function classifyTicketPriority(issueType: string | null | undefined, details: string | null | undefined): TicketPriority {
-  const text = `${issueType ?? ''} ${details ?? ''}`.toLowerCase();
-  if (URGENT_KEYWORDS.some((kw) => text.includes(kw))) return 'urgent';
-  if (MODERATE_KEYWORDS.some((kw) => text.includes(kw))) return 'moderate';
-  return 'normal';
+export function isUrgentConcernIssue(issueType: string | null | undefined): boolean {
+  return !!issueType && (URGENT_CONCERN_ISSUES as readonly string[]).includes(issueType);
+}
+
+// Agent concern issues whose Details box is required.
+export function concernNeedsDetails(issueType: string | null | undefined): boolean {
+  return issueType === 'Others' || isUrgentConcernIssue(issueType);
+}
+
+export function classifyTicketPriority(title: string, issueType: string | null | undefined): TicketPriority {
+  return title === 'agent_concern' && isUrgentConcernIssue(issueType) ? 'urgent' : 'normal';
 }

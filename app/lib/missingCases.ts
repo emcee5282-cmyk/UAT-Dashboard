@@ -21,7 +21,38 @@ export const MISSING_TEXT_MAX = 300;
 
 export type MissingMethod = 'cashout' | 'sendmoney';
 export type MissingKind = 'missing' | 'video';
+
+// Wallet the case is about. Required by the sender API (any letter case);
+// cases posted before migration 0068 have none (null → shown as "−").
+export const MISSING_WALLET_TYPES = ['nagad', 'bkash', 'rocket', 'upay'] as const;
+export type MissingWalletType = (typeof MISSING_WALLET_TYPES)[number];
+export const MISSING_WALLET_LABEL: Record<MissingWalletType, string> = { nagad: 'Nagad', bkash: 'bKash', rocket: 'Rocket', upay: 'Upay' };
+export function parseMissingWalletType(v: unknown): MissingWalletType | null {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return (MISSING_WALLET_TYPES as readonly string[]).includes(t) ? (t as MissingWalletType) : null;
+}
+export function missingWalletLabel(v: MissingWalletType | null | undefined): string {
+  return v ? MISSING_WALLET_LABEL[v] : '−';
+}
 export type MissingAnswerStatus = 'received' | 'not_received';
+
+// Leader list (GET /api/leader/missing): tabs, filters and page size shared
+// by the route and the page. The server pages the list (30 at a time).
+export const MISSING_PAGE_SIZE = 30;
+export const MISSING_EXPORT_MAX = 5000;
+export type MissingTab = 'all' | 'missing' | 'vdo' | 'nr' | 'hist';
+export const MISSING_TABS: readonly MissingTab[] = ['all', 'missing', 'vdo', 'nr', 'hist'];
+// Filter values: open tabs + No Response = method; History = answer status.
+export type MissingListFilter = 'all' | 'cashout' | 'send' | 'received' | 'not' | 'nr';
+
+export type MissingListResponse = {
+  now: string; // server clock (ISO)
+  cases: MissingCaseDto[];
+  nextCursor: string | null; // null = no more pages
+  // First page only (no cursor): totals over EVERY matching case + the
+  // leader's highest case id (for the "N new cases" banner).
+  summary: { count: number; total: number; maxId: number } | null;
+};
 
 // One case as the leader API sends it.
 export type MissingCaseDto = {
@@ -31,6 +62,7 @@ export type MissingCaseDto = {
   amount: number;
   method: MissingMethod;
   kind: MissingKind;
+  walletType: MissingWalletType | null;
   proofUrl: string;
   createdAt: string; // ISO
   answer: {

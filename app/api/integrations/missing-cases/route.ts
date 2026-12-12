@@ -5,11 +5,14 @@
 //   Content-Type: application/json
 //   { "leader": "JAVED", "shopName": "FADE014", "reference": "7777777",
 //     "amount": 1000, "link": "https://…/slip.jpg",
-//     "method": "cashout" | "sendmoney", "type": "missing" | "video" }
+//     "method": "cashout" | "sendmoney", "type": "missing" | "video",
+//     "walletType": "nagad" | "bkash" | "rocket" | "upay" }   (required, any letter case)
 //
 // Also accepts an array of up to 100 such objects (one result per item).
-// The 2-hour timer starts at the moment the case is stored. A Reference that
-// already exists is ignored ("duplicate") — its timer is NOT restarted.
+// The 2-hour timer starts at the moment the case is stored. A Reference is
+// unique per type (migration 0069): the same reference may come once as
+// "missing" and once as "video"; the same reference + same type again is
+// ignored ("duplicate") — its timer is NOT restarted.
 // Only the link is stored; the slip file is never downloaded by us.
 //
 // Not behind a session: proxy.ts lets it through only with a Bearer header
@@ -20,7 +23,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { leaders, missingCases } from '@/app/lib/db/schema';
-import type { MissingKind, MissingMethod } from '@/app/lib/missingCases';
+import { parseMissingWalletType, type MissingKind, type MissingMethod, type MissingWalletType } from '@/app/lib/missingCases';
 
 const MAX_BATCH = 100;
 
@@ -35,7 +38,7 @@ function checkAuth(request: Request): NextResponse | null {
   return null;
 }
 
-type Parsed = { leader: string; shopName: string; reference: string; amount: number; link: string; method: MissingMethod; kind: MissingKind };
+type Parsed = { leader: string; shopName: string; reference: string; amount: number; link: string; method: MissingMethod; kind: MissingKind; walletType: MissingWalletType };
 type Fail = { error: string; field: string };
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
@@ -78,7 +81,10 @@ function parseItem(raw: unknown): Parsed | Fail {
   const kind: MissingKind | null = t === 'missing' ? 'missing' : t === 'video' || t === 'videocase' ? 'video' : null;
   if (!kind) return { error: 'type must be "missing" or "video"', field: 'type' };
 
-  return { leader, shopName, reference, amount, link, method, kind };
+  const walletType = parseMissingWalletType(str(pick(o, 'walletType', 'wallet_type', 'Wallet Type', 'wallet', 'Wallet')));
+  if (!walletType) return { error: 'walletType must be "nagad", "bkash", "rocket" or "upay"', field: 'walletType' };
+
+  return { leader, shopName, reference, amount, link, method, kind, walletType };
 }
 
 type Result = { reference: string; status: 'created' | 'duplicate'; id: number } | ({ reference: string; status: 'rejected' } & Fail);
@@ -118,13 +124,13 @@ export async function POST(request: Request) {
     }
     const inserted = await db
       .insert(missingCases)
-      .values({ leaderId: lid, shopName: p.shopName, reference: p.reference, amount: p.amount.toFixed(2), method: p.method, kind: p.kind, proofUrl: p.link })
-      .onConflictDoNothing({ target: missingCases.reference })
+      .values({ leaderId: lid, shopName: p.shopName, reference: p.reference, amount: p.amount.toFixed(2), method: p.method, kind: p.kind, walletType: p.walletType, proofUrl: p.link })
+      .onConflictDoNothing({ target: [missingCases.reference, missingCases.kind] })
       .returning({ id: missingCases.id });
     if (inserted.length) {
       results.push({ reference: p.reference, status: 'created', id: inserted[0].id });
     } else {
-      const existing = await db.select({ id: missingCases.id }).from(missingCases).where(sql`${missingCases.reference} = ${p.reference}`).limit(1);
+      const existing = await db.select({ id: missingCases.id }).from(missingCases).where(sql`${missingCases.reference} = ${p.reference} and ${missingCases.kind} = ${p.kind}`).limit(1);
       results.push({ reference: p.reference, status: 'duplicate', id: existing[0]?.id ?? 0 });
     }
   }
