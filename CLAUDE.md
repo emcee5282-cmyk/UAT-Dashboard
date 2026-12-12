@@ -151,6 +151,7 @@
 
 ## Agent Balance Page (/agentbal)
 - Columns: Leader, Wallet Name, SDP, Opening, Total DP, Total WD, Top Up, Settlement, Company Balance, Balance Inside, Agent Withdrawal, SDP VS Balance, Wallet Status
+- SERVER-PAGED (since 2026-12-12), same design as /sendmoney/balances: GET /api/v2/agentbal/table (same params; roster=1 returns agentCode) + app/lib/cashoutBalanceTable.ts (shared with the page). Type filter: a multi-type shop shows while ANY of its types is checked (unchanged rule).
 - Master list: Opening sheet (~3,486 agents). 50 rows/page. Single Filter button (Leader/Brand/Wallet Status/Type). Separate column-visibility funnel. Export respects visibility. Sort arrows always visible on sortable columns. Default sort: Company Balance desc. Skeleton: first load only. Uses Design System v2.
 - Computed: Company Balance = Opening + Total DP + Top Up − Total WD − Settlement. Balance Inside = Σ Balance where Login="Yes". Agent Withdrawal = Company Balance − Balance Inside. SDP VS Balance = Company Balance − SDP (only if positive & >30,000, abs, excluded leaders show "−"). Wallet Status from Account Status priority rules below.
 - SDP VS Balance excluded leaders: AFF JAR, AIMAN, ALADDIN, JISAN, MIR, MR LEE, MUNIM, NIHJUM, NURNOBY, ONEMEN, OSMAN, MOTIN, ROSE, SAM, XYZ, SHAKIL, SHARIF, SVEN, TANVIR, ZUBAIR
