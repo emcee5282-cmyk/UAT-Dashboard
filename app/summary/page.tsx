@@ -22,13 +22,22 @@ import BulkImportModal from '../components/BulkImportModal';
 import BulkEditModal, { type BulkEditUpdates } from '../components/BulkEditModal';
 import { deleteJson, deleteRowsOneByOne } from '@/app/lib/bulkDelete';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
-import { classifyFetchError, type ClassifiedError, assertAllOk } from '../lib/errors';
+import { classifyFetchError, type ClassifiedError } from '../lib/errors';
 import { extractRealShopName } from '../lib/realShopName';
 import { isLoggedIn } from '../lib/balanceEngine';
 import { getPreference, setPreference } from '../lib/preferences';
 import { SETTLEMENT_BRAND_OPTIONS } from '../lib/topupOptions';
 import { fmtAbbrev, exportNum } from '@/app/lib/format';
-import type { CashoutOpeningRow } from '@/app/lib/services/openingPageService';
+import {
+  WALLET_TYPE_FILTER_LABELS,
+  coOpeningMatcher,
+  coOpeningQueryToParams,
+  coOpeningRowKey,
+  fmt,
+  sortCoOpeningRows,
+  type CoOpeningRow,
+  type CoOpeningTableResponse,
+} from '@/app/lib/cashoutOpeningTable';
 import { useCan } from '@/app/lib/auth/useSession';
 
 // Phase 6 — Today's Opening is PostgreSQL-only at runtime (no opt-in flag,
@@ -326,18 +335,7 @@ function ResetFiltersButton({ anyFilterActive, onClick }: { anyFilterActive: boo
   );
 }
 
-// Wallet Type filter options — same shape as row.walletType itself
-// ("BK | NG | RK | UP"-style joined string, or '−' for none), same
-// abbreviation-matching approach as Balance's own Wallet Type filter
-// (app/agentbal/page.tsx) since this page's computeWalletType() already
-// produces byte-identical output.
-const WALLET_TYPE_FILTER_OPTIONS = [
-  { label: 'Bkash', abbreviation: 'BK' },
-  { label: 'Nagad', abbreviation: 'NG' },
-  { label: 'Rocket', abbreviation: 'RK' },
-  { label: 'UPay', abbreviation: 'UP' },
-];
-const WALLET_TYPE_FILTER_LABELS = [...WALLET_TYPE_FILTER_OPTIONS.map((opt) => opt.label), '-'];
+
 
 
 const EMPTY_STATE_ACTION_BUTTON =
@@ -374,27 +372,11 @@ function toProperCase(str: string): string {
     .join('');
 }
 
-type Row = {
-  agentName: string;
-  walletType: string;
-  openingBal: number;
-  sdp: number;
-  leader: string;
-  brand: string;
-  _id: number;
-  // Opening's daily-upload Missing Shops review (Phase 3) — store + visible
-  // badge only this pass, no other page logic reads this.
-  isActive: boolean;
-  // Set for a row SPLIT out of a multi-wallet shop (one row per file row,
-  // agentName = that row's own raw text) — its own opening_wallet_lines.id,
-  // a real single row Edit/Delete can target directly. null for the normal
-  // one-row-per-shop case (edits go through agentCode as before).
-  lineId: number | null;
-  // The shop's real agents.agent_code — for a normal row this equals
-  // agentName; for a split row it's the shop the line belongs to, used to
-  // route Leader/SDP/Brand edits (shop-level fields) to the right agent.
-  parentAgentCode: string;
-};
+// One table row — shape + helpers shared with the server (app/lib/cashoutOpeningTable.ts).
+type Row = CoOpeningRow;
+
+const EMPTY_ROWS: Row[] = [];
+const EMPTY_STRINGS: string[] = [];
 
 // Unchanged data logic — blank/'-' coerces to 0 on this page (Cashout's own
 // data model; Send Money's own Opening page keeps a genuine null instead,
@@ -441,14 +423,6 @@ function resolveBrand(groups: string[], agentName: string): string {
   return BRAND_CODES.find((code) => agentName.toUpperCase().includes(code)) ?? '−';
 }
 
-function fmt(num: number): string {
-  if (num === 0) return '-';
-  const formatted = Math.abs(num).toLocaleString('en-PH', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return num < 0 ? `-${formatted}` : formatted;
-}
 
 const LAST_UPLOAD_MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -465,26 +439,6 @@ function formatLastOpeningUpload(date: Date): string {
   return `${month} ${date.getDate()}, ${date.getFullYear()} ${hours12}:${minutes} ${ampm}`;
 }
 
-// Wallet Type ("BK | NG | RK | UP") — copied verbatim from Balance
-// (app/agentbal/page.tsx), same source data (SSP AG BalanceLimit via
-// /api/agentbal) and same isLoggedIn-gated aggregation, per explicit
-// instruction to source this from Balance.
-const WALLET_TYPE_ORDER = [
-  { match: 'BKASH', abbreviation: 'BK' },
-  { match: 'NAGAD', abbreviation: 'NG' },
-  { match: 'ROCKET', abbreviation: 'RK' },
-  { match: 'UPAY', abbreviation: 'UP' },
-];
-
-function computeWalletType(types: string[]): string {
-  const normalized = new Set(types.map((raw) => raw.trim().toUpperCase()).filter((t) => t && t !== '-'));
-
-  const abbreviations = WALLET_TYPE_ORDER
-    .filter(({ match }) => normalized.has(match))
-    .map(({ abbreviation }) => abbreviation);
-
-  return abbreviations.length > 0 ? abbreviations.join(', ') : '−';
-}
 
 const COLUMN_IDS = {
   BRAND: 'brand',
@@ -748,7 +702,7 @@ export default function Summary() {
   // routes enforce the same permissions server-side.
   const canEdit = useCan('page.opening.edit');
   const canUpload = useCan('page.opening.upload');
-  const [rows, setRows] = useState<Row[]>([]);
+  const [data, setData] = useState<CoOpeningTableResponse | null>(null);
   // One entry per real SHOP (never split), for the KPI stat bar only. rows
   // above is the DISPLAY list — a multi-wallet shop appears there as
   // several rows sharing the same shop-level SDP, so summing SDP (or
@@ -761,7 +715,8 @@ export default function Summary() {
   const [spinning, setSpinning] = useState(false);
   // Opening's own last completed import (import_batches, importType
   // 'opening') — header's "Last update" indicator, per explicit request.
-  const [lastOpeningUpload, setLastOpeningUpload] = useState<Date | null>(null);
+  const lastOpeningUploadIso = data?.lastOpeningUpload ?? null;
+  const lastOpeningUpload = useMemo(() => (lastOpeningUploadIso ? new Date(lastOpeningUploadIso) : null), [lastOpeningUploadIso]);
   const [searchTerm, setSearchTerm] = useState('');
   const [sortColumn, setSortColumn] = useState<SortColumn>('leader');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
@@ -799,7 +754,8 @@ export default function Summary() {
   const [editingRow, setEditingRow] = useState<Row | null>(null);
   const [newRecordOpen, setNewRecordOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  // Selected rows by coOpeningRowKey (kept across pages; cleared on every reload).
+  const [selectedIds, setSelectedIds] = useState<Map<string, Row>>(() => new Map());
   // Rows counted when Delete Selected was clicked; 0 = confirm dialog closed.
   const [bulkDeleteCount, setBulkDeleteCount] = useState(0);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
@@ -832,84 +788,159 @@ export default function Summary() {
     };
   }, []);
 
-  const fetchData = useCallback(async () => {
-    try {
-      setSpinning(true);
-      setLoading(true);
-      setError(null);
-      setRows([]);
+  // ---- Server paging (GET /api/v2/opening/table) ----
+  // One page of rows + KPI strip + filter counts over EVERY matching shop.
+  // Pages are cached by query string; after a page shows, the NEXT page is
+  // fetched in the background so "Next" opens instantly. Refresh / edits /
+  // uploads clear the cache and reload from the database (fresh=1).
+  const pageCacheRef = useRef(new Map<string, CoOpeningTableResponse>());
+  const inflightRef = useRef(new Map<string, Promise<CoOpeningTableResponse>>());
+  const genRef = useRef(0);
+  const freshRef = useRef(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [pageLoading, setPageLoading] = useState(false);
 
-      // Today's Opening — PostgreSQL runtime source (Phase 6). /api/v2/opening
-      // returns the final per-agent fields (Opening Bal./SDP already coerced
-      // to 0 for blank, matching this page's own established convention;
-      // brand already resolved server-side); only walletType still needs the
-      // page's own existing computeWalletType(), fed the raw isLoggedIn-gated
-      // type codes instead of re-deriving anything from Sheets.
-      const [res, lastUploadRes] = await Promise.all([
-        fetch(`/api/v2/opening?t=${Date.now()}`),
-        fetch(`/api/v2/opening/last-upload?t=${Date.now()}`),
-      ]);
-      await assertAllOk([res, lastUploadRes]);
-      const pgRows: CashoutOpeningRow[] = await res.json();
-      const { lastOpeningUpload: lastOpeningUploadStr }: { lastOpeningUpload: string | null } = await lastUploadRes.json();
-      setLastOpeningUpload(lastOpeningUploadStr ? new Date(lastOpeningUploadStr) : null);
-      // Per explicit instruction: each uploaded file row is its own entry,
-      // never merged for display — a multi-wallet shop (walletOpening.length
-      // > 0, captured per-wallet from the Opening upload) splits into one
-      // Row PER FILE ROW here, showing that row's own literal raw Agent
-      // Name and its own single figure. Each is fully editable — lineId
-      // routes Edit/Delete straight to that opening_wallet_lines row; Leader/
-      // SDP/Brand (shop-level fields) route to parentAgentCode instead. A
-      // shop with no captured per-wallet breakdown keeps the original
-      // single-row behavior, unchanged (lineId null, parentAgentCode ===
-      // agentName).
-      const parsed: Row[] = pgRows
-        .flatMap((r, index): Row[] => {
-          if (r.walletOpening.length > 0) {
-            return r.walletOpening.map((w, sub) => ({
-              agentName: w.rawAgentName,
-              walletType: w.walletTypeSuffix ?? '−',
-              openingBal: w.amount,
-              sdp: w.sdp,
-              leader: r.leader,
-              brand: r.brand,
-              _id: index * 1000 + sub,
-              isActive: r.isActive,
-              lineId: w.id,
-              parentAgentCode: r.agentCode,
-            }));
-          }
-          return [{
-            agentName: r.agentCode,
-            walletType: computeWalletType(r.walletTypes),
-            openingBal: r.openingBal,
-            sdp: r.sdp,
-            leader: r.leader,
-            brand: r.brand,
-            _id: index * 1000,
-            isActive: r.isActive,
-            lineId: null,
-            parentAgentCode: r.agentCode,
-          }];
-        })
-        .filter((row) => row.agentName && row.agentName !== '-' && row.agentName !== 'OLD');
-      setRows(parsed);
-      setSelectedIds(new Set());
-    } catch (err) {
-      setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setLoading(false);
-      setSpinning(false);
+  const getPage = useCallback((key: string, fresh = false): Promise<CoOpeningTableResponse> => {
+    if (!fresh) {
+      const hit = pageCacheRef.current.get(key);
+      if (hit) return Promise.resolve(hit);
+      const pending = inflightRef.current.get(key);
+      if (pending) return pending;
     }
+    const gen = genRef.current;
+    const request = (async () => {
+      const res = await fetch(`/api/v2/opening/table?${key}${fresh ? '&fresh=1' : ''}`);
+      if (!res.ok) throw new Error((await res.text().catch(() => '')) || `Request failed with status ${res.status}`);
+      const body: CoOpeningTableResponse = await res.json();
+      if (gen === genRef.current) {
+        const cache = pageCacheRef.current;
+        if (cache.size >= 40) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(key, body);
+      }
+      return body;
+    })();
+    inflightRef.current.set(key, request);
+    request
+      .finally(() => {
+        if (inflightRef.current.get(key) === request) inflightRef.current.delete(key);
+      })
+      .catch(() => {});
+    return request;
   }, []);
 
+  // Search waits 300ms after the last keystroke before asking the server.
+  const [searchQuery, setSearchQuery] = useState('');
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const timer = setTimeout(() => setSearchQuery(searchTerm), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Search / sort / page-size changes go back to page 1 (filters keep the
+  // page, as before — the server clamps it). Done during render so a request
+  // for the old page number is never sent.
+  const pageResetKey = JSON.stringify([searchQuery, sortColumn, sortDirection, rowsPerPage]);
+  const [pageResetSeen, setPageResetSeen] = useState(pageResetKey);
+  if (pageResetSeen !== pageResetKey) {
+    setPageResetSeen(pageResetKey);
+    setPage(1);
+  }
+
+  const tableQuery = useMemo(() => {
+    const unchecked = (record: Record<string, boolean>) =>
+      Object.keys(record).filter((key) => record[key] === false).sort();
+    return {
+      search: searchQuery,
+      exBrands: unchecked(brandFilter),
+      exLeaders: unchecked(leaderFilter),
+      exWalletTypes: unchecked(walletTypeFilter),
+      sort: sortColumn,
+      dir: sortDirection,
+    };
+  }, [searchQuery, brandFilter, leaderFilter, walletTypeFilter, sortColumn, sortDirection]);
+  const queryKey = useMemo(
+    () => coOpeningQueryToParams({ ...tableQuery, page, size: rowsPerPage }).toString(),
+    [tableQuery, page, rowsPerPage]
+  );
 
   useEffect(() => {
-    setPage(1);
-  }, [searchTerm, sortColumn, sortDirection, rowsPerPage]);
+    let cancelled = false;
+    const requested = new URLSearchParams(queryKey);
+    const show = (result: CoOpeningTableResponse) => {
+      setData(result);
+      setError(null);
+      if (String(result.page) !== requested.get('page')) setPage(result.page);
+      if (result.page * Number(requested.get('size')) < result.total) {
+        const next = new URLSearchParams(queryKey);
+        next.set('page', String(result.page + 1));
+        getPage(next.toString()).catch(() => {});
+      }
+    };
+    const cached = freshRef.current ? undefined : pageCacheRef.current.get(queryKey);
+    if (cached) {
+      show(cached);
+      setLoading(false);
+      setPageLoading(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPageLoading(true);
+      const fresh = freshRef.current;
+      freshRef.current = false;
+      getPage(queryKey, fresh)
+        .then((result) => {
+          if (!cancelled) show(result);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
+        })
+        .finally(() => {
+          if (cancelled) return;
+          setLoading(false);
+          setPageLoading(false);
+          setSpinning(false);
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [queryKey, reloadTick, getPage]);
+
+  // Every row's Agent Name, only for the Bulk Import wizard's roster check —
+  // fetched when that wizard opens.
+  const [roster, setRoster] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!bulkImportOpen || roster !== null) return;
+    let cancelled = false;
+    fetch('/api/v2/opening/table?roster=1')
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        const body: { roster: string[] } = await res.json();
+        if (!cancelled) setRoster(body.roster);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bulkImportOpen, roster]);
+
+  // Refresh button, error Retry, after every edit / delete / create / upload:
+  // drop cached pages, clear the selection and reload from the database.
+  const fetchData = useCallback(() => {
+    genRef.current += 1;
+    pageCacheRef.current.clear();
+    inflightRef.current.clear();
+    freshRef.current = true;
+    setRoster(null);
+    setSelectedIds(new Map());
+    setSpinning(true);
+    setLoading(true);
+    setError(null);
+    setReloadTick((tick) => tick + 1);
+  }, []);
 
   useEffect(() => {
     setMounted(true);
@@ -931,33 +962,9 @@ export default function Summary() {
     [columnDefs, mounted]
   );
 
-  // Memoized — this fed facetFilteredRows' own useMemo (below) a fresh
-  // array reference on every render (including purely-cosmetic ones, e.g.
-  // toolbar tooltip hover state), which made that useMemo's dependency
-  // check always see a "change" and always recompute the full filter/sort
-  // pipeline over every row. Invisible on smaller datasets; on Opening's
-  // ~3,730 rows it cost 300-490ms per hover on New/Upload/Export/Refresh/
-  // Columns (whose tooltip state lives on this same page component) vs
-  // ~2-3ms on Brand/Leader/Wallet Type/Reset (which isolate their tooltip
-  // state in their own child components) — confirmed via live measurement.
-  const filteredRows = useMemo(() => rows.filter((row) => {
-    const haystack = `${row.leader} ${row.agentName} ${row.walletType} ${fmt(row.openingBal)} ${fmt(row.sdp)} ${row.brand}`.toLowerCase();
-    return haystack.includes(searchTerm.toLowerCase());
-  }), [rows, searchTerm]);
-
-  // Toolbar filters — Brand/Leader/Wallet Type, same shape/behavior as
-  // Balance (app/agentbal/page.tsx): options are the full universe of
-  // values seen in `rows` (unaffected by search/other filters), faceted
-  // counts below narrow per-dropdown, and facetFilteredRows is the one
-  // that actually gates the table.
-  const brandOptions = useMemo(
-    () => Array.from(new Set(rows.map((row) => row.brand).filter((b) => b && b !== '−'))).sort((a, b) => a.localeCompare(b)),
-    [rows]
-  );
-  const leaderOptions = useMemo(
-    () => Array.from(new Set(rows.map((row) => row.leader).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
-    [rows]
-  );
+  // Option lists over ALL rows, counts faceted — both from the server.
+  const brandOptions = data?.options.brands ?? EMPTY_STRINGS;
+  const leaderOptions = data?.options.leaders ?? EMPTY_STRINGS;
   const walletTypeOptions = WALLET_TYPE_FILTER_LABELS;
 
   const isBrandChecked = (name: string) => brandFilter[name] !== false;
@@ -983,132 +990,32 @@ export default function Summary() {
     setWalletTypeMenuOpen(false);
   }, []);
 
-  // Wallet Type matches by abbreviation intersection (a row can carry
-  // several) — same rule as Balance's own Wallet Type filter: '−' rows
-  // match only when "—" is checked, otherwise a row matches if ANY of its
-  // own codes is checked.
-  const matchesWalletTypeFilter = useCallback((row: Row) => {
-    if (!walletTypeOptions.some((name) => walletTypeFilter[name] === false)) return true;
-    if (row.walletType === '−') return isWalletTypeChecked('-');
-    const rowAbbreviations = row.walletType.split(', ');
-    return WALLET_TYPE_FILTER_OPTIONS.some(
-      (opt) => rowAbbreviations.includes(opt.abbreviation) && isWalletTypeChecked(opt.label)
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    );
-  }, [walletTypeFilter, walletTypeOptions]);
-
-  const facetFilteredRows = useMemo(() => {
-    let list = filteredRows;
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    list = list.filter(matchesWalletTypeFilter);
-    return list;
-  }, [filteredRows, brandFilter, brandOptions, leaderFilter, leaderOptions, matchesWalletTypeFilter]);
-
-  // Faceted option counts — each omits its own facet's clause so unchecking
-  // an option in a dropdown doesn't shrink its own list toward zero.
-  const brandFilterOptions = useMemo(() => {
-    let list = filteredRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    list = list.filter(matchesWalletTypeFilter);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.brand, (counts.get(row.brand) ?? 0) + 1);
-    return brandOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [filteredRows, leaderFilter, leaderOptions, matchesWalletTypeFilter, brandOptions]);
-
-  const leaderFilterOptions = useMemo(() => {
-    let list = filteredRows;
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    list = list.filter(matchesWalletTypeFilter);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.leader, (counts.get(row.leader) ?? 0) + 1);
-    return leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: counts.get(name) ?? 0 }));
-  }, [filteredRows, brandFilter, brandOptions, matchesWalletTypeFilter, leaderOptions]);
-
-  const walletTypeFilterOptions = useMemo(() => {
-    let list = filteredRows;
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    const counts = new Map<string, number>();
-    for (const row of list) {
-      if (row.walletType === '−') {
-        counts.set('-', (counts.get('-') ?? 0) + 1);
-        continue;
-      }
-      const rowAbbreviations = row.walletType.split(', ');
-      for (const opt of WALLET_TYPE_FILTER_OPTIONS) {
-        if (rowAbbreviations.includes(opt.abbreviation)) {
-          counts.set(opt.label, (counts.get(opt.label) ?? 0) + 1);
-        }
-      }
-    }
-    return walletTypeOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [filteredRows, brandFilter, brandOptions, leaderFilter, leaderOptions, walletTypeOptions]);
-
-  const sortedRows = useMemo(() => {
-    if (!sortColumn) return facetFilteredRows;
-    const list = [...facetFilteredRows];
-    list.sort((a, b) => {
-      const getValue = (row: Row) => {
-        switch (sortColumn) {
-          case 'brand':
-            return row.brand.toLowerCase();
-          case 'leader':
-            return row.leader.toLowerCase();
-          case 'agentName':
-            return row.agentName.toLowerCase();
-          case 'walletType':
-            return row.walletType.toLowerCase();
-          case 'openingBal':
-            return row.openingBal;
-          case 'sdp':
-            return row.sdp;
-          default:
-            return '';
-        }
-      };
-
-      const valueA = getValue(a);
-      const valueB = getValue(b);
-
-      if (typeof valueA === 'string' || typeof valueB === 'string') {
-        const comparison = String(valueA).localeCompare(String(valueB));
-        return sortDirection === 'asc' ? comparison : -comparison;
-      }
-
-      const comparison = (valueA as number) - (valueB as number);
-      return sortDirection === 'asc' ? comparison : -comparison;
-    });
-    return list;
-  }, [facetFilteredRows, sortColumn, sortDirection]);
-
-  // Unique shop count WITHIN the current filtered/searched view — used for
-  // the footer's "(N shops)" clarifier (the KPI bar's Total Accounts counts
-  // the same filtered shops).
-  const sortedRowsShopCount = useMemo(
-    () => new Set(sortedRows.map((row) => row.parentAgentCode)).size,
-    [sortedRows]
+  const facets = data?.facets;
+  const brandFilterOptions = useMemo(
+    () => brandOptions.map((name) => ({ value: name, label: name, count: facets?.brand[name] ?? 0 })),
+    [brandOptions, facets]
+  );
+  const leaderFilterOptions = useMemo(
+    () => leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: facets?.leader[name] ?? 0 })),
+    [leaderOptions, facets]
+  );
+  const walletTypeFilterOptions = useMemo(
+    () => walletTypeOptions.map((name) => ({ value: name, label: name, count: facets?.walletType[name] ?? 0 })),
+    [walletTypeOptions, facets]
   );
 
-  const totalPages = Math.max(1, Math.ceil(sortedRows.length / rowsPerPage));
-  const currentPage = Math.min(page, totalPages);
+  // Unique shops in the current view (footer's "(N shops)") — same set the
+  // KPI strip's Total Accounts counts.
+  const sortedRowsShopCount = data?.kpis.count ?? 0;
+
+  const totalRows = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalRows / rowsPerPage));
+  const currentPage = Math.min(data?.page ?? page, totalPages);
   const startIndex = (currentPage - 1) * rowsPerPage;
   const endIndex = startIndex + rowsPerPage;
-  const pagedRows = sortedRows.slice(startIndex, endIndex);
+  const pagedRows = data?.rows ?? EMPTY_ROWS;
 
-  const pageRowIds = pagedRows.map((row) => row._id);
+  const pageRowIds = pagedRows.map(coOpeningRowKey);
   const selectedOnPageCount = pageRowIds.filter((id) => selectedIds.has(id)).length;
   const allOnPageSelected = pageRowIds.length > 0 && selectedOnPageCount === pageRowIds.length;
 
@@ -1116,26 +1023,26 @@ export default function Summary() {
     setSelectionBarRendered(selectedIds.size > 0);
   }, [selectedIds.size]);
 
-  const toggleRowSelection = useCallback((id: number) => {
+  const toggleRowSelection = useCallback((row: Row) => {
     setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id); else next.add(id);
+      const next = new Map(current);
+      const key = coOpeningRowKey(row);
+      if (next.has(key)) next.delete(key); else next.set(key, row);
       return next;
     });
   }, []);
 
   const toggleSelectAllOnPage = useCallback(() => {
     if (allOnPageSelected) {
-      setSelectedIds(new Set());
+      setSelectedIds(new Map());
       return;
     }
     setSelectedIds((current) => {
-      const next = new Set(current);
-      pageRowIds.forEach((id) => next.add(id));
+      const next = new Map(current);
+      pagedRows.forEach((row) => next.set(coOpeningRowKey(row), row));
       return next;
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allOnPageSelected, pageRowIds.join(',')]);
+  }, [allOnPageSelected, pagedRows]);
 
   // Single Edit and Bulk Edit both write through this: agentCode is the
   // stable PostgreSQL lookup key (agents.agent_code), never the edited
@@ -1196,7 +1103,7 @@ export default function Summary() {
   // (split wallet lines via wallet-line, normal rows via the agent). Lines
   // go first so an agent deleted in the same batch can't 404 its own lines.
   const handleConfirmBulkDelete = useCallback(async () => {
-    const selectedRows = rows.filter((row) => selectedIds.has(row._id));
+    const selectedRows = [...selectedIds.values()];
     const ordered = [...selectedRows.filter((row) => row.lineId !== null), ...selectedRows.filter((row) => row.lineId === null)];
     try {
       await deleteRowsOneByOne(ordered, (row) =>
@@ -1205,13 +1112,13 @@ export default function Summary() {
           : deleteJson('/api/v2/opening', { agentCode: row.agentName })
       );
     } finally {
-      setSelectedIds(new Set());
+      setSelectedIds(new Map());
       await fetchData();
     }
-  }, [rows, selectedIds, fetchData]);
+  }, [selectedIds, fetchData]);
 
   const handleBulkEditApply = useCallback(async (updates: BulkEditUpdates) => {
-    const selectedRows = rows.filter((row) => selectedIds.has(row._id));
+    const selectedRows = [...selectedIds.values()];
     const shopLevelUpdates = { ...(updates.leader !== undefined ? { leader: updates.leader } : {}) };
     // Opening Balance and SDP: a normal row's own agentCode carries them as
     // before; a split row's own line gets the SAME value applied
@@ -1240,8 +1147,8 @@ export default function Summary() {
       await fetchData();
     }
     setBulkEditOpen(false);
-    setSelectedIds(new Set());
-  }, [rows, selectedIds, patchOpeningAgents, patchOpeningWalletLine, fetchData]);
+    setSelectedIds(new Map());
+  }, [selectedIds, patchOpeningAgents, patchOpeningWalletLine, fetchData]);
 
   const handleConfirmDelete = useCallback(async (row: Row) => {
     if (row.lineId !== null) {
@@ -1254,7 +1161,7 @@ export default function Summary() {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || `Request failed with status ${res.status}`);
       }
-      setSelectedIds(new Set());
+      setSelectedIds(new Map());
       await fetchData();
       return;
     }
@@ -1267,7 +1174,7 @@ export default function Summary() {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error || `Request failed with status ${res.status}`);
     }
-    setSelectedIds(new Set());
+    setSelectedIds(new Map());
     await fetchData();
   }, [fetchData]);
 
@@ -1290,12 +1197,6 @@ export default function Summary() {
     await fetchData();
   }, [fetchData]);
 
-  useEffect(() => {
-    if (page !== currentPage) {
-      setPage(currentPage);
-    }
-  }, [page, currentPage]);
-
   const openingRecordFields: RecordFormField[] = useMemo(() => [
     { key: 'brand', label: 'Brand', kind: 'combobox', options: SETTLEMENT_BRAND_OPTIONS, required: true },
     { key: 'agentName', label: 'Agent Name', kind: 'text', required: true },
@@ -1307,7 +1208,21 @@ export default function Summary() {
   // Optional `rowsOverride`/`fileTag` let the Bulk Actions dropdown's own
   // "Export Selected" reuse this same export path against just the
   // checked rows, instead of duplicating the worksheet-building logic.
-  const handleExport = useCallback((rowsOverride?: Row[], fileTag: string = 'OPENING_BALANCE') => {
+  const handleExport = useCallback(async (rowsOverride?: Row[], fileTag: string = 'OPENING_BALANCE') => {
+    // Whole list: every matching row in the current sort, fetched on click.
+    let exportRows = rowsOverride;
+    if (!exportRows) {
+      try {
+        const params = new URLSearchParams(queryKey);
+        params.set('export', '1');
+        const res = await fetch(`/api/v2/opening/table?${params.toString()}`);
+        if (!res.ok) throw new Error(String(res.status));
+        exportRows = ((await res.json()) as { rows: Row[] }).rows;
+      } catch {
+        window.alert('Export failed. Please try again.');
+        return;
+      }
+    }
     const getExportValue = (row: Row, key: ColumnKey) => {
       switch (key) {
         case 'brand':
@@ -1329,9 +1244,9 @@ export default function Summary() {
 
     const exportColumns = visibleColumns.filter((col) => col.key !== COLUMN_IDS.ACTIONS);
     const headers = exportColumns.map((col) => col.label);
-    const data = (rowsOverride ?? sortedRows).map((row) => exportColumns.map((col) => getExportValue(row, col.key)));
+    const sheetRows = exportRows.map((row) => exportColumns.map((col) => getExportValue(row, col.key)));
 
-    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...sheetRows]);
     worksheet['!cols'] = headers.map(() => ({ wch: 16 }));
 
     const workbook = XLSX.utils.book_new();
@@ -1341,12 +1256,15 @@ export default function Summary() {
     const datePart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const timePart = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
     XLSX.writeFile(workbook, `SSP1_${fileTag}_${datePart}_${timePart}.xlsx`);
-  }, [sortedRows, visibleColumns]);
+  }, [queryKey, visibleColumns]);
 
+  // Selected rows that the current search + filters show, in the current sort
+  // (same rows the old full-list export picked).
   const handleExportSelected = useCallback(() => {
-    const selectedRows = sortedRows.filter((row) => selectedIds.has(row._id));
-    handleExport(selectedRows, 'OPENING_BALANCE_SELECTED');
-  }, [sortedRows, selectedIds, handleExport]);
+    const matcher = coOpeningMatcher(tableQuery);
+    const picked = [...selectedIds.values()].filter(matcher.all).sort((a, b) => a._id - b._id);
+    handleExport(sortCoOpeningRows(picked, sortColumn, sortDirection), 'OPENING_BALANCE_SELECTED');
+  }, [tableQuery, selectedIds, sortColumn, sortDirection, handleExport]);
 
   const clearSearch = useCallback(() => {
     setSearchTerm('');
@@ -1364,24 +1282,16 @@ export default function Summary() {
   // row instead of separate bordered/icon cards. No delta chip here (unlike
   // Top Up's Amount stat): opening balances are a snapshot, not a daily
   // transaction total, so there's no "vs yesterday" to compare against.
+  // Totals over every matching row, from the server (Accounts / No Opening
+  // Yet per SHOP; sums per row — a split row carries its own line's figures).
+  const kpiData = data?.kpis;
   const kpis = useMemo(() => {
-    // Follows the current Brand/Leader/Wallet Type filters + search (per
-    // explicit instruction: only what's filtered gets counted), so it sums
-    // facetFilteredRows — the same rows the table shows. Each split row
-    // carries its OWN wallet line's Opening and SDP (not the shop total
-    // repeated), so summing rows never double-counts a multi-wallet shop.
-    // Accounts / No Opening Yet are per SHOP (parentAgentCode), not per row.
-    const totalOpening = facetFilteredRows.reduce((sum, row) => sum + row.openingBal, 0);
-    const totalSdp = facetFilteredRows.reduce((sum, row) => sum + row.sdp, 0);
-    const openingByShop = new Map<string, number>();
-    for (const row of facetFilteredRows) {
-      openingByShop.set(row.parentAgentCode, (openingByShop.get(row.parentAgentCode) ?? 0) + row.openingBal);
-    }
-    const noOpeningShops = Array.from(openingByShop.values()).filter((total) => total === 0).length;
+    const totalOpening = kpiData?.totalOpening ?? 0;
+    const totalSdp = kpiData?.totalSdp ?? 0;
     return [
       {
         label: 'Total Accounts',
-        bigValue: openingByShop.size.toLocaleString('en-US'), subtitle: undefined as string | undefined,
+        bigValue: (kpiData?.count ?? 0).toLocaleString('en-US'), subtitle: undefined as string | undefined,
       },
       {
         label: 'Total Opening Balance',
@@ -1393,12 +1303,12 @@ export default function Summary() {
       },
       {
         label: 'No Opening Yet',
-        bigValue: noOpeningShops.toLocaleString('en-US'), subtitle: undefined as string | undefined,
+        bigValue: (kpiData?.noOpening ?? 0).toLocaleString('en-US'), subtitle: undefined as string | undefined,
       },
     ];
-  }, [facetFilteredRows]);
+  }, [kpiData]);
 
-  const hasAnyRecords = rows.length > 0;
+  const hasAnyRecords = (data?.totalAll ?? 0) > 0;
   const emptyStateNode = !hasAnyRecords ? (
     <EmptyState
       icon={Inbox}
@@ -1593,7 +1503,7 @@ export default function Summary() {
                     count={selectedIds.size}
                     onBulkEdit={() => setBulkEditOpen(true)}
                     onExportSelected={handleExportSelected}
-                    onClearSelection={() => setSelectedIds(new Set())}
+                    onClearSelection={() => setSelectedIds(new Map())}
                     onDeleteSelected={() => setBulkDeleteCount(selectedIds.size)}
                   />
                 </div>
@@ -1673,7 +1583,7 @@ export default function Summary() {
               {/* Overlay, not in-flow — centers on this outer (bounded,
                   non-scrolling) container instead of the table's own
                   horizontally-scrollable content width. */}
-              {loading && <TableLoadingSpinner overlay />}
+              {(loading || pageLoading) && <TableLoadingSpinner overlay />}
               <div ref={tableScrollRef} className="dt-scroll h-full overflow-y-auto overflow-x-auto">
               <table className="w-full table-fixed text-sm" style={{ minWidth: TABLE_MIN_WIDTH_PX }}>
                 <colgroup>
@@ -1769,7 +1679,7 @@ export default function Summary() {
                     // on the outer container above, not row content here.
                     null
                   ) : pagedRows.length > 0 ? pagedRows.map((row, i) => {
-                    const isChecked = selectedIds.has(row._id);
+                    const isChecked = selectedIds.has(coOpeningRowKey(row));
                     return (
                       <tr
                         key={i}
@@ -1787,7 +1697,7 @@ export default function Summary() {
                               type="checkbox"
                               aria-label={`Select row for ${row.agentName}`}
                               checked={isChecked}
-                              onChange={() => toggleRowSelection(row._id)}
+                              onChange={() => toggleRowSelection(row)}
                               className="h-[11px] w-[11px] cursor-pointer"
                             />
                           </div>
@@ -1857,7 +1767,7 @@ export default function Summary() {
             {!loading && (
               <CompactTableFooter
                 recordCountText={
-                  sortedRows.length === 0
+                  totalRows === 0
                     ? 'Showing 0 of 0 Accounts'
                     // A multi-wallet shop displays as several rows (its own
                     // "-BK"/"-NG" etc.), so the raw row count isn't the same
@@ -1865,9 +1775,9 @@ export default function Summary() {
                     // footer, this page's own Total Accounts KPI) — spelled
                     // out here so the two numbers next to each other don't
                     // read as a mismatch.
-                    : sortedRowsShopCount !== sortedRows.length
-                    ? `Showing ${startIndex + 1}–${Math.min(endIndex, sortedRows.length)} of ${sortedRows.length} rows (${sortedRowsShopCount.toLocaleString('en-US')} shops)`
-                    : `Showing ${startIndex + 1}–${Math.min(endIndex, sortedRows.length)} of ${sortedRows.length} Accounts`
+                    : sortedRowsShopCount !== totalRows
+                    ? `Showing ${startIndex + 1}–${Math.min(endIndex, totalRows)} of ${totalRows} rows (${sortedRowsShopCount.toLocaleString('en-US')} shops)`
+                    : `Showing ${startIndex + 1}–${Math.min(endIndex, totalRows)} of ${totalRows} Accounts`
                 }
                 currentPage={currentPage}
                 totalPages={totalPages}
@@ -1875,7 +1785,7 @@ export default function Summary() {
                 pageSize={rowsPerPage}
                 pageSizeOptions={PAGE_SIZE_OPTIONS}
                 onPageSizeChange={handlePageSizeChange}
-                totalRecords={sortedRows.length}
+                totalRecords={totalRows}
                 variant="premium"
               />
             )}
@@ -1939,7 +1849,7 @@ export default function Summary() {
         accentButtonClassName="bg-indigo-600 hover:bg-indigo-700"
         brandOptions={SETTLEMENT_BRAND_OPTIONS}
         walletOptions={[]}
-        agentRoster={rows.map((row) => row.agentName)}
+        agentRoster={roster ?? EMPTY_STRINGS}
         allowEstimateMode
         estimateApiBasePath="/api/opening"
         estimateExtractShopName={extractRealShopName}

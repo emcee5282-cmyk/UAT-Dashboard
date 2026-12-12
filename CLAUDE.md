@@ -150,6 +150,9 @@
 - Company Balance: bold, negative=rose, positive=neutral bold. Wallet/Agent Name: bold slate-900/white. Total DP: emerald. Total WD: rose. Top Up: teal. Settlement: orange. Leader: neutral. All others: neutral slate-700/300.
 - STLM: Brand | Agent Name | Wallet | Amount | Remarks | Date. Top Up: Brand | Agent Name | Wallet | Amount | Type | Date. Opening Balance: Leader | Agent Name | Opening Bal. | SDP
 
+## Cashout Opening (/summary)
+- SERVER-PAGED (since 2026-12-12): GET /api/v2/opening/table + app/lib/cashoutOpeningTable.ts (rows kept 15 s in the route; fresh=1 after Refresh / edits / uploads; roster=1 = every row's Agent Name for Bulk Import). Multi-wallet shops still split one row per wallet line; selection key = coOpeningRowKey (L<lineId> or A<agentCode>). Total Accounts / No Opening Yet / footer "(N shops)" are per shop, sums per row — same as before.
+
 ## Agent Balance Page (/agentbal)
 - Columns: Leader, Wallet Name, SDP, Opening, Total DP, Total WD, Top Up, Settlement, Company Balance, Balance Inside, Agent Withdrawal, SDP VS Balance, Wallet Status
 - SERVER-PAGED (since 2026-12-12), same design as /sendmoney/balances: GET /api/v2/agentbal/table (same params; roster=1 returns agentCode) + app/lib/cashoutBalanceTable.ts (shared with the page). Type filter: a multi-type shop shows while ANY of its types is checked (unchanged rule).
