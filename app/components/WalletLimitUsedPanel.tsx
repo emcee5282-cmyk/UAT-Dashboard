@@ -119,23 +119,54 @@ type WalletStat = {
 const DEPOSIT_ONLY_STATUSES = ['DP + WD', 'DP Only'];
 const ALL_WALLETS_STATUSES = ['DP + WD', 'DP Only', 'WD Only', 'Disable', 'Wallet With Issue', 'Disconnected'];
 
-function computeStats(rows: WalletLimitUsedRow[], includeAllStatuses: boolean): Map<string, WalletStat> {
+// Totals per wallet type + status — what the server-paged Wallet Status
+// pages send instead of every row (GET /api/v2/wallet-status/table's
+// limitGroups). A row list is folded into the same shape first, so both
+// inputs go through one calculation.
+export type WalletLimitGroup = {
+  walletType: string;
+  walletStatus: string;
+  count: number;
+  dailyLimit: number;
+  availableLimit: number;
+  reached: number;
+};
+
+function groupRows(rows: WalletLimitUsedRow[]): WalletLimitGroup[] {
+  const map = new Map<string, WalletLimitGroup>();
+  for (const r of rows) {
+    const key = `${r.walletType}|${r.walletStatus}`;
+    let g = map.get(key);
+    if (!g) {
+      g = { walletType: r.walletType, walletStatus: r.walletStatus, count: 0, dailyLimit: 0, availableLimit: 0, reached: 0 };
+      map.set(key, g);
+    }
+    g.count += 1;
+    g.dailyLimit += r.dailyLimit;
+    g.availableLimit += r.availableLimit;
+    if (r.availableLimit <= 0) g.reached += 1;
+  }
+  return [...map.values()];
+}
+
+function computeStats(groups: WalletLimitGroup[], includeAllStatuses: boolean): Map<string, WalletStat> {
   const activeStatuses = includeAllStatuses ? ALL_WALLETS_STATUSES : DEPOSIT_ONLY_STATUSES;
   const map = new Map<string, WalletStat>();
   for (const type of WALLET_TYPES) {
     // "All Wallets" deliberately does NOT gate on isLoggedIn — that's
     // exactly how a genuinely Disconnected (Login=No) wallet is able to
     // show up in this view at all, via its own listed status.
-    const included = rows.filter((r) => r.walletType === type && activeStatuses.includes(r.walletStatus));
-    const total = included.reduce((sum, r) => sum + r.dailyLimit, 0);
-    const avail = included.reduce((sum, r) => sum + r.availableLimit, 0);
-    const reached = included.filter((r) => r.availableLimit <= 0).length;
+    const included = groups.filter((g) => g.walletType === type && activeStatuses.includes(g.walletStatus));
+    const total = included.reduce((sum, g) => sum + g.dailyLimit, 0);
+    const avail = included.reduce((sum, g) => sum + g.availableLimit, 0);
+    const reached = included.reduce((sum, g) => sum + g.reached, 0);
+    const accounts = included.reduce((sum, g) => sum + g.count, 0);
     const usedPct = total > 0 ? Math.round((1 - avail / total) * 100) : 0;
     const counts = new Map<string, number>();
     const remainingByStatus = new Map<string, number>();
-    included.forEach((r) => {
-      counts.set(r.walletStatus, (counts.get(r.walletStatus) ?? 0) + 1);
-      remainingByStatus.set(r.walletStatus, (remainingByStatus.get(r.walletStatus) ?? 0) + r.availableLimit);
+    included.forEach((g) => {
+      counts.set(g.walletStatus, (counts.get(g.walletStatus) ?? 0) + g.count);
+      remainingByStatus.set(g.walletStatus, (remainingByStatus.get(g.walletStatus) ?? 0) + g.availableLimit);
     });
     // Each status's own real availableLimit sum — NOT a proportional split
     // of the group's total avail by account-count share (the prior
@@ -158,7 +189,7 @@ function computeStats(rows: WalletLimitUsedRow[], includeAllStatuses: boolean): 
         const count = counts.get(status) ?? 0;
         return { status, count, remaining: remainingByStatus.get(status) ?? 0 };
       });
-    map.set(type, { walletType: type, total, avail, accounts: included.length, reached, usedPct, breakdown });
+    map.set(type, { walletType: type, total, avail, accounts, reached, usedPct, breakdown });
   }
   return map;
 }
@@ -279,9 +310,10 @@ function WalletLimitTileSkeleton() {
   );
 }
 
-export default function WalletLimitUsedPanel({ rows, loading }: { rows: WalletLimitUsedRow[]; loading?: boolean }) {
+export default function WalletLimitUsedPanel({ rows, groups, loading }: { rows?: WalletLimitUsedRow[]; groups?: WalletLimitGroup[]; loading?: boolean }) {
   const [includeAllStatuses, setIncludeAllStatuses] = useState(false);
-  const stats = useMemo(() => computeStats(rows, includeAllStatuses), [rows, includeAllStatuses]);
+  const allGroups = useMemo(() => groups ?? groupRows(rows ?? []), [groups, rows]);
+  const stats = useMemo(() => computeStats(allGroups, includeAllStatuses), [allGroups, includeAllStatuses]);
 
   const handleExport = () => {
     const viewLabel = includeAllStatuses ? 'All Wallets' : 'Deposit Accounts Only';

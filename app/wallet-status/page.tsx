@@ -21,13 +21,22 @@ import WalletSettingsModal, { type WalletSettingsValues } from '../components/Wa
 import WalletLimitUsedPanel from '../components/WalletLimitUsedPanel';
 import { classifyFetchError, type ClassifiedError, assertAllOk } from '../lib/errors';
 import { getPreference, setPreference } from '../lib/preferences';
+import { wsQueryToParams, type WsFacetOption, type WsQuery, type WsTableResponse } from '@/app/lib/walletStatusTable';
+import type { WalletLimitGroup } from '@/app/components/WalletLimitUsedPanel';
 import {
-  resolveBrand,
-  computeWalletStatus,
-  allocateSdpAcrossWallets,
-  type SdpAllocationWallet,
-} from '../lib/balanceEngine';
-import type { BalanceLimitWalletRow } from '../lib/db/read/balanceLimit';
+  displayAvailableLimit,
+  sdpAllocationDisplay,
+  toProperCase,
+  SCHEDULE_SORT_ORDER,
+  scheduleDisplay,
+  DEPOSIT_WITHDRAWAL_OPTIONS,
+  COLUMN_IDS,
+  type MainReason,
+  type ClosureType,
+  type AffectedService,
+  type WalletStatusRow,
+  type ColumnKey,
+} from '@/app/lib/cashoutWalletStatusRows';
 import { useCan } from '@/app/lib/auth/useSession';
 
 // Page-scoped font override (Manrope for body/labels, Space Grotesk for
@@ -37,59 +46,6 @@ import { useCan } from '@/app/lib/auth/useSession';
 const manrope = Manrope({ subsets: ['latin'], variable: '--font-manrope', display: 'swap' });
 const spaceGrotesk = Space_Grotesk({ subsets: ['latin'], variable: '--font-space-grotesk', display: 'swap' });
 
-// Mirrors app/lib/walletStatus.ts's own types — not imported directly since
-// that file pulls in `googleapis` (Node-only, breaks the client bundle);
-// every other page that reads a write-capable lib (e.g. Estimated Opening)
-// follows this same "fetch via API route, define a matching local type"
-// convention instead of importing the server-only module.
-type DepositWithdrawal = 'Yes' | 'No';
-type Priority = 'Low' | 'Normal' | 'High';
-// Deposit/Withdrawal/Wallet Status are all derived from the wallet's actual
-// operational status (same computeWalletStatus() used by Balance) — never
-// manually set, so there's no "never set" blank state to account for here.
-// Only Priority is a real staff-entered value read from the "Wallet Status"
-// sheet tab.
-// Granular — matches the Balance page's own Wallet Status column style
-// (app/agentbal/page.tsx's walletStatusBadgeClasses) instead of collapsing
-// DP+WD/DP Only/WD Only/Top Up Acc. into a generic "Active", per explicit
-// instruction. Login=No still always wins as "Disconnected" (see
-// deriveWalletFlags below).
-type WalletStatusValue = 'DP + WD' | 'DP Only' | 'WD Only' | 'Top Up Acc.' | 'Wallet With Issue' | 'Account Problem' | 'Disable' | 'Disconnected';
-// Remark fields ride along on the same per-shop API response — independent
-// of Priority (a shop can have one without the other) but fetched together
-// since both come from the same "Wallet Status" sheet tab / API route.
-// Field names here (updatedBy/updatedAt) must match the actual API
-// response shape (mergeWalletStatusAndRemarks in app/lib/walletStatus.ts)
-// exactly — a prior "remarkUpdatedBy"/"remarkUpdatedAt" mismatch here
-// silently produced undefined on every fresh fetch (confirmed live: the
-// sheet correctly stored "Operations Admin" + a real timestamp, but a
-// reload showed no "Updated by" section at all) while masking itself
-// right after a Save, since that path updates row state directly from the
-// POST response instead of refetching.
-// Main Reason / Closure Type / Affected Services / Minimum Amount Can Take
-// / Schedule Override ride along on the same merged API response
-// (mergeCashoutWalletStatusRemarksAndOverrides in
-// app/lib/walletStatus.ts) — Cashout-only, added for the unified Edit
-// Wallet Settings modal. Priority stays exactly as it is today (still read
-// from the same status block) — it's just no longer editable through that
-// modal, per the real design reference.
-type MainReason = '' | 'Closed by Operations' | 'High Running Balance' | 'Reduce as per Leader' | 'Wallet Issue' | 'Blocked by Wallet Office' | 'Locked Wallet - Reported by Member' | 'Others';
-type ClosureType = '' | 'Temporary Close' | 'Permanent Close';
-type AffectedService = 'Deposit' | 'Withdrawal';
-type PriorityEntry = {
-  priority: Priority;
-  remark: string;
-  updatedBy: string;
-  updatedAt: string;
-  mainReason: MainReason;
-  closureType: ClosureType;
-  affectedServices: AffectedService[];
-  minimumAmountCanTake: number | null;
-};
-const DEFAULT_PRIORITY_ENTRY: PriorityEntry = {
-  priority: 'Normal', remark: '', updatedBy: '', updatedAt: '',
-  mainReason: '', closureType: '', affectedServices: [], minimumAmountCanTake: null,
-};
 
 // Same light-bg pill palette as the Balance page's own walletStatusBadgeClasses
 // (app/agentbal/page.tsx) — copied verbatim, per explicit instruction to
@@ -123,39 +79,6 @@ function WalletStatusBadge({ status }: { status: string }) {
   );
 }
 
-// Wallet Status priority order, per explicit instruction — evaluated in
-// this exact sequence, each one short-circuiting everything below it:
-//   1. Login = No -> "Disconnected", unconditionally. Overrides every other
-//      signal (Disable, Wallet With Issue, Account Problem, an open Group,
-//      all of it) — checked first, as its own isLoggedIn parameter, NOT
-//      folded into computedStatus like this used to be (the old
-//      `computeWalletStatus([isLoggedIn ? accountStatus : 'Disconnected'])`
-//      pattern made "Login=No" indistinguishable from "Login=Yes but
-//      unrecognized/blank Group text" — both collapsed to the identical
-//      'Disconnected' string, which this rewrite needs to tell apart: only
-//      a genuine Login=No case may ever display "Disconnected" now).
-//   2. Status = Daily/Monthly Reach Limit -> Send Money only (see that
-//      page's own version of this function) — Cashout has no real data
-//      using this Status value, per explicit instruction to leave it
-//      unscoped here.
-//   3. Anything else -> displayed EXACTLY as computeWalletStatus() already
-//      resolved it ("DP + WD" / "DP Only" / "WD Only" / "Top Up Acc." /
-//      "Wallet With Issue" / "Disable" / "Account Problem"), matching the
-//      Balance page's own Wallet Status column style verbatim — per
-//      explicit instruction, no longer collapsed into a generic "Active"/
-//      "Inactive". Deposit/Withdrawal flags are a pure function of which
-//      of those it is (both "No" for every status that isn't itself
-//      deposit/withdrawal-capable — Disable/Wallet With Issue/Account
-//      Problem/Disconnected all fall out of this correctly with no
-//      separate branch needed).
-function deriveWalletFlags(isLoggedIn: boolean, computedStatus: string): { walletStatus: WalletStatusValue; deposit: DepositWithdrawal; withdrawal: DepositWithdrawal } {
-  if (!isLoggedIn) {
-    return { walletStatus: 'Disconnected', deposit: 'No', withdrawal: 'No' };
-  }
-  const hasDeposit = computedStatus === 'DP + WD' || computedStatus === 'DP Only' || computedStatus === 'Top Up Acc.';
-  const hasWithdrawal = computedStatus === 'DP + WD' || computedStatus === 'WD Only';
-  return { walletStatus: computedStatus as WalletStatusValue, deposit: hasDeposit ? 'Yes' : 'No', withdrawal: hasWithdrawal ? 'Yes' : 'No' };
-}
 
 // Format mimics Transfer Queue (app/transfer-queue/page.tsx) per explicit
 // instruction — same GHOST_BUTTON toolbar, SettlementHeader, DataTable,
@@ -178,6 +101,9 @@ const ICON_ONLY_BUTTON =
   'flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border border-[#E2E8F0] bg-white text-[11px] font-medium text-[#475569] transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-[var(--ease-out-strong)] hover:border-[var(--ui-accent)] hover:bg-[#F1F5F9] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-accent)] dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF] dark:hover:bg-white/5';
 
 const PAGE_SIZE_OPTIONS = [50, 100, 250, 500];
+// Stable empties so memos don't recompute before the first page arrives.
+const EMPTY_FACETS: WsFacetOption[] = [];
+const EMPTY_LIMIT_GROUPS: WalletLimitGroup[] = [];
 
 // Shared hover/focus-driven tooltip state for toolbar buttons — portal
 // rendered so it's never clipped by the toolbar's overflow-x-auto.
@@ -412,191 +338,6 @@ function BulkActionsMenu({
     </div>
   );
 }
-
-// Unlike displayNum, Daily Limit/Available Limit always show a real
-// number — 0 is a meaningful, distinct state (limit fully used, or the
-// wallet is Inactive) from "no data", so it's never collapsed into the
-// dash. Whole numbers only, same as displayNum.
-function displayAvailableLimit(num: number): string {
-  const formatted = Math.round(Math.abs(num)).toLocaleString('en-PH');
-  return num < 0 ? `-${formatted}` : formatted;
-}
-
-// The SDP column's own headline value — this wallet's own allocated share
-// (per explicit instruction, not the shop-level total, which stays
-// available only via the tooltip's own breakdown). null (shop has no real
-// SDP at all) shows as '−'; a real 0 (wallet is inactive) shows as a
-// literal "0", same "0 is meaningful, never collapsed to a dash"
-// convention displayAvailableLimit already uses for Daily/Available Limit.
-function sdpAllocationDisplay(row: WalletStatusRow): string {
-  return row.sdpAllocation === null ? '−' : displayAvailableLimit(row.sdpAllocation);
-}
-
-const BRAND_PRIORITY = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1', 'F1'];
-const BRAND_CODES = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1', 'F1'];
-
-// Same abbreviations the old raw Account-derived walletCode always ended
-// in ("-BK"/"-NG"/"-RK"/"-UP") — used to rebuild an equivalent key
-// (agentCode-suffix) from Postgres's own wallet_types.code, matching the
-// Phase 9 re-keyed "Wallet Status" sheet tab format exactly.
-const WALLET_TYPE_ABBREVIATIONS: Record<string, string> = { BKASH: 'BK', NAGAD: 'NG', ROCKET: 'RK', UPAY: 'UP' };
-// Type column shows the real name (Bkash/Nagad/Rocket/UPay), not the
-// abbreviation above — that one's still used for this page's own row
-// identity (walletCode, e.g. "JETT003-BK"), untouched.
-const WALLET_TYPE_FULL_NAMES: Record<string, string> = { BKASH: 'Bkash', NAGAD: 'Nagad', ROCKET: 'Rocket', UPAY: 'UPay' };
-
-// Same split Transfer Queue's own stripPhonePrefix() (transferQueueService.ts)
-// uses — the Balance Limit upload's raw "Account" cell keeps its phone
-// number in the DB, but this page's Shop Name column only wants the part
-// after it.
-function stripPhonePrefix(raw: string): string {
-  const idx = raw.indexOf(' - ');
-  return idx === -1 ? raw : raw.slice(idx + 3).trim();
-}
-
-
-// Display-only formatting — the sheet stores Leader in raw ALL CAPS
-// ("ONEMEN", "MRLEE"); matching/search stay on that raw value (see
-// searchedRows), only the rendered text gets Title Cased so it reads as a
-// proper name instead of shouting.
-function toProperCase(text: string): string {
-  return text
-    .toLowerCase()
-    .split(' ')
-    .map((word) => (word ? word.charAt(0).toUpperCase() + word.slice(1) : word))
-    .join(' ');
-}
-
-// Schedule is never staff-entered — derived purely from the Balance Limit
-// upload's own real per-wallet Group text (the Balance tab, same source
-// Wallet Status itself already reads), not from a Leader lookup table
-// (the old approach, replaced per explicit instruction). '' means no
-// recognized keyword (renders as a blank cell, never "Unknown"/"N/A"/a
-// default).
-type Schedule = 'Early Ext.' | 'Extended' | 'Day' | '24/7' | '';
-
-// Checked in this exact order — "Extended"/"Early" always co-occur with
-// "Day" in the real Group text (e.g. "SH- Extended Day WD Only"), never
-// with "24/7", confirmed against every real distinct Group value on file
-// for both products — so checking the more specific keywords first is
-// safe and unambiguous.
-function deriveScheduleFromGroup(group: string): Schedule {
-  const text = group.toUpperCase();
-  if (text.includes('EXTENDED')) return 'Extended';
-  if (text.includes('EARLY')) return 'Early Ext.';
-  if (text.includes('24/7')) return '24/7';
-  if (text.includes('DAY')) return 'Day';
-  return '';
-}
-
-// Sort order per spec: 24/7, Day, Early Ext., Extended, then blank last —
-// rank-based lookup, reversible by sort direction.
-const SCHEDULE_SORT_ORDER: Schedule[] = ['24/7', 'Day', 'Early Ext.', 'Extended', ''];
-
-// Display-only override — a Wallet With Issue/Disconnected wallet's real
-// derived schedule (row.schedule, still used for filtering/sorting/
-// search/export) shows as "None", muted, per explicit instruction —
-// scheduling a wallet that isn't even open doesn't mean anything.
-function scheduleDisplay(row: WalletStatusRow): { text: string; muted: boolean } {
-  if (row.walletStatus === 'Wallet With Issue' || row.walletStatus === 'Disconnected') {
-    return { text: 'None', muted: true };
-  }
-  return { text: row.schedule, muted: false };
-}
-const SCHEDULE_RANK: Record<Schedule, number> = Object.fromEntries(
-  SCHEDULE_SORT_ORDER.map((s, i) => [s, i])
-) as Record<Schedule, number>;
-
-// Fixed small domains — unlike Leader (open-ended, derived from the roster
-// below), Deposit/Withdrawal/Wallet Status only ever take these values.
-const DEPOSIT_WITHDRAWAL_OPTIONS: DepositWithdrawal[] = ['Yes', 'No'];
-// Filter dropdown list order AND the Wallet Status column's own sort
-// priority (see WALLET_STATUS_RANK below) — per explicit instruction.
-// Account Problem isn't part of the given order (no real data currently
-// uses it — see balanceLimitParser.ts's own header comment) so it's
-// appended last rather than dropped, keeping it a real, findable option.
-const WALLET_STATUS_FILTER_OPTIONS: WalletStatusValue[] = ['DP + WD', 'DP Only', 'WD Only', 'Top Up Acc.', 'Wallet With Issue', 'Disable', 'Disconnected', 'Account Problem'];
-const WALLET_STATUS_RANK: Record<WalletStatusValue, number> = Object.fromEntries(
-  WALLET_STATUS_FILTER_OPTIONS.map((s, i) => [s, i])
-) as Record<WalletStatusValue, number>;
-// Default (initial-load) arrangement's "problem" group — everything else
-// counts as "active" for this purpose. Per explicit instruction, distinct
-// from WALLET_STATUS_RANK's own full priority order above (which only
-// governs an explicit column-header sort click, not the untouched
-// default view).
-const WALLET_STATUS_DEFAULT_PROBLEM_GROUP = new Set<WalletStatusValue>(['Wallet With Issue', 'Disable', 'Disconnected', 'Account Problem']);
-const SCHEDULE_FILTER_LABEL: Record<Schedule, string> = {
-  '24/7': '24/7',
-  'Day': 'Day',
-  'Early Ext.': 'Early Ext.',
-  'Extended': 'Extended',
-  '': 'No Schedule',
-};
-
-type WalletStatusRow = {
-  // Sequential index assigned once at fetch time — the row-selection
-  // checkbox system's only stable identity (shopName/`key` also works, but
-  // matches the numeric-id convention Top Up/Settlement's own bulk
-  // selection already uses).
-  _id: number;
-  key: string;
-  shopName: string;
-  brand: string;
-  // Abbreviation (BK/NG/RK/UP) — same convention as the Balance page's own
-  // Type column (app/agentbal/page.tsx). '−' when unresolved.
-  walletType: string;
-  leader: string;
-  // Always a real number — the Balance Limit upload's own real per-wallet
-  // "DP Limit" cell, or 0 when the wallet is Disconnected (see the Daily
-  // Limit column rules). Not editable — no staff override exists anymore.
-  dailyLimit: number;
-  availableLimit: number;
-  // This wallet's own share of the shop's total SDP — live-computed via
-  // allocateSdpAcrossWallets() (balanceEngine.ts), never persisted; this is
-  // the SDP column's own headline value now (see sdpAllocationDisplay,
-  // COLUMN_INFO_TEXT.sdp for the rule explanation). null when the shop has
-  // no real SDP at all.
-  sdpAllocation: number | null;
-  deposit: DepositWithdrawal;
-  withdrawal: DepositWithdrawal;
-  // The wallet's own raw Login flag — distinct from walletStatus, since
-  // "Disconnected" can also result from a logged-in wallet with
-  // unrecognized/blank Group text (computeWalletStatus's own default
-  // fallback), not only Login=No. The Limit Used panel's "Login = Yes
-  // only" base filter needs the real flag, not an inference from the
-  // displayed status.
-  isLoggedIn: boolean;
-  schedule: Schedule;
-  walletStatus: WalletStatusValue;
-  remark: string;
-  remarkUpdatedBy: string;
-  remarkUpdatedAt: string;
-  // Cashout-only Wallet Settings overrides — not visible table columns,
-  // only surfaced via the Remarks tooltip / Excel export / the unified
-  // Edit Wallet Settings modal itself.
-  mainReason: MainReason;
-  closureType: ClosureType;
-  affectedServices: AffectedService[];
-  minimumAmountCanTake: number | null;
-};
-
-const COLUMN_IDS = {
-  SHOP_NAME: 'shopName',
-  WALLET_TYPE: 'walletType',
-  LEADER: 'leader',
-  BALANCE_LIMIT: 'balanceLimit',
-  AVAILABLE_LIMIT: 'availableLimit',
-  SDP: 'sdp',
-  DEPOSIT: 'deposit',
-  WITHDRAWAL: 'withdrawal',
-  SCHEDULE: 'schedule',
-  WALLET_STATUS: 'walletStatus',
-  REMARKS: 'remarks',
-  WALLET_STATUS_ACTION: 'walletStatusAction',
-} as const;
-
-type ColumnKey = typeof COLUMN_IDS[keyof typeof COLUMN_IDS];
-
 type ColumnDef = {
   key: ColumnKey;
   label: string;
@@ -724,31 +465,13 @@ const COLUMN_LIMITS: Partial<Record<ColumnKey, { min: number; max: number }>> = 
 const COLUMNS_WITH_INFO_ICON: ColumnKey[] = ['schedule', 'sdp'];
 const PILL_BADGE_COLUMNS: ColumnKey[] = ['deposit', 'withdrawal'];
 
-// Exact display string per column — mirrors renderCell's own per-column
-// JSX content, kept as plain strings here purely for width measurement.
-function getColumnDisplayText(row: WalletStatusRow, key: ColumnKey): string {
-  switch (key) {
-    case 'shopName': return row.shopName;
-    case 'walletType': return row.walletType;
-    case 'leader': return toProperCase(row.leader);
-    case 'balanceLimit': return displayAvailableLimit(row.dailyLimit);
-    case 'availableLimit': return displayAvailableLimit(row.availableLimit);
-    case 'sdp': return sdpAllocationDisplay(row);
-    case 'deposit': return row.deposit;
-    case 'withdrawal': return row.withdrawal;
-    case 'schedule': return row.schedule;
-    case 'walletStatus': return row.walletStatus;
-    case 'remarks': return row.remark;
-    default: return '';
-  }
-}
 
 // For every visible column: measures the longest real value across the
 // full dataset (plus each column's own badge chrome, where applicable),
 // takes the max against the header label's own required width (so the
 // label itself is never the thing that gets clipped), and returns a fixed
 // px width to pin both the header and every body cell to.
-function computeColumnWidthsPx(rows: WalletStatusRow[], columns: ColumnDef[]): Partial<Record<ColumnKey, number>> {
+function computeColumnWidthsPx(widthTexts: Record<string, string[]>, columns: ColumnDef[]): Partial<Record<ColumnKey, number>> {
   const result: Partial<Record<ColumnKey, number>> = {};
   for (const col of columns) {
     if (col.key === 'walletStatusAction') {
@@ -767,8 +490,8 @@ function computeColumnWidthsPx(rows: WalletStatusRow[], columns: ColumnDef[]): P
       : 0;
 
     let maxTextWidth = 0;
-    for (const row of rows) {
-      const w = measureTextWidthPx(getColumnDisplayText(row, col.key) ?? '', font);
+    for (const text of widthTexts[col.key] ?? []) {
+      const w = measureTextWidthPx(text, font);
       if (w > maxTextWidth) maxTextWidth = w;
     }
     const dataWidth = maxTextWidth > 0 ? Math.ceil(maxTextWidth) + chrome + CELL_PADDING_PX + EXTRA_BREATHING_ROOM_PX : 0;
@@ -1169,14 +892,17 @@ export default function WalletStatus() {
   // UI-only: hides Edit / Bulk Edit for read-only roles (the wallet-status
   // write APIs enforce data.edit server-side).
   const canEdit = useCan('page.walletStatus.edit');
-  const [rows, setRows] = useState<WalletStatusRow[]>([]);
+  const [data, setData] = useState<WsTableResponse<WalletStatusRow> | null>(null);
 
   // Fixed width per column — sized to each column's own longest real value
   // across the FULL dataset (not the current page/search/sort slice), so
   // every column stays constant no matter which rows are on screen.
   // Computed over DEFAULT_COLUMNS (not visibleColumns) so it never depends
   // on columnDefs' own declaration order below.
-  const colWidthsPx = useMemo(() => computeColumnWidthsPx(rows, DEFAULT_COLUMNS), [rows]);
+  // Server sends each column's widest texts over EVERY shop (widthTexts), so
+  // widths stay the same whichever page is on screen.
+  const widthTexts = data?.widthTexts;
+  const colWidthsPx = useMemo(() => computeColumnWidthsPx(widthTexts ?? {}, DEFAULT_COLUMNS), [widthTexts]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ClassifiedError | null>(null);
@@ -1228,7 +954,7 @@ export default function WalletStatus() {
   // Row-selection checkboxes + Bulk Edit — selection is keyed by each row's
   // `_id` (see WalletStatusRow), reset on every fresh fetch since a refetch
   // means brand-new row objects.
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [selectedIds, setSelectedIds] = useState<Map<number, WalletStatusRow>>(new Map());
   const [selectionBarRendered, setSelectionBarRendered] = useState(false);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   useEffect(() => {
@@ -1282,162 +1008,147 @@ export default function WalletStatus() {
     };
   }, []);
 
-  const fetchData = useCallback(async () => {
-    try {
-      setSpinning(true);
-      setLoading(true);
-      setError(null);
+  // ---- Server paging ----
+  // Pages are cached by their query string; after a page shows, the NEXT page
+  // is fetched in the background so "Next" opens instantly. Refresh and every
+  // save clear the cache (generation bump) and rebuild on the server (fresh=1).
+  const pageCacheRef = useRef(new Map<string, WsTableResponse<WalletStatusRow>>());
+  const inflightRef = useRef(new Map<string, Promise<WsTableResponse<WalletStatusRow>>>());
+  const genRef = useRef(0);
+  const freshRef = useRef(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [pageLoading, setPageLoading] = useState(false);
 
-      const [openingRes, balRes, statusRes] = await Promise.all([
-        // Leader/SDP now read PostgreSQL (/api/v2/opening) — the same live
-        // source app/summary itself already reads, not the older Sheets
-        // mirror (/api/opening) this page used to fall back to. agents.sdp
-        // coerces blank/null to 0 (Cashout Opening's own established
-        // convention — see openingPageService.ts's own comment); the old
-        // Sheets-era "NO SDP" text sentinel has no Postgres equivalent, so
-        // sdpNum === 0 is the only signal left for "no real SDP" (same
-        // resolution transferQueueService.ts's computeSdpVsBalanceRaw
-        // already uses for this exact gap).
-        fetch(`/api/v2/opening?t=${Date.now()}`),
-        // Phase 9 — live wallet status/financial fields now read PostgreSQL
-        // (same Phase 8B endpoint the Balance Tab uses), not Google Sheets.
-        // Priority/Remarks/Wallet Settings below stay on the "Wallet Status"
-        // sheet tab, unchanged — only its per-wallet KEY format was migrated
-        // (Phase 9's own one-time re-key) from a raw Account-derived string
-        // to agentCode-walletTypeSuffix, so it now matches what's derivable
-        // from Postgres without needing a Sheets call for key derivation.
-        fetch(`/api/v2/balance-limit?product=cashout&t=${Date.now()}`),
-        fetch(`/api/wallet-status?t=${Date.now()}`),
-      ]);
-
-      await assertAllOk([openingRes, balRes, statusRes]);
-
-      const openingRows: { agentCode: string; leader: string; sdp: number }[] = await openingRes.json();
-      const balJson: { rows: BalanceLimitWalletRow[] } = await balRes.json();
-      const statusData: Record<string, PriorityEntry> = await statusRes.json();
-
-      // Leader/SDP are shop-level (one row per shop) — looked up per wallet
-      // below by the shop's own bare code, same value repeated across
-      // however many wallets that shop has.
-      const leaderByShop = new Map<string, string>();
-      const sdpByShop = new Map<string, number>();
-      openingRows.forEach((row) => {
-        leaderByShop.set(row.agentCode, row.leader);
-        sdpByShop.set(row.agentCode, row.sdp);
-      });
-
-      // agent_wallets already has one row per WALLET (Bkash/Nagad/Rocket/
-      // UPay), not per shop — same granularity the raw "Account" column
-      // used to provide. walletCode ("JETT003-BK") is this page's own row
-      // IDENTITY (React key + the key Priority/Remarks/Wallet Settings save
-      // under) — stays exactly this stable, always-available format, never
-      // the raw account text (which can be blank for older rows). displayName
-      // is DISPLAY-only — the real Balance Limit account text with its phone
-      // number stripped (e.g. "N-M1AG-M1-JETT003-BK", matching Transfer
-      // Queue's own Shop Name format), falling back to walletCode for a
-      // wallet row written before raw_account existed.
-      const balRows = balJson.rows
-        .filter((row) => row.agentCode && row.agentCode !== '-')
-        .map((row) => {
-          const suffix = WALLET_TYPE_ABBREVIATIONS[row.walletType] ?? '';
-          const walletCode = suffix ? `${row.agentCode}-${suffix}` : row.agentCode;
-          return {
-            bareShopName: row.agentCode,
-            walletCode,
-            displayName: row.rawAccount ? stripPhonePrefix(row.rawAccount) : walletCode,
-            walletType: row.walletType,
-            totalDP: row.totalDP,
-            group: row.group,
-            accountStatus: row.accountStatus,
-            isLoggedIn: row.isLoggedIn,
-            dpLimit: row.dpLimit,
-          };
-        });
-
-      // Every wallet of a shop needs to be seen together to compute SDP
-      // allocation (allocateSdpAcrossWallets needs the shop's FULL active
-      // set, not just one row) — built once here, keyed by bareShopName,
-      // before the per-row merge below looks up each row's own share.
-      const walletsForSdpByShop = new Map<string, SdpAllocationWallet[]>();
-      balRows.forEach((bal, index) => {
-        const computedStatus = computeWalletStatus([bal.accountStatus]);
-        // "Active" for SDP purposes means deposit-or-withdrawal-capable —
-        // no longer a single walletStatus value to compare against now
-        // that the granular label displays directly (DP+WD/DP Only/etc.),
-        // so this checks the flags Deposit/Withdrawal derives from, which
-        // are exactly "No"/"No" for every non-capable status (Disable,
-        // Wallet With Issue, Account Problem, Disconnected) — same real
-        // semantics as before, just no longer keyed off the word "Active".
-        const sdpFlags = deriveWalletFlags(bal.isLoggedIn, computedStatus);
-        const isActive = sdpFlags.deposit === 'Yes' || sdpFlags.withdrawal === 'Yes';
-        const list = walletsForSdpByShop.get(bal.bareShopName) ?? [];
-        list.push({ id: index, walletType: bal.walletType, isActive });
-        walletsForSdpByShop.set(bal.bareShopName, list);
-      });
-
-      const merged: WalletStatusRow[] = balRows.map((bal, index) => {
-        const totalDP = bal.totalDP;
-        const sdpNum = sdpByShop.get(bal.bareShopName) ?? 0;
-        const sdpAllocation = sdpNum === 0 ? null
-          : (allocateSdpAcrossWallets(sdpNum, walletsForSdpByShop.get(bal.bareShopName) ?? []).perWallet.find((r) => r.id === index)?.allocation ?? 0);
-        // Login is passed separately, not folded into this computeWalletStatus
-        // call — see deriveWalletFlags' own comment for why.
-        const computedStatus = computeWalletStatus([bal.accountStatus]);
-        const flags = deriveWalletFlags(bal.isLoggedIn, computedStatus);
-        const priorityEntry = statusData[bal.walletCode.toUpperCase()] ?? DEFAULT_PRIORITY_ENTRY;
-        // Every wallet carries its own limit, never pooled with the shop's
-        // other wallets — Company Balance/SDP no longer factor in at all.
-        // Daily Limit is the Balance Limit upload's own real per-wallet "DP
-        // Limit" cell (bal.dpLimit) — no staff override, not editable, per
-        // explicit instruction it must always be exactly what the file
-        // says. Only a genuinely Disconnected wallet (Login=No)
-        // unconditionally shows 0 — every other status (Disable/DP + WD/
-        // DP Only/WD Only/Top Up Acc./Wallet With Issue/Account Problem)
-        // keeps showing its real DP Limit.
-        const dailyLimit = flags.walletStatus === 'Disconnected' ? 0 : bal.dpLimit;
-        const availableLimit = Math.max(dailyLimit - totalDP, 0);
-        return {
-          _id: index,
-          key: bal.walletCode,
-          shopName: bal.displayName,
-          brand: resolveBrand([bal.group], bal.walletCode, { brandPriority: BRAND_PRIORITY, brandCodes: BRAND_CODES }),
-          walletType: WALLET_TYPE_FULL_NAMES[bal.walletType] ?? '−',
-          leader: leaderByShop.get(bal.bareShopName) ?? '−',
-          dailyLimit,
-          availableLimit,
-          sdpAllocation,
-          deposit: flags.deposit,
-          withdrawal: flags.withdrawal,
-          isLoggedIn: bal.isLoggedIn,
-          schedule: deriveScheduleFromGroup(bal.group),
-          walletStatus: flags.walletStatus,
-          remark: priorityEntry.remark,
-          remarkUpdatedBy: priorityEntry.updatedBy,
-          remarkUpdatedAt: priorityEntry.updatedAt,
-          mainReason: priorityEntry.mainReason,
-          closureType: priorityEntry.closureType,
-          affectedServices: priorityEntry.affectedServices,
-          minimumAmountCanTake: priorityEntry.minimumAmountCanTake,
-        };
-      });
-
-      setRows(merged);
-      setSelectedIds(new Set());
-    } catch (err) {
-      setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setLoading(false);
-      setSpinning(false);
+  const getPage = useCallback((key: string, fresh = false): Promise<WsTableResponse<WalletStatusRow>> => {
+    if (!fresh) {
+      const hit = pageCacheRef.current.get(key);
+      if (hit) return Promise.resolve(hit);
+      const pending = inflightRef.current.get(key);
+      if (pending) return pending;
     }
+    const gen = genRef.current;
+    const request = (async () => {
+      const res = await fetch(`/api/v2/wallet-status/table?product=cashout&${key}${fresh ? '&fresh=1' : ''}`);
+      await assertAllOk([res]);
+      const body: WsTableResponse<WalletStatusRow> = await res.json();
+      if (gen === genRef.current) {
+        const cache = pageCacheRef.current;
+        if (cache.size >= 40) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(key, body);
+      }
+      return body;
+    })();
+    inflightRef.current.set(key, request);
+    request
+      .finally(() => {
+        if (inflightRef.current.get(key) === request) inflightRef.current.delete(key);
+      })
+      .catch(() => {});
+    return request;
   }, []);
 
+  // Search waits 300ms after the last keystroke before asking the server.
+  const [searchQuery, setSearchQuery] = useState('');
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const timer = setTimeout(() => setSearchQuery(searchTerm), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Any search / filter / sort / page-size change goes back to page 1 — done
+  // during render (not in an effect) so a request for the old page number is
+  // never sent.
+  const filtersKey = JSON.stringify([searchQuery, sortColumn, sortDirection, hasUserSorted, rowsPerPage, leaderFilter, walletTypeFilter, depositFilter, withdrawalFilter, scheduleFilter, walletStatusFilter]);
+  const [pageFiltersKey, setPageFiltersKey] = useState(filtersKey);
+  if (pageFiltersKey !== filtersKey) {
+    setPageFiltersKey(filtersKey);
+    setPage(1);
+  }
+
+  const queryKey = useMemo(() => {
+    const unchecked = (record: Record<string, boolean>) =>
+      Object.keys(record).filter((key) => record[key] === false).sort();
+    const query: WsQuery = {
+      search: searchQuery,
+      ex: {
+        leader: unchecked(leaderFilter),
+        walletType: unchecked(walletTypeFilter),
+        deposit: unchecked(depositFilter),
+        withdrawal: unchecked(withdrawalFilter),
+        schedule: unchecked(scheduleFilter),
+        walletStatus: unchecked(walletStatusFilter),
+      },
+      sort: sortColumn,
+      dir: sortDirection,
+      def: !hasUserSorted,
+      page,
+      size: rowsPerPage,
+    };
+    return wsQueryToParams(query).toString();
+  }, [searchQuery, leaderFilter, walletTypeFilter, depositFilter, withdrawalFilter, scheduleFilter, walletStatusFilter, sortColumn, sortDirection, hasUserSorted, page, rowsPerPage]);
 
   useEffect(() => {
-    setPage(1);
-  }, [searchTerm, sortColumn, sortDirection, rowsPerPage, leaderFilter, walletTypeFilter, depositFilter, withdrawalFilter, scheduleFilter, walletStatusFilter]);
+    let cancelled = false;
+    const requested = new URLSearchParams(queryKey);
+    const show = (result: WsTableResponse<WalletStatusRow>) => {
+      setData(result);
+      setError(null);
+      // Server clamps a page past the end (e.g. after a filter shrank the list).
+      if (String(result.page) !== requested.get('page')) setPage(result.page);
+      if (result.page * Number(requested.get('size')) < result.total) {
+        const next = new URLSearchParams(queryKey);
+        next.set('page', String(result.page + 1));
+        getPage(next.toString()).catch(() => {});
+      }
+    };
+    const cached = freshRef.current ? undefined : pageCacheRef.current.get(queryKey);
+    if (cached) {
+      show(cached);
+      setLoading(false);
+      setPageLoading(false);
+      return;
+    }
+    // Next tick: a filter change also resets the page to 1 in the same
+    // commit, so the stale-page request is dropped before it is sent.
+    const timer = setTimeout(() => {
+      setPageLoading(true);
+      const fresh = freshRef.current;
+      freshRef.current = false;
+      getPage(queryKey, fresh)
+        .then((result) => {
+          if (!cancelled) show(result);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
+        })
+        .finally(() => {
+          if (cancelled) return;
+          setLoading(false);
+          setPageLoading(false);
+          setSpinning(false);
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [queryKey, reloadTick, getPage]);
+
+  // Refresh button, error Retry and after every save: drop cached pages and
+  // rebuild on the server. Selection is cleared, as before.
+  const fetchData = useCallback(() => {
+    genRef.current += 1;
+    pageCacheRef.current.clear();
+    inflightRef.current.clear();
+    freshRef.current = true;
+    setSelectedIds(new Map());
+    setSpinning(true);
+    setLoading(true);
+    setError(null);
+    setReloadTick((tick) => tick + 1);
+  }, []);
 
   const handlePageSizeChange = useCallback((size: number) => {
     setRowsPerPage(size);
@@ -1530,7 +1241,7 @@ export default function WalletStatus() {
   // in ways that are simplest to just re-derive from a fresh fetch rather
   // than replicate client-side per row.
   const handleModalSaveBulk = useCallback((updates: Partial<WalletSettingsValues>) => {
-    const selectedRows = rows.filter((row) => selectedIds.has(row._id));
+    const selectedRows = [...selectedIds.values()].sort((a, b) => a._id - b._id);
     if (selectedRows.length === 0) return;
 
     const payload = selectedRows.map((row) => ({
@@ -1555,7 +1266,7 @@ export default function WalletStatus() {
       })
       .then(async () => {
         setBulkEditOpen(false);
-        setSelectedIds(new Set());
+        setSelectedIds(new Map());
         setToast(`${selectedRows.length} Shop${selectedRows.length === 1 ? '' : 's'} Updated`);
         await fetchData();
       })
@@ -1565,35 +1276,23 @@ export default function WalletStatus() {
       .finally(() => {
         setModalSaving(false);
       });
-  }, [rows, selectedIds, fetchData]);
+  }, [selectedIds, fetchData]);
 
-  const searchedRows = useMemo(() => {
-    const query = searchTerm.toLowerCase();
-    if (!query) return rows;
-    return rows.filter((row) => `${row.shopName} ${row.brand} ${row.remark} ${row.leader} ${row.schedule}`.toLowerCase().includes(query));
-  }, [rows, searchTerm]);
-
-  // Toolbar filters — Leader/Deposit/Withdrawal/Schedule/Wallet Status, same
-  // shape/behavior as Top Up/Settlement's own Brand/Leader/Wallet filters:
-  // the full distinct option universe comes from the whole dataset (`rows`),
-  // but each dropdown's own per-option counts are faceted — computed by
-  // applying every OTHER filter except its own, so unchecking an option in
-  // a dropdown never shrinks that same dropdown's own list toward zero.
-  const leaderOptions = useMemo(
-    () => Array.from(new Set(rows.map((r) => r.leader))).sort((a, b) => toProperCase(a).localeCompare(toProperCase(b))),
-    [rows]
-  );
-  const walletTypeOptions = useMemo(
-    () => Array.from(new Set(rows.map((r) => r.walletType))).sort((a, b) => a.localeCompare(b)),
-    [rows]
-  );
+  // Toolbar filters — option lists (from every row) and each dropdown's
+  // faceted counts (every OTHER filter applied) come from the server, same
+  // rules as before.
+  const leaderFilterOptions = data?.facets.leader ?? EMPTY_FACETS;
+  const walletTypeFilterOptions = data?.facets.walletType ?? EMPTY_FACETS;
+  const depositFilterOptions = data?.facets.deposit ?? EMPTY_FACETS;
+  const withdrawalFilterOptions = data?.facets.withdrawal ?? EMPTY_FACETS;
+  const scheduleFilterOptions = data?.facets.schedule ?? EMPTY_FACETS;
+  const walletStatusFilterOptions = data?.facets.walletStatus ?? EMPTY_FACETS;
+  const leaderOptions = useMemo(() => leaderFilterOptions.map((option) => option.value), [leaderFilterOptions]);
+  const walletTypeOptions = useMemo(() => walletTypeFilterOptions.map((option) => option.value), [walletTypeFilterOptions]);
   const depositOptions = DEPOSIT_WITHDRAWAL_OPTIONS;
   const withdrawalOptions = DEPOSIT_WITHDRAWAL_OPTIONS;
   const scheduleOptions = SCHEDULE_SORT_ORDER;
-  const walletStatusOptions = useMemo(
-    () => WALLET_STATUS_FILTER_OPTIONS.filter((status) => rows.some((r) => r.walletStatus === status)),
-    [rows]
-  );
+  const walletStatusOptions = useMemo(() => walletStatusFilterOptions.map((option) => option.value), [walletStatusFilterOptions]);
 
   const isLeaderChecked = (name: string) => leaderFilter[name] !== false;
   const isWalletTypeChecked = (name: string) => walletTypeFilter[name] !== false;
@@ -1633,150 +1332,11 @@ export default function WalletStatus() {
     setWalletStatusMenuOpen(false);
   }, []);
 
-  const leaderFilterOptions = useMemo(() => {
-    let list = searchedRows;
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) list = list.filter((row) => walletTypeFilter[row.walletType] !== false);
-    if (depositOptions.some((name) => depositFilter[name] === false)) list = list.filter((row) => depositFilter[row.deposit] !== false);
-    if (withdrawalOptions.some((name) => withdrawalFilter[name] === false)) list = list.filter((row) => withdrawalFilter[row.withdrawal] !== false);
-    if (scheduleOptions.some((name) => scheduleFilter[name] === false)) list = list.filter((row) => scheduleFilter[row.schedule] !== false);
-    if (walletStatusOptions.some((name) => walletStatusFilter[name] === false)) list = list.filter((row) => walletStatusFilter[row.walletStatus] !== false);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.leader, (counts.get(row.leader) ?? 0) + 1);
-    return leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: counts.get(name) ?? 0 }));
-  }, [searchedRows, walletTypeFilter, walletTypeOptions, depositFilter, depositOptions, withdrawalFilter, withdrawalOptions, scheduleFilter, scheduleOptions, walletStatusFilter, walletStatusOptions, leaderOptions]);
-
-  const walletTypeFilterOptions = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) list = list.filter((row) => leaderFilter[row.leader] !== false);
-    if (depositOptions.some((name) => depositFilter[name] === false)) list = list.filter((row) => depositFilter[row.deposit] !== false);
-    if (withdrawalOptions.some((name) => withdrawalFilter[name] === false)) list = list.filter((row) => withdrawalFilter[row.withdrawal] !== false);
-    if (scheduleOptions.some((name) => scheduleFilter[name] === false)) list = list.filter((row) => scheduleFilter[row.schedule] !== false);
-    if (walletStatusOptions.some((name) => walletStatusFilter[name] === false)) list = list.filter((row) => walletStatusFilter[row.walletStatus] !== false);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.walletType, (counts.get(row.walletType) ?? 0) + 1);
-    return walletTypeOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [searchedRows, leaderFilter, leaderOptions, depositFilter, depositOptions, withdrawalFilter, withdrawalOptions, scheduleFilter, scheduleOptions, walletStatusFilter, walletStatusOptions, walletTypeOptions]);
-
-  const depositFilterOptions = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) list = list.filter((row) => leaderFilter[row.leader] !== false);
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) list = list.filter((row) => walletTypeFilter[row.walletType] !== false);
-    if (withdrawalOptions.some((name) => withdrawalFilter[name] === false)) list = list.filter((row) => withdrawalFilter[row.withdrawal] !== false);
-    if (scheduleOptions.some((name) => scheduleFilter[name] === false)) list = list.filter((row) => scheduleFilter[row.schedule] !== false);
-    if (walletStatusOptions.some((name) => walletStatusFilter[name] === false)) list = list.filter((row) => walletStatusFilter[row.walletStatus] !== false);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.deposit, (counts.get(row.deposit) ?? 0) + 1);
-    return depositOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [searchedRows, leaderFilter, leaderOptions, walletTypeFilter, walletTypeOptions, withdrawalFilter, withdrawalOptions, scheduleFilter, scheduleOptions, walletStatusFilter, walletStatusOptions, depositOptions]);
-
-  const withdrawalFilterOptions = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) list = list.filter((row) => leaderFilter[row.leader] !== false);
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) list = list.filter((row) => walletTypeFilter[row.walletType] !== false);
-    if (depositOptions.some((name) => depositFilter[name] === false)) list = list.filter((row) => depositFilter[row.deposit] !== false);
-    if (scheduleOptions.some((name) => scheduleFilter[name] === false)) list = list.filter((row) => scheduleFilter[row.schedule] !== false);
-    if (walletStatusOptions.some((name) => walletStatusFilter[name] === false)) list = list.filter((row) => walletStatusFilter[row.walletStatus] !== false);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.withdrawal, (counts.get(row.withdrawal) ?? 0) + 1);
-    return withdrawalOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [searchedRows, leaderFilter, leaderOptions, walletTypeFilter, walletTypeOptions, depositFilter, depositOptions, scheduleFilter, scheduleOptions, walletStatusFilter, walletStatusOptions, withdrawalOptions]);
-
-  const scheduleFilterOptions = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) list = list.filter((row) => leaderFilter[row.leader] !== false);
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) list = list.filter((row) => walletTypeFilter[row.walletType] !== false);
-    if (depositOptions.some((name) => depositFilter[name] === false)) list = list.filter((row) => depositFilter[row.deposit] !== false);
-    if (withdrawalOptions.some((name) => withdrawalFilter[name] === false)) list = list.filter((row) => withdrawalFilter[row.withdrawal] !== false);
-    if (walletStatusOptions.some((name) => walletStatusFilter[name] === false)) list = list.filter((row) => walletStatusFilter[row.walletStatus] !== false);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.schedule, (counts.get(row.schedule) ?? 0) + 1);
-    return scheduleOptions.map((name) => ({ value: name, label: SCHEDULE_FILTER_LABEL[name], count: counts.get(name) ?? 0 }));
-  }, [searchedRows, leaderFilter, leaderOptions, walletTypeFilter, walletTypeOptions, depositFilter, depositOptions, withdrawalFilter, withdrawalOptions, walletStatusFilter, walletStatusOptions, scheduleOptions]);
-
-  const walletStatusFilterOptions = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) list = list.filter((row) => leaderFilter[row.leader] !== false);
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) list = list.filter((row) => walletTypeFilter[row.walletType] !== false);
-    if (depositOptions.some((name) => depositFilter[name] === false)) list = list.filter((row) => depositFilter[row.deposit] !== false);
-    if (withdrawalOptions.some((name) => withdrawalFilter[name] === false)) list = list.filter((row) => withdrawalFilter[row.withdrawal] !== false);
-    if (scheduleOptions.some((name) => scheduleFilter[name] === false)) list = list.filter((row) => scheduleFilter[row.schedule] !== false);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.walletStatus, (counts.get(row.walletStatus) ?? 0) + 1);
-    return walletStatusOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [searchedRows, leaderFilter, leaderOptions, walletTypeFilter, walletTypeOptions, depositFilter, depositOptions, withdrawalFilter, withdrawalOptions, scheduleFilter, scheduleOptions, walletStatusOptions]);
-
-  const filteredRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) list = list.filter((row) => leaderFilter[row.leader] !== false);
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) list = list.filter((row) => walletTypeFilter[row.walletType] !== false);
-    if (depositOptions.some((name) => depositFilter[name] === false)) list = list.filter((row) => depositFilter[row.deposit] !== false);
-    if (withdrawalOptions.some((name) => withdrawalFilter[name] === false)) list = list.filter((row) => withdrawalFilter[row.withdrawal] !== false);
-    if (scheduleOptions.some((name) => scheduleFilter[name] === false)) list = list.filter((row) => scheduleFilter[row.schedule] !== false);
-    if (walletStatusOptions.some((name) => walletStatusFilter[name] === false)) list = list.filter((row) => walletStatusFilter[row.walletStatus] !== false);
-    return list;
-  }, [searchedRows, leaderFilter, leaderOptions, walletTypeFilter, walletTypeOptions, depositFilter, depositOptions, withdrawalFilter, withdrawalOptions, scheduleFilter, scheduleOptions, walletStatusFilter, walletStatusOptions]);
-
-  const sortedRows = useMemo(() => {
-    const list = [...filteredRows];
-    // Default (initial-load) arrangement — active/open statuses on top,
-    // Wallet With Issue/Disable/Disconnected/Account Problem grouped at
-    // the bottom, each group sorted alphabetically by Shop Name — per
-    // explicit instruction. Only applies until the user clicks any sort
-    // header for the first time; from then on the normal per-column sort
-    // below takes over permanently for this session.
-    if (!hasUserSorted) {
-      const normalRows = list.filter((row) => !WALLET_STATUS_DEFAULT_PROBLEM_GROUP.has(row.walletStatus));
-      const problemRows = list.filter((row) => WALLET_STATUS_DEFAULT_PROBLEM_GROUP.has(row.walletStatus));
-      const byShopName = (a: WalletStatusRow, b: WalletStatusRow) => a.shopName.toLowerCase().localeCompare(b.shopName.toLowerCase());
-      normalRows.sort(byShopName);
-      problemRows.sort(byShopName);
-      return [...normalRows, ...problemRows];
-    }
-    list.sort((a, b) => {
-      // Remarks sorts by string, but per spec, rows with no remark always
-      // sort to the end regardless of asc/desc direction — handled as its
-      // own branch since it doesn't fit the generic reverse-on-desc rule
-      // every other column below follows.
-      if (sortColumn === 'remarks') {
-        const aEmpty = a.remark.trim() === '';
-        const bEmpty = b.remark.trim() === '';
-        if (aEmpty && bEmpty) return 0;
-        if (aEmpty) return 1;
-        if (bEmpty) return -1;
-        const comparison = a.remark.toLowerCase().localeCompare(b.remark.toLowerCase());
-        return sortDirection === 'asc' ? comparison : -comparison;
-      }
-      const getValue = (row: WalletStatusRow, column: ColumnKey) => {
-        switch (column) {
-          case 'shopName': return row.shopName.toLowerCase();
-          case 'walletType': return row.walletType.toLowerCase();
-          case 'leader': return row.leader.toLowerCase();
-          case 'balanceLimit': return row.dailyLimit;
-          case 'availableLimit': return row.availableLimit;
-          case 'sdp': return row.sdpAllocation ?? -Infinity;
-          case 'deposit': return row.deposit;
-          case 'withdrawal': return row.withdrawal;
-          case 'schedule': return SCHEDULE_RANK[row.schedule];
-          case 'walletStatus': return WALLET_STATUS_RANK[row.walletStatus];
-          default: return row.availableLimit;
-        }
-      };
-      const valueA = getValue(a, sortColumn);
-      const valueB = getValue(b, sortColumn);
-      if (typeof valueA === 'string' || typeof valueB === 'string') {
-        const comparison = String(valueA).localeCompare(String(valueB), undefined, { sensitivity: 'base' });
-        return sortDirection === 'asc' ? comparison : -comparison;
-      }
-      const comparison = Number(valueA) - Number(valueB);
-      return sortDirection === 'asc' ? comparison : -comparison;
-    });
-    return list;
-  }, [filteredRows, sortColumn, sortDirection, hasUserSorted]);
-
-  const totalPages = Math.max(1, Math.ceil(sortedRows.length / rowsPerPage));
-  const currentPage = Math.min(page, totalPages);
+  const totalRecords = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalRecords / rowsPerPage));
+  const currentPage = Math.min(data?.page ?? page, totalPages);
   const startIndex = (currentPage - 1) * rowsPerPage;
-  const pagedRows = sortedRows.slice(startIndex, startIndex + rowsPerPage);
+  const pagedRows = useMemo(() => data?.rows ?? [], [data]);
 
   // Selection only ever acts on the CURRENT PAGE's rows, not the full
   // filtered dataset — same convention as Top Up/Settlement's own "select
@@ -1785,27 +1345,26 @@ export default function WalletStatus() {
   const selectedOnPageCount = pageRowIds.filter((id) => selectedIds.has(id)).length;
   const allOnPageSelected = pageRowIds.length > 0 && selectedOnPageCount === pageRowIds.length;
 
-  const toggleRowSelection = useCallback((id: number) => {
+  const toggleRowSelection = useCallback((row: WalletStatusRow) => {
     setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id); else next.add(id);
+      const next = new Map(current);
+      if (next.has(row._id)) next.delete(row._id); else next.set(row._id, row);
       return next;
     });
   }, []);
 
   const toggleSelectAllOnPage = useCallback(() => {
     setSelectedIds((current) => {
-      const onPageSelectedCount = pageRowIds.filter((id) => current.has(id)).length;
-      if (pageRowIds.length > 0 && onPageSelectedCount === pageRowIds.length) {
-        const next = new Set(current);
-        pageRowIds.forEach((id) => next.delete(id));
+      const onPageSelectedCount = pagedRows.filter((row) => current.has(row._id)).length;
+      const next = new Map(current);
+      if (pagedRows.length > 0 && onPageSelectedCount === pagedRows.length) {
+        pagedRows.forEach((row) => next.delete(row._id));
         return next;
       }
-      const next = new Set(current);
-      pageRowIds.forEach((id) => next.add(id));
+      pagedRows.forEach((row) => next.set(row._id, row));
       return next;
     });
-  }, [pageRowIds]);
+  }, [pagedRows]);
 
   const visibleColumns = useMemo(() => (mounted ? columnDefs : []).filter((col) => col.visible), [columnDefs, mounted]);
 
@@ -1853,7 +1412,22 @@ export default function WalletStatus() {
     return scaled;
   }, [colWidthsPx, visibleColumns, containerWidth]);
 
-  const handleExport = useCallback((rowsOverride?: WalletStatusRow[]) => {
+  // Every row matching the current search + filters, in the current sort —
+  // fetched only when Export is pressed (the page holds one page of rows).
+  const fetchMatchingRows = useCallback(async (): Promise<WalletStatusRow[] | null> => {
+    try {
+      const params = new URLSearchParams(queryKey);
+      params.set('export', '1');
+      const res = await fetch(`/api/v2/wallet-status/table?product=cashout&${params.toString()}`);
+      await assertAllOk([res]);
+      return ((await res.json()) as { rows: WalletStatusRow[] }).rows;
+    } catch {
+      window.alert('Export failed. Please try again.');
+      return null;
+    }
+  }, [queryKey]);
+
+  const handleExport = useCallback((exportRows: WalletStatusRow[]) => {
     const getExportValue = (row: WalletStatusRow, key: ColumnKey) => {
       switch (key) {
         case 'shopName': return row.shopName;
@@ -1878,14 +1452,14 @@ export default function WalletStatus() {
     // always appended to the export regardless of column-visibility
     // toggles.
     const headers = [...exportColumns.map((col) => col.label), 'Main Reason', 'Closure Type', 'Affected Services', 'Minimum Amount Can Take'];
-    const data = (rowsOverride ?? sortedRows).map((row) => [
+    const sheetRows = exportRows.map((row) => [
       ...exportColumns.map((col) => getExportValue(row, col.key)),
       row.mainReason || undefined,
       row.closureType || undefined,
       row.affectedServices.length > 0 ? row.affectedServices.join(', ') : undefined,
       row.minimumAmountCanTake ?? undefined,
     ]);
-    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...sheetRows]);
     worksheet['!cols'] = headers.map(() => ({ wch: 18 }));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Wallet Status');
@@ -1893,11 +1467,14 @@ export default function WalletStatus() {
     const datePart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const timePart = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
     XLSX.writeFile(workbook, `WALLET_STATUS_${datePart}_${timePart}.xlsx`);
-  }, [sortedRows, visibleColumns]);
+  }, [visibleColumns]);
 
   const handleExportSelected = useCallback(() => {
-    handleExport(sortedRows.filter((row) => selectedIds.has(row._id)));
-  }, [handleExport, sortedRows, selectedIds]);
+    // Selected rows that match the current search + filters, in the current sort (as before).
+    void fetchMatchingRows().then((matching) => {
+      if (matching) handleExport(matching.filter((row) => selectedIds.get(row._id)?.key === row.key));
+    });
+  }, [fetchMatchingRows, handleExport, selectedIds]);
 
   // Bulk Edit's real persistence path — mirrors saveRow's own POST calls but
   // batched server-side (see /api/wallet-status/bulk-update +
@@ -1905,9 +1482,6 @@ export default function WalletStatus() {
   // selected shop per field — see handleModalSaveBulk above, which now
   // handles this via the same unified WalletSettingsModal (bulk mode).
 
-  useEffect(() => {
-    if (page !== currentPage) setPage(currentPage);
-  }, [page, currentPage]);
 
   // Success toast — top right, 2s, per spec.
   useEffect(() => {
@@ -2110,7 +1684,7 @@ export default function WalletStatus() {
                 Its own border-b (inside the component) is what visually
                 separates it from the toolbar/table below, matching the
                 border-b the toolbar row itself already uses. */}
-            <WalletLimitUsedPanel rows={rows} loading={loading} />
+            <WalletLimitUsedPanel groups={data?.limitGroups ?? EMPTY_LIMIT_GROUPS} loading={loading} />
             {saveError && (
               <div className="mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-500/10 dark:text-rose-400">
                 {saveError}
@@ -2273,7 +1847,7 @@ export default function WalletStatus() {
                     count={selectedIds.size}
                     onBulkEdit={() => setBulkEditOpen(true)}
                     onExportSelected={handleExportSelected}
-                    onClearSelection={() => setSelectedIds(new Set())}
+                    onClearSelection={() => setSelectedIds(new Map())}
                   />
                 </div>
               )}
@@ -2282,7 +1856,7 @@ export default function WalletStatus() {
                 {loading && <div className="h-8 w-8 shrink-0 dt-skeleton rounded-[10px] xl:w-[74px]" />}
                 {!loading && (
                   <div className="relative">
-                    <button type="button" ref={exportButtonRef} onClick={() => handleExport()} aria-label="Export to Excel" {...exportTooltip.handlers} className={ICON_BUTTON}>
+                    <button type="button" ref={exportButtonRef} onClick={() => { void fetchMatchingRows().then((matching) => { if (matching) handleExport(matching); }); }} aria-label="Export to Excel" {...exportTooltip.handlers} className={ICON_BUTTON}>
                       <Download size={13} />
                       <span className="hidden xl:inline">Export</span>
                     </button>
@@ -2324,7 +1898,7 @@ export default function WalletStatus() {
               {/* Overlay, not in-flow — centers on this outer (bounded,
                   non-scrolling) container instead of the table's own
                   horizontally-scrollable content width. */}
-              {loading && <TableLoadingSpinner overlay />}
+              {(loading || pageLoading) && <TableLoadingSpinner overlay />}
               <div ref={tableScrollRef} className="dt-scroll h-full overflow-y-auto overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className={`sticky top-0 z-[50] bg-[#FAFAFB] dark:bg-[#0E1119] border-b border-[#E2E8F0] dark:border-[#262B38] transition-shadow duration-150 ease-out ${isScrolled ? 'shadow-[0_2px_4px_rgba(15,23,42,0.1)] dark:shadow-[0_2px_4px_rgba(0,0,0,0.35)]' : ''}`}>
@@ -2433,7 +2007,7 @@ export default function WalletStatus() {
                             type="checkbox"
                             aria-label={`Select ${row.shopName}`}
                             checked={selectedIds.has(row._id)}
-                            onChange={() => toggleRowSelection(row._id)}
+                            onChange={() => toggleRowSelection(row)}
                             className="h-[11px] w-[11px] cursor-pointer"
                           />
                         </td>
@@ -2489,7 +2063,7 @@ export default function WalletStatus() {
                           type="checkbox"
                           aria-label={`Select ${row.shopName}`}
                           checked={isSelected}
-                          onChange={() => toggleRowSelection(row._id)}
+                          onChange={() => toggleRowSelection(row)}
                           className="absolute right-3.5 top-3.5 h-3.5 w-3.5 cursor-pointer"
                         />
                         {showLeader && (
@@ -2597,9 +2171,9 @@ export default function WalletStatus() {
             {!loading && (
               <CompactTableFooter
                 recordCountText={
-                  sortedRows.length === 0
+                  totalRecords === 0
                     ? 'Showing 0 of 0 Shops'
-                    : `Showing ${startIndex + 1}–${Math.min(startIndex + rowsPerPage, sortedRows.length)} of ${sortedRows.length} Shops`
+                    : `Showing ${startIndex + 1}–${Math.min(startIndex + rowsPerPage, totalRecords)} of ${totalRecords} Shops`
                 }
                 currentPage={currentPage}
                 totalPages={totalPages}
@@ -2607,7 +2181,7 @@ export default function WalletStatus() {
                 pageSize={rowsPerPage}
                 pageSizeOptions={PAGE_SIZE_OPTIONS}
                 onPageSizeChange={handlePageSizeChange}
-                totalRecords={sortedRows.length}
+                totalRecords={totalRecords}
                 variant="premium"
               />
             )}
