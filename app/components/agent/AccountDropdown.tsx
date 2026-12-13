@@ -4,21 +4,25 @@
 // and behavior as the notifications dropdown). Content is the design's
 // Account view: profile, Settings (Language EN/বাংলা shared with New
 // ticket, Dark mode, Notifications placeholder, Change password → the
-// existing /change-password page), Help (Contact support placeholder, App
-// version from package.json) and Log out with a confirm.
-import { useEffect, useState } from 'react';
+// existing /change-password page), Help (App version: the installed Notes
+// app's version from its User-Agent "NotesApp/<x.y.z>"; in a browser the
+// site's version from package.json) and Log out with a confirm.
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from '@/app/lib/auth/useSession';
-import { useAgent } from './AgentShell';
 import { useAgentMeta } from './AgentMeta';
 import { I, Svg } from './icons';
 import { setLang, useI18n } from './i18n';
 import { applyAgentTheme, useAgentTheme } from './theme';
 
+const noSubscribe = () => () => {};
+const notesAppVersion = () => /\bNotesApp\/(\d+(?:\.\d+){0,3})/.exec(navigator.userAgent)?.[1] ?? null;
+
 export default function AccountDropdown({ open, onClose }: { open: boolean; onClose: (then?: () => void) => void }) {
   const { g, lang } = useI18n();
-  const { toast } = useAgent();
-  const { version } = useAgentMeta();
+  const { version: siteVersion } = useAgentMeta();
+  const appVersion = useSyncExternalStore(noSubscribe, notesAppVersion, () => null);
+  const version = appVersion ?? siteVersion;
   const router = useRouter();
   const session = useSession();
   const theme = useAgentTheme();
@@ -94,11 +98,6 @@ export default function AccountDropdown({ open, onClose }: { open: boolean; onCl
 
           <div className="grp-lbl">{g('help')}</div>
           <div className="grp">
-            <button className="row tap" onClick={() => toast(g('comingSoon'))}>
-              <Svg inner={I.headset} size={19} sw={1.9} join />
-              <span className="rl">{g('support')}</span>
-              {chev}
-            </button>
             <div className="row">
               <Svg inner={I.info} size={19} sw={1.9} join />
               <span className="rl">{g('appVersion')}</span>

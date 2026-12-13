@@ -1,5 +1,7 @@
 package com.quicknotes.app;
 
+import android.animation.ArgbEvaluator;
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -11,6 +13,8 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.animation.PathInterpolator;
 import android.provider.MediaStore;
 import android.view.View;
 import android.view.Window;
@@ -59,6 +63,12 @@ public class MainActivity extends Activity {
 
     /** The page's colour at the bottom edge (from the bars sampling): the attach sheet matches it. */
     private int pageBottom = Color.WHITE;
+    // Bars as last applied ([status, navigation, page background]) — the start
+    // point of a theme fade (animateBars).
+    private int[] shownBars = {Color.WHITE, Color.WHITE, Color.WHITE};
+    private ValueAnimator barAnim;
+    // While a theme fade runs, the page-sampling path stays out of its way.
+    private long barsAnimUntil;
 
     private Downloads downloads;
     private ValueCallback<Uri[]> fileCallback;
@@ -246,6 +256,7 @@ public class MainActivity extends Activity {
 
     private void sampleBarsNow() {
         if (web == null || holdForLogin || offline.getVisibility() == View.VISIBLE) return;
+        if (SystemClock.uptimeMillis() < barsAnimUntil) return; // a theme fade owns the bars
         web.evaluateJavascript(BARS_JS, value -> {
             int[] c = parseBars(value);
             if (c == null) return;
@@ -271,6 +282,53 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Theme switch (1.0.4): the page hands over its new edge colours at the
+     * moment it starts its own crossfade (app/components/agent/theme.ts), and
+     * the bars fade over the same time with the same CSS "ease" curve, so the
+     * whole screen changes together instead of the bars snapping in a beat
+     * late. Light/dark bar icons flip half-way (applyBars per frame).
+     */
+    private void animateBars(int[] to, long ms) {
+        if (barAnim != null) barAnim.cancel();
+        if (web != null) {
+            web.removeCallbacks(sampleBars);
+            web.removeCallbacks(sampleBarsLate);
+        }
+        if (ms <= 0 || !ValueAnimator.areAnimatorsEnabled()) {
+            barsAnimUntil = 0;
+            applyBars(to);
+            rememberBarColors(to);
+            return;
+        }
+        final int[] from = shownBars.clone();
+        final ArgbEvaluator ev = new ArgbEvaluator();
+        barsAnimUntil = SystemClock.uptimeMillis() + ms + 50;
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(ms);
+        a.setInterpolator(new PathInterpolator(0.25f, 0.1f, 0.25f, 1f)); // CSS "ease"
+        a.addUpdateListener(v -> {
+            float f = (float) v.getAnimatedValue();
+            applyBars(new int[] {
+                (int) ev.evaluate(f, from[0], to[0]),
+                (int) ev.evaluate(f, from[1], to[1]),
+                (int) ev.evaluate(f, from[2], to[2]),
+            });
+        });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            private boolean cancelled;
+            @Override public void onAnimationCancel(android.animation.Animator x) { cancelled = true; }
+            @Override public void onAnimationEnd(android.animation.Animator x) {
+                if (cancelled) return;
+                barsAnimUntil = 0;
+                applyBars(to);
+                rememberBarColors(to);
+            }
+        });
+        barAnim = a;
+        a.start();
+    }
+
     /** [status bar, navigation bar, background behind the page]. */
     @SuppressWarnings("deprecation")
     private void applyBars(int[] c) {
@@ -282,6 +340,7 @@ public class MainActivity extends Activity {
             w.setNavigationBarContrastEnforced(false);
         }
         pageBottom = c[1];
+        shownBars = new int[] {c[0], c[1], c[2]};
         root.setBackgroundColor(c[2]);
         web.setBackgroundColor(c[2]);
         boolean lightTop = BarColors.isLight(c[0]);
@@ -439,6 +498,25 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void barsChanged() {
             runOnUiThread(MainActivity.this::sampleBarsSoon);
+        }
+
+        // 1.0.4: the page's theme switch — its new top / bottom / body colours
+        // (CSS colour strings) and its crossfade length. The bars fade with it.
+        @JavascriptInterface
+        public void themeBars(String top, String bottom, String body, int durationMs) {
+            Integer bg = BarColors.parse(body);
+            Integer t = BarColors.parse(top);
+            Integer b = BarColors.parse(bottom);
+            if (bg == null) bg = t != null ? t : b;
+            if (bg == null) return;
+            final int[] to = {t != null ? t : bg, b != null ? b : bg, bg};
+            final long ms = Math.max(0, Math.min(durationMs, 1000));
+            runOnUiThread(() -> {
+                String current = web.getUrl();
+                Uri u = current == null ? null : Uri.parse(current);
+                if (u == null || !BuildConfig.SITE_SCHEME.equalsIgnoreCase(u.getScheme()) || !isOwnHost(u)) return;
+                animateBars(to, ms);
+            });
         }
     }
 
