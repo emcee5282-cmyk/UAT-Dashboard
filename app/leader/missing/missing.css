@@ -92,8 +92,8 @@
 .agent-app .ms-btn:focus-visible,.agent-app .ms-tab:focus-visible,.agent-app .ms-opt:has(input:focus-visible){outline:2px solid var(--brand);outline-offset:2px}
 .agent-app .ms-ans{font-size:12.5px;font-weight:600;display:inline-flex;gap:6px;align-items:center;border-radius:10px;padding:6px 10px}
 .agent-app .a-ok{background:var(--t-green);color:var(--tx-green)}
-.agent-app .a-no{background:var(--t-red);color:var(--tx-red)}
-.agent-app .a-nr{background:var(--t-amber);color:var(--tx-amber)}
+.agent-app .a-no{background:var(--t-amber);color:var(--tx-amber)}
+.agent-app .a-nr{background:var(--t-red);color:var(--tx-red)}
 .agent-app .ms-more{height:1px}
 /* live "N new cases" banner (sticky header) */
 .agent-app .ms-new{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:8px;min-height:36px;padding:6px 12px;border:0;border-radius:10px;background:var(--brand);color:#fff;font-size:13px;font-weight:600;cursor:pointer;animation:ms-up .2s ease-out}
@@ -113,7 +113,7 @@
 .agent-app .ms-kv dt{color:var(--muted)}
 .agent-app .ms-kv dd{margin:0;font-weight:600;text-align:right;justify-self:end;min-width:0}
 .agent-app .ms-kv dd.ok{color:var(--tx-green)}
-.agent-app .ms-kv dd.no{color:var(--tx-red)}
+.agent-app .ms-kv dd.no{color:var(--tx-amber)}
 .agent-app .ms-kv .ms-refv{justify-content:flex-end}
 .agent-app .ms-kv .ms-rmk{grid-column:1/-1;justify-self:stretch;text-align:left;font-weight:500;background:var(--fill);border-radius:12px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .agent-app .ms-foot.one{grid-template-columns:1fr}
