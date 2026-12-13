@@ -25,6 +25,7 @@ import type { MissingPinStatus } from '@/app/lib/missingPin';
 import MissingPin from './MissingPin';
 import SlipViewer from './SlipViewer';
 import { useMissingT, type MsKey } from './missingI18n';
+import { shakeInvalid } from '@/app/components/agent/shakeInvalid';
 
 const LIMIT = MISSING_ANSWER_WINDOW_MS; // answer window, counted from when the case was posted
 const MIN = 60000;
@@ -955,6 +956,9 @@ function DialogBody({
   const [remark, setRemark] = useState('');
   const [reason, setReason] = useState<number | null>(null);
   const [fix, setFix] = useState('');
+  // Not Received: red outline + shake on what is still missing, only after a
+  // Submit tap (shakeInvalid.ts). Picking another reason clears it.
+  const [showErr, setShowErr] = useState(false);
   // Submit waits for the server; a second tap can't send it twice.
   const [busy, setBusy] = useState(false);
   const send = (a: Omit<Answer, 'at' | 'by'>) => {
@@ -1101,17 +1105,22 @@ function DialogBody({
       className="ms-sh"
       onSubmit={(e) => {
         e.preventDefault();
-        if (reason === null || missingInput) return;
+        if (busy) return;
+        if (reason === null || missingInput) {
+          setShowErr(true);
+          shakeInvalid(e.currentTarget);
+          return;
+        }
         send({ status: 'not', reason: REASONS[reason][0], fix: need === 'ref' ? fix.trim() : '', remark: need === 'txt' ? fix.trim() : '' });
       }}
     >
       {hd(m('notReceived'))}
       {tx}
-      <span className="ms-lbl" id="ms-rs-l">
+      <span className={`ms-lbl${showErr && reason === null ? ' err-l' : ''}`} id="ms-rs-l">
         {m('selectReason')}
         <span className="req" aria-hidden="true">*</span>
       </span>
-      <div className="ms-opts" role="radiogroup" aria-labelledby="ms-rs-l" aria-required="true">
+      <div className={`ms-opts${showErr && reason === null ? ' err' : ''}`} role="radiogroup" aria-labelledby="ms-rs-l" aria-required="true">
         {REASONS.map(([r], i) => (
           <label key={r} className="ms-opt">
             <input
@@ -1121,6 +1130,7 @@ function DialogBody({
               onChange={() => {
                 setReason(i);
                 setFix('');
+                setShowErr(false);
               }}
             />
             {reasonLabel(r)}
@@ -1129,27 +1139,27 @@ function DialogBody({
       </div>
       {need === 'ref' && (
         <>
-          <label className="ms-lbl" htmlFor="ms-fx">
+          <label className={`ms-lbl${showErr && missingInput ? ' err-l' : ''}`} htmlFor="ms-fx">
             {m('correctRef')}
             <span className="req" aria-hidden="true">*</span>
           </label>
-          <input id="ms-fx" aria-required="true" className="ms-in" autoComplete="off" placeholder={m('correctRef')} value={fix} onChange={(e) => setFix(e.target.value)} />
+          <input id="ms-fx" aria-required="true" className={`ms-in${showErr && missingInput ? ' err' : ''}`} autoComplete="off" placeholder={m('correctRef')} value={fix} onChange={(e) => setFix(e.target.value)} />
         </>
       )}
       {need === 'txt' && (
         <>
-          <label className="ms-lbl" htmlFor="ms-fx">
+          <label className={`ms-lbl${showErr && missingInput ? ' err-l' : ''}`} htmlFor="ms-fx">
             {m('remark')}
             <span className="req" aria-hidden="true">*</span>
           </label>
-          <textarea id="ms-fx" aria-required="true" className="ms-in" maxLength={MISSING_TEXT_MAX} placeholder={m('typeRemark')} value={fix} onChange={(e) => setFix(e.target.value)} />
+          <textarea id="ms-fx" aria-required="true" className={`ms-in${showErr && missingInput ? ' err' : ''}`} maxLength={MISSING_TEXT_MAX} placeholder={m('typeRemark')} value={fix} onChange={(e) => setFix(e.target.value)} />
         </>
       )}
       <div className="ms-foot">
         <button type="button" className="ms-btn" onClick={onClose}>
           {m('cancel')}
         </button>
-        <button type="submit" className="ms-btn sub" disabled={busy || reason === null || missingInput}>
+        <button type="submit" className={`ms-btn sub${reason === null || missingInput ? ' off' : ''}`} aria-disabled={reason === null || missingInput} disabled={busy}>
           {m('submit')}
         </button>
       </div>

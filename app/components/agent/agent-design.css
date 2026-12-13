@@ -156,6 +156,15 @@
 .agent-app .shop .cols b.wd{color:var(--tx-red)}
 .agent-app .empty{padding:32px 16px;text-align:center;color:var(--faint);font-size:13px}
 .agent-app .chip-row{display:flex;align-items:center;gap:6px;margin-top:12px}
+/* Balance: search + Status + Export on one row, styled like Missing's (.ms-sr / .ms-dd / .ms-ex). */
+.agent-app .bal-sr{display:flex;gap:8px;align-items:center;margin-top:12px;min-width:0}
+.agent-app .bal-sr .tk-search{flex:1 1 0;min-width:0;margin-top:0;border-radius:999px}
+.agent-app .bal-sr .tk-search input{width:0;min-width:0}
+.agent-app .bal-tools{display:flex;gap:6px;flex:none}
+.agent-app .bal-tools .dd-btn{height:42px;padding:0 12px;gap:4px;border-radius:10px;border-color:var(--line);color:var(--muted);font-size:13.5px}
+.agent-app .bal-tools .dd.open .dd-btn{border-color:var(--ink);color:var(--ink)}
+.agent-app .bal-tools .dd-btn.on{background:var(--brand-soft);border-color:transparent;color:var(--brand);font-weight:600}
+.agent-app .bal-tools .exp-btn{width:42px;padding:0}
 .agent-app .chip-row .chips{margin-top:0;flex:1;min-width:0}
 .agent-app .pill.dis{background:var(--fill-2);color:#5F6672}
 .agent-app .dd{position:relative;flex:none}
@@ -295,7 +304,12 @@
 .agent-app .nt-foot{flex:none;padding:10px 16px calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid var(--line);background:var(--surface)}
 .agent-app .submit{width:100%;height:50px;border:0;border-radius:14px;font:700 15px var(--ag-ff);color:#fff;
     background:linear-gradient(135deg,var(--brand),var(--brand-2));box-shadow:0 10px 20px -10px rgba(91,75,245,.8);transition:.15s}
-.agent-app .submit:disabled{background:var(--fill);color:#9AA1AC;box-shadow:none}
+.agent-app .submit:disabled,.agent-app .submit.off{background:var(--fill);color:#9AA1AC;box-shadow:none}
+.agent-app .submit.off:active{transform:none}
+/* Required field left empty after a Submit tap (shakeInvalid.ts): red label + outline. */
+.agent-app .field.err > .f-lbl > span:first-child{color:var(--tx-red)}
+.agent-app .field.err .o,.agent-app .field.err .pk-in,.agent-app .field.err textarea.ta,.agent-app .field.err .inp,.agent-app .tpl.err{border-color:var(--tx-red)}
+.agent-app .field.err .seg,.agent-app .types.err{box-shadow:0 0 0 1.5px var(--tx-red);border-radius:12px}
 .agent-app .submit:not(:disabled):active{transform:scale(.98)}
 .agent-app .toast{position:fixed;left:50%;bottom:calc(var(--nav-h) + env(safe-area-inset-bottom) + 18px);transform:translate(-50%,20px);
     z-index:80;background:var(--ink);color:#fff;font-size:13px;font-weight:500;padding:10px 16px;border-radius:12px;
@@ -386,7 +400,7 @@
     --t-orange:rgba(234,88,12,.16); --t-purple:rgba(139,92,246,.18); --t-mark:rgba(250,204,21,.28);
     color-scheme:dark;}
 [data-theme="dark"] .agent-app .toast,[data-theme="dark"] .agent-app .pk-done{color:#0E1015}
-[data-theme="dark"] .agent-app .submit:disabled{color:#5B6270}
+[data-theme="dark"] .agent-app .submit:disabled,[data-theme="dark"] .agent-app .submit.off{color:#5B6270}
 [data-theme="dark"] .agent-app .dlg-bg,[data-theme="dark"] .agent-app .sheet-bg{background:rgba(0,0,0,.6)}
 [data-theme="dark"] .agent-app .pk-panel,[data-theme="dark"] .agent-app .dd-menu{background:#171A21}
 [data-theme="dark"] .agent-app .sugg button{background:#171A21}

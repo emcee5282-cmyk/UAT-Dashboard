@@ -17,6 +17,7 @@ import { agentWhen, type HoursStatus } from '@/app/lib/ticketHours';
 import ShopPicker, { type PickItem } from './ShopPicker';
 import { ISSUES, REPLACE_REASONS } from './ticketDisplay';
 import { concernNeedsDetails } from '@/app/lib/ticketPriorityClassifier';
+import { shakeInvalid } from './shakeInvalid';
 
 type Type = 'concern' | 'replace' | 'add';
 type Done = { id: number; rows: [string, React.ReactNode][] };
@@ -111,6 +112,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
   const idByCode = useMemo(() => new Map((shops ?? []).map((s) => [s.agentCode, s.id])), [shops]);
 
   function reset() {
+    setShowErr(false);
     setType(null);
     setPicked(false);
     setIssue(null);
@@ -174,6 +176,10 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // Red outline + shake on the required fields still empty — only after a
+  // Submit tap (app/components/agent/shakeInvalid.ts), cleared per field as
+  // soon as it is filled.
+  const [showErr, setShowErr] = useState(false);
   const limitNum = Number(limit.replace(/,/g, ''));
   const valid =
     type === 'concern'
@@ -184,6 +190,18 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
           ? limitNum > 0 && !!duration && count >= 1 && (count < TEMPLATE_FROM || !!shopsFile)
           : false;
   const needsTemplate = type === 'add' && (count >= TEMPLATE_FROM || !!shopsFile);
+  const missing: Record<string, boolean> = {
+    type: !type,
+    issue: type === 'concern' && !issue,
+    agents: type === 'concern' && agentPicks.length === 0,
+    details: type === 'concern' && concernNeedsDetails(issue) && details.trim() === '',
+    reason: type === 'replace' && !reason,
+    shops: type === 'replace' && shopPicks.length === 0,
+    limit: type === 'add' && !(limitNum > 0),
+    duration: type === 'add' && !duration,
+    file: type === 'add' && count >= TEMPLATE_FROM && !shopsFile,
+  };
+  const errCls = (k: string) => (showErr && missing[k] ? ' err' : '');
 
   // Template: filled in with this form's daily limit + duration.
   async function downloadTemplate() {
@@ -226,7 +244,12 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
   }
 
   async function submit() {
-    if (!valid || submitting || !type) return;
+    if (submitting) return;
+    if (!valid || !type) {
+      setShowErr(true);
+      shakeInvalid(bodyRef.current);
+      return;
+    }
     const body =
       type === 'concern'
         ? { title: 'agent_concern', issueType: issue, agentIds: agentPicks.map((c) => idByCode.get(c)), details: details.trim() || undefined }
@@ -340,6 +363,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
           }
           setType(k);
           setPicked(true);
+          setShowErr(false);
         }}
       >
         <span className="ti" style={{ background: bg, color }}>
@@ -377,7 +401,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
             <span>{t('whatType')}</span>
             <span className="req">*</span>
           </div>
-          <div className={`types${picked ? ' picked' : ''}`}>
+          <div className={`types${picked ? ' picked' : ''}${errCls('type')}`}>
             {/* One list (app/lib/agentTicketTypes.ts) — a type added there appears here. */}
             {AGENT_TICKET_TYPES.map((tt) => {
               const look = TYPE_LOOK[tt.code];
@@ -387,7 +411,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
 
           {type === 'concern' && (
             <section className="form">
-              <div className="field">
+              <div className={`field${errCls('issue')}`}>
                 <div className="f-lbl">
                   <span>{t('issueType')}</span>
                   <span className="req">*</span>
@@ -400,17 +424,17 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
                   ))}
                 </div>
               </div>
-              <div className="field">
+              <div className={`field${errCls('agents')}`}>
                 <div className="f-lbl">
                   <span>{t('agentIds')}</span>
                   <span className="req">*</span>
                 </div>
                 <ShopPicker items={items} picked={agentPicks} onChange={setAgentPicks} phKey="searchShop" closerRef={agentCloser} onToast={toast} />
               </div>
-              <div className="field">
+              <div className={`field${errCls('details')}`}>
                 <div className="f-lbl">
                   <span>{t('details')}</span>
-                  {/* Others, Clear Balance, Reduce Balance: details required */}
+                  {/* Others, Close Wallet, Clear Balance, Reduce Balance: details required */}
                   {detailsReq ? <span className="req">*</span> : <span className="opt-tag">{t('optional')}</span>}
                 </div>
                 <textarea className="ta" autoComplete="off" maxLength={500} placeholder={t('detailsPh')} value={details} onChange={(e) => setDetails(e.target.value)} />
@@ -423,7 +447,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
 
           {type === 'replace' && (
             <section className="form">
-              <div className="field">
+              <div className={`field${errCls('reason')}`}>
                 <div className="f-lbl">
                   <span>{t('reason')}</span>
                   <span className="req">*</span>
@@ -436,7 +460,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
                   ))}
                 </div>
               </div>
-              <div className="field">
+              <div className={`field${errCls('shops')}`}>
                 <div className="f-lbl">
                   <span>{t('shopsReplace')}</span>
                   <span className="req">*</span>
@@ -452,7 +476,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
                 <Svg inner={I.info} size={15} />
                 <span>{t('addNote')}</span>
               </div>
-              <div className="field">
+              <div className={`field${errCls('limit')}`}>
                 <div className="f-lbl">
                   <span>{t('dailyLimit')}</span>
                   <span className="req">*</span>
@@ -471,7 +495,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
                   />
                 </label>
               </div>
-              <div className="field">
+              <div className={`field${errCls('duration')}`}>
                 <div className="f-lbl">
                   <span>{t('duration')}</span>
                   <span className="req">*</span>
@@ -504,7 +528,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
               </div>
 
               {needsTemplate && (
-                <div className="tpl">
+                <div className={`tpl${errCls('file')}`}>
                   <div className="tpl-head">
                     <Svg inner={I.doc} size={18} />
                     <div>
@@ -550,7 +574,7 @@ export default function NewTicket({ open, onClosed, onViewTicket }: { open: bool
 
         <footer className="nt-foot">
           {needsTemplate && !shopsFile && <div className="nt-need">{t('tplNeed')}</div>}
-          <button className="submit" disabled={!valid || submitting} onClick={submit}>
+          <button className={`submit${valid ? '' : ' off'}`} aria-disabled={!valid} disabled={submitting} onClick={submit}>
             {t('submit')}
           </button>
         </footer>

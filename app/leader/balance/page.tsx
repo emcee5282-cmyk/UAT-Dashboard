@@ -148,10 +148,49 @@ export default function LeaderBalancePage() {
 
   const header = (
     <>
-      <label className="tk-search">
-        <Svg inner={I.search} sw={2.2} />
-        <input type="search" autoComplete="off" placeholder={g('search')} value={qInput} onChange={(e) => setQInput(e.target.value)} />
-      </label>
+      {/* Same placement as Missing: Status + Export beside the search bar. */}
+      <div className="bal-sr">
+        <label className="tk-search">
+          <Svg inner={I.search} sw={2.2} />
+          <input type="search" autoComplete="off" placeholder={g('search')} value={qInput} onChange={(e) => setQInput(e.target.value)} />
+        </label>
+        <div className="bal-tools">
+          <div className={`dd${ddOpen ? ' open' : ''}`}>
+            <button
+              className={`dd-btn${status !== 'all' ? ' on' : ''}`}
+              aria-haspopup="listbox"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (ddOpen) return closeDd();
+                setDdOpen(true);
+                pushLayer('dd', () => {
+                  setDdOpen(false);
+                  return true;
+                });
+              }}
+            >
+              <span>{status === 'all' ? g('status') : g(status)}</span>
+              <Svg inner={I.chevDown} size={12} sw={2.4} />
+            </button>
+            <div className="dd-menu" role="listbox">
+              {STATUSES.map((s) => (
+                <button
+                  key={s}
+                  className={`dd-opt${status === s ? ' active' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setStatus(s);
+                    closeDd();
+                  }}
+                >
+                  {g(s)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <ExportButton items={matched} line={line} disabled={!data} />
+        </div>
+      </div>
       <div className="chip-row">
         <div className="chips">
           {(
@@ -173,40 +212,6 @@ export default function LeaderBalancePage() {
             </button>
           ))}
         </div>
-        <div className={`dd${ddOpen ? ' open' : ''}`}>
-          <button
-            className={`dd-btn${status !== 'all' ? ' on' : ''}`}
-            aria-haspopup="listbox"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (ddOpen) return closeDd();
-              setDdOpen(true);
-              pushLayer('dd', () => {
-                setDdOpen(false);
-                return true;
-              });
-            }}
-          >
-            <span>{status === 'all' ? g('status') : g(status)}</span>
-            <Svg inner={I.chevDown} size={12} sw={2.4} />
-          </button>
-          <div className="dd-menu" role="listbox">
-            {STATUSES.map((s) => (
-              <button
-                key={s}
-                className={`dd-opt${status === s ? ' active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setStatus(s);
-                  closeDd();
-                }}
-              >
-                {g(s)}
-              </button>
-            ))}
-          </div>
-        </div>
-        <ExportButton items={matched} line={line} disabled={!data} />
       </div>
     </>
   );

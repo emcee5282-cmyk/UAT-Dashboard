@@ -8,9 +8,8 @@ export type TicketPriority = 'urgent' | 'moderate' | 'normal';
 // Agent concern issues that are urgent for staff.
 export const URGENT_CONCERN_ISSUES = ['Close Wallet', 'Clear Balance', 'Reduce Balance'] as const;
 
-// Agent concern issues whose Details box is required (Close Wallet is urgent
-// but its details stay optional).
-const DETAILS_REQUIRED_ISSUES: readonly string[] = ['Others', 'Clear Balance', 'Reduce Balance'];
+// Agent concern issues whose Details box is required (the reason).
+const DETAILS_REQUIRED_ISSUES: readonly string[] = ['Others', 'Close Wallet', 'Clear Balance', 'Reduce Balance'];
 
 export function isUrgentConcernIssue(issueType: string | null | undefined): boolean {
   return !!issueType && (URGENT_CONCERN_ISSUES as readonly string[]).includes(issueType);

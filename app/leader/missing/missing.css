@@ -147,7 +147,11 @@
 .agent-app .ms-note{font-size:13px;border-radius:12px;padding:10px 12px;margin:14px 0 0;background:var(--brand-soft);color:var(--ink)}
 .agent-app .ms-foot{display:grid;grid-template-columns:1fr 1.4fr;gap:8px;margin-top:14px}
 .agent-app .ms-btn.sub{background:var(--brand);color:#fff;border-color:transparent}
-.agent-app .ms-btn.sub:disabled{opacity:.4;cursor:not-allowed}
+.agent-app .ms-btn.sub:disabled,.agent-app .ms-btn.sub.off{opacity:.4}
+.agent-app .ms-btn.sub:disabled{cursor:not-allowed}
+/* Required answer left empty after a Submit tap (shakeInvalid.ts): red label + outline. */
+.agent-app .ms-lbl.err-l{color:var(--tx-red)}
+.agent-app .ms-opts.err .ms-opt,.agent-app .ms-in.err{border-color:var(--tx-red)}
 .agent-app .ms-pv{margin-top:12px;border-radius:14px;overflow:hidden;background:#0f172a;height:min(44dvh,380px);display:grid;place-items:center;position:relative}
 .agent-app .ms-play{width:60px;height:60px;border-radius:50%;background:rgb(255 255 255/.16);display:grid;place-items:center;color:#fff}
 .agent-app .ms-pb{position:absolute;left:14px;right:14px;bottom:14px;display:flex;gap:8px;align-items:center;color:#cbd5e1;font-size:11px}
