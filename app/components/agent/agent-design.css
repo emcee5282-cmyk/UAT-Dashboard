@@ -144,6 +144,10 @@
 .agent-app .pill{flex:none;font-size:11px;font-weight:500;padding:3px 9px;border-radius:999px;white-space:nowrap}
 .agent-app .pill.off{background:var(--t-red);color:var(--tx-red)}
 .agent-app .pill.on{background:var(--t-green);color:var(--tx-green)}
+.agent-app .shop .last-act{margin-top:6px;font-size:11px;color:var(--faint)}
+.agent-app .shop .last-act b{font-weight:500;color:var(--ink)}
+.agent-app .shop .last-act.amber b{color:var(--tx-amber,#b45309)}
+.agent-app .shop .last-act.red b{color:var(--tx-red)}
 .agent-app .shop .cols{display:grid;grid-template-columns:1fr 1fr 1fr;margin-top:10px}
 .agent-app .shop .cols div:last-child{text-align:right}
 .agent-app .shop .cols span{display:block;font-size:11px;color:var(--faint)}

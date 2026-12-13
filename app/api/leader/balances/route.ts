@@ -6,9 +6,10 @@
 // see another leader's shops. SDP, frozen amount and the other internal
 // columns are deliberately never sent.
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq, max } from 'drizzle-orm';
+import { and, eq, inArray, max } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { agents, importBatches } from '@/app/lib/db/schema';
+import { agents, importBatches, stagnantBalanceTracking } from '@/app/lib/db/schema';
+import { deriveLastActiveDate } from '@/app/lib/lastActiveLabel';
 import { toAgentShopStatus, type AgentShopStatus } from '@/app/lib/agentShopStatus';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { filterByScope, getAgentScope } from '@/app/lib/auth/agentScope';
@@ -29,6 +30,10 @@ type LeaderBalanceRow = {
   inside: number;
   agentWd: number;
   status: AgentShopStatus;
+  // Disconnected shops only: last day with a WD ('YYYY-MM-DD'), from the
+  // Stagnant tracking (latest Estimated Balance upload − no-WD streak).
+  // null = no record. Same source as the Discrepancy TG image's "Last active".
+  lastActive?: string | null;
 };
 
 const FIELDS = ['companyBalance', 'openingBalance', 'totalDp', 'totalWd', 'totalTopUp', 'totalSettlement'] as const;
@@ -69,6 +74,19 @@ export async function GET(request: NextRequest) {
       });
     }
   });
+  const disc = rows.filter((r) => r.status === 'disconnected');
+  if (disc.length > 0) {
+    const tracked = await getDb()
+      .select({
+        agentId: stagnantBalanceTracking.agentId,
+        streak: stagnantBalanceTracking.noDataStreakDays,
+        cutoff: stagnantBalanceTracking.lastCheckedCutoffDate,
+      })
+      .from(stagnantBalanceTracking)
+      .where(inArray(stagnantBalanceTracking.agentId, [...new Set(disc.map((r) => r.agentId))]));
+    const byId = new Map(tracked.map((t) => [t.agentId, deriveLastActiveDate(t.cutoff, t.streak)]));
+    for (const r of disc) r.lastActive = byId.get(r.agentId) ?? null;
+  }
   rows.sort((a, b) => b.companyBalance - a.companyBalance || a.agentCode.localeCompare(b.agentCode));
 
   const total = Object.fromEntries(FIELDS.map((f) => [f, rows.reduce((s, r) => s + (r[f] || 0), 0)])) as Record<(typeof FIELDS)[number], number>;

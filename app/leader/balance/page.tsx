@@ -19,6 +19,7 @@ import { I, Svg } from '@/app/components/agent/icons';
 import { useI18n } from '@/app/components/agent/i18n';
 import { popLayer, pushLayer } from '@/app/components/agent/backStack';
 import type { AgentShopStatus } from '@/app/lib/agentShopStatus';
+import { bdTodayYmd, formatLastActiveLabel } from '@/app/lib/lastActiveLabel';
 
 type Row = {
   agentId: number;
@@ -28,6 +29,7 @@ type Row = {
   inside: number;
   agentWd: number;
   status: AgentShopStatus;
+  lastActive?: string | null; // Disconnected only
 };
 type Data = { rows: Row[]; total: { companyBalance: number }; shopCount: number; lastUpdate: string | null };
 type Line = 'all' | 'cashout' | 'send';
@@ -333,6 +335,7 @@ const ShopRow = memo(function ShopRow({ s, no }: { s: Row; no: number }) {
           <span className="pill off">{g('disconnected')}</span>
         )}
       </div>
+      {s.status === 'disconnected' && s.lastActive !== undefined && <LastActive ymd={s.lastActive} />}
       <div className="cols">
         <div>
           <span>{g('company')}</span>
@@ -350,6 +353,19 @@ const ShopRow = memo(function ShopRow({ s, no }: { s: Row; no: number }) {
     </div>
   );
 });
+
+// Disconnected card: last day the shop had a WD. Words translated, the date
+// itself (e.g. "Mon, 8 Dec") is data and stays as is.
+function LastActive({ ymd }: { ymd: string | null }) {
+  const { g } = useI18n();
+  const { text, tone } = formatLastActiveLabel(ymd, bdTodayYmd());
+  const shown = text === 'Today' ? g('laToday') : text === 'Yesterday' ? g('laYesterday') : text === 'Never' ? g('laNever') : text;
+  return (
+    <div className={`last-act ${tone}`}>
+      {g('lastActive')}: <b>{shown}</b>
+    </div>
+  );
+}
 
 // Loading row after the last rendered row; reaching it appends the next 30.
 function Sentinel({ onReach }: { onReach: () => void }) {
