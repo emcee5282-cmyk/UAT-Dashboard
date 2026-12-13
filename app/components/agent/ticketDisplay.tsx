@@ -8,20 +8,27 @@ import type { G } from './i18n';
 import type { TicketRow, TicketStatus } from './store';
 
 // Stored issueType strings (POST /api/tickets) → design label keys.
-// Tickets from before 2026-12-12 stored Open/Close as "Open/Close Wallet (Urgent)"
-// — findIssue() maps that old string too. No "Urgent" tag on the agent side.
+// Open Wallet / Close Wallet are separate since 2026-12-13. Older tickets stored
+// "Open/Close Wallet" (before 2026-12-12 "Open/Close Wallet (Urgent)") —
+// findIssue() still labels those. No "Urgent" tag on the agent side.
 export const ISSUES = [
-  { v: 'Open/Close Wallet', key: 'tOpenClose', formKey: 'iss1' },
+  { v: 'Open Wallet', key: 'tOpenW', formKey: 'issOpen' },
+  { v: 'Close Wallet', key: 'tCloseW', formKey: 'issClose' },
   { v: 'Reconnect wallet/OTP', key: 'tReconnect', formKey: 'iss2' },
   { v: 'Clear Balance', key: 'tClear', formKey: 'iss3' },
   { v: 'Reduce Balance', key: 'tReduce', formKey: 'iss4' },
   { v: 'Others', key: 'tOthers', formKey: 'iss5' },
 ] as const;
 
-const LEGACY_ISSUE: Record<string, string> = { 'Open/Close Wallet (Urgent)': 'Open/Close Wallet' };
+// Old stored values — still labelled on old tickets, no longer offered in the form.
+const LEGACY_OPEN_CLOSE = { v: 'Open/Close Wallet', key: 'tOpenClose', formKey: 'iss1' } as const;
+const LEGACY_ISSUE: Record<string, typeof LEGACY_OPEN_CLOSE> = {
+  'Open/Close Wallet': LEGACY_OPEN_CLOSE,
+  'Open/Close Wallet (Urgent)': LEGACY_OPEN_CLOSE,
+};
 export function findIssue(v: string | null | undefined) {
-  const k = v ? (LEGACY_ISSUE[v] ?? v) : '';
-  return ISSUES.find((i) => i.v === k);
+  if (!v) return undefined;
+  return ISSUES.find((i) => i.v === v) ?? LEGACY_ISSUE[v];
 }
 
 type T = Pick<TicketRow, 'title' | 'issueType' | 'requestAmount'>;
