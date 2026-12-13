@@ -2,8 +2,38 @@
 // (client-safe, no imports). Server is the authority on every rule; the page
 // uses the same constants only to render.
 
-// Answer window, counted from the moment the sender posted the case.
+// Answer window, counted from the moment the sender posted the case. This is
+// the DEFAULT (and the window of every case from before migration 0070):
+// Settings → Agent App → Missing sets it per case type, for new cases only
+// (missing_cases.window_ms). Wallet maintenance pauses it (paused_ms /
+// paused_since) — see missingTimeLeft() and app/lib/services/missingTimerService.ts.
 export const MISSING_ANSWER_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+// Countdown setting: 30 min to 24 h in 30-minute steps, default 2 h.
+export const MISSING_WINDOW_MIN_MINUTES = 30;
+export const MISSING_WINDOW_MAX_MINUTES = 24 * 60;
+export const MISSING_WINDOW_STEP_MINUTES = 30;
+export const MISSING_WINDOW_DEFAULT_MINUTES = 120;
+export function validMissingWindowMinutes(n: unknown): n is number {
+  return (
+    typeof n === 'number' &&
+    Number.isInteger(n) &&
+    n >= MISSING_WINDOW_MIN_MINUTES &&
+    n <= MISSING_WINDOW_MAX_MINUTES &&
+    n % MISSING_WINDOW_STEP_MINUTES === 0
+  );
+}
+
+// Time left on a case at `nowMs`. While its wallet is under maintenance the
+// timer is frozen at what was left when the pause started.
+export function missingTimeLeft(
+  c: { createdAt: string; windowMs: number; pausedMs: number; pausedSince: string | null },
+  nowMs: number
+): { leftMs: number; paused: boolean } {
+  const end = new Date(c.createdAt).getTime() + c.windowMs + c.pausedMs;
+  if (c.pausedSince) return { leftMs: Math.max(0, end - new Date(c.pausedSince).getTime()), paused: true };
+  return { leftMs: Math.max(0, end - nowMs), paused: false };
+}
 
 // No Response / History are kept on the leader's list for this long
 // (open cases are always listed — they are at most 2 hours old).
@@ -52,6 +82,8 @@ export type MissingListResponse = {
   // First page only (no cursor): totals over EVERY matching case + the
   // leader's highest case id (for the "N new cases" banner).
   summary: { count: number; total: number; maxId: number } | null;
+  // Wallets under maintenance right now (their timers are paused).
+  maintenance: MissingWalletType[];
 };
 
 // One case as the leader API sends it.
@@ -65,6 +97,11 @@ export type MissingCaseDto = {
   walletType: MissingWalletType | null;
   proofUrl: string;
   createdAt: string; // ISO
+  // Countdown (migration 0070): length, time already paused, and when the
+  // current pause started (null = running). See missingTimeLeft().
+  windowMs: number;
+  pausedMs: number;
+  pausedSince: string | null; // ISO
   answer: {
     status: MissingAnswerStatus;
     reason: string;

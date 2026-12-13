@@ -20,21 +20,36 @@ import { popLayer, pushLayer } from '@/app/components/agent/backStack';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { redirectIfSessionExpired } from '@/app/lib/notesApp';
-import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX, MISSING_WALLET_LABEL, type MissingCaseDto, type MissingListResponse, type MissingWalletType } from '@/app/lib/missingCases';
+import { MISSING_REASONS, MISSING_TEXT_MAX, MISSING_WALLET_LABEL, type MissingCaseDto, type MissingListResponse, type MissingWalletType } from '@/app/lib/missingCases';
 import type { MissingPinStatus } from '@/app/lib/missingPin';
 import MissingPin from './MissingPin';
 import SlipViewer from './SlipViewer';
 import { useMissingT, type MsKey } from './missingI18n';
 import { shakeInvalid } from '@/app/components/agent/shakeInvalid';
 
-const LIMIT = MISSING_ANSWER_WINDOW_MS; // answer window, counted from when the case was posted
 const MIN = 60000;
 const COUNTS_POLL_MS = 3000;
 
 type Kind = 'missing' | 'vdo';
 type Method = 'cashout' | 'send';
 type Answer = { status: 'received' | 'not'; reason: string; fix: string; remark: string; at: number; by: string };
-type Case = { id: number; shop: string; ref: string; amt: number; method: Method; kind: Kind; wallet: MissingWalletType | null; created: number; proof: string; answer: Answer | null };
+// Countdown per case: win = its length, pausedMs = time already paused,
+// pausedSince = set while its wallet is under maintenance (timer frozen).
+type Case = {
+  id: number;
+  shop: string;
+  ref: string;
+  amt: number;
+  method: Method;
+  kind: Kind;
+  wallet: MissingWalletType | null;
+  created: number;
+  win: number;
+  pausedMs: number;
+  pausedSince: number | null;
+  proof: string;
+  answer: Answer | null;
+};
 type Tab = 'all' | 'missing' | 'vdo' | 'nr' | 'hist';
 
 // API case → page case. `skew` = server clock − phone clock, so every time
@@ -50,6 +65,9 @@ function toCase(c: MissingCaseDto, skew: number): Case {
     kind: c.kind === 'video' ? 'vdo' : 'missing',
     wallet: c.walletType ?? null,
     created: Date.parse(c.createdAt) - skew,
+    win: c.windowMs,
+    pausedMs: c.pausedMs,
+    pausedSince: c.pausedSince ? Date.parse(c.pausedSince) - skew : null,
     proof: c.proofUrl,
     answer: c.answer
       ? {
@@ -85,8 +103,11 @@ const REASONS: [string, null | 'ref' | 'txt'][] = MISSING_REASONS.map((r) => [r.
 const num = (n: number) => n.toLocaleString('en-US');
 const bdt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dhaka', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
 const fmtT = (t: number) => bdt.format(t).replace(',', ' ·');
-const leftOf = (d: Case, now: number) => d.created + LIMIT - now;
-const stateOf = (d: Case, now: number) => (d.answer ? 'hist' : leftOf(d, now) <= 0 ? 'nr' : 'open');
+// Deadline (not counting a pause in progress) and time left — frozen while paused.
+const endOf = (d: Case) => d.created + d.win + d.pausedMs;
+const isPaused = (d: Case) => !d.answer && d.pausedSince !== null;
+const leftOf = (d: Case, now: number) => endOf(d) - (d.pausedSince ?? now);
+const stateOf = (d: Case, now: number) => (d.answer ? 'hist' : isPaused(d) || leftOf(d, now) > 0 ? 'open' : 'nr');
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -161,6 +182,7 @@ const CLOSE_SVG = '<path d="M6 6l12 12M18 6 6 18"/>';
 // note = History card's "view remark" icon: the full answer (reason, correct reference, remark).
 type Mode = 'ok' | 'no' | 'proof' | 'note';
 type Dlg = { d: Case; mode: Mode } | null;
+const PAUSE_SVG = '<path d="M9 5v14M15 5v14"/>';
 const NOTE_SVG = '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>';
 
 function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; notice: string }) {
@@ -173,6 +195,11 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
   const [load, setLoad] = useState<Load>(null);
   const [error, setError] = useState(false);
   const [newCount, setNewCount] = useState(0);
+  // Wallets under maintenance now (their timers are paused) — from the list
+  // and the 3 s counts poll; a change reloads the cards so frozen timers
+  // resume (or freeze) right away.
+  const [maint, setMaint] = useState<MissingWalletType[]>([]);
+  const maintKey = useRef('');
   // Search goes to the server once typing pauses.
   const [qDeb, setQDeb] = useState('');
   useEffect(() => {
@@ -218,6 +245,8 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
         const skew = Date.parse(d.now) - Date.now();
         const s = d.summary ?? { count: d.cases.length, total: 0, maxId: 0 };
         setLoad({ key, cases: d.cases.map((c) => toCase(c, skew)), next: d.nextCursor, count: s.count, total: s.total, maxId: s.maxId });
+        setMaint(d.maintenance ?? []);
+        maintKey.current = (d.maintenance ?? []).join(',');
         setNewCount(0);
         setError(false);
         setMoreFailed(false);
@@ -269,13 +298,20 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
       .then(redirectIfSessionExpired)
       .then((r) => {
         if (r.status === 403) onPinRequired();
-        return r.ok ? (r.json() as Promise<{ newCount: number }>) : Promise.reject();
+        return r.ok ? (r.json() as Promise<{ newCount: number; maintenance?: MissingWalletType[] }>) : Promise.reject();
       })
       .then((d) => {
-        if (alive.current) setNewCount(d.newCount);
+        if (!alive.current) return;
+        setNewCount(d.newCount);
+        const mk = (d.maintenance ?? []).join(',');
+        if (d.maintenance && mk !== maintKey.current) {
+          maintKey.current = mk;
+          setMaint(d.maintenance);
+          void reload();
+        }
       })
       .catch(() => {});
-  }, [maxId, onPinRequired]);
+  }, [maxId, onPinRequired, reload]);
   useVisibilityPolling(pollCounts, COUNTS_POLL_MS);
 
   // Answer locally after the server accepted it (no full reload needed).
@@ -397,6 +433,12 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
           </button>
         ))}
       </div>
+      {maint.length > 0 && (
+        <div className="ms-maint" role="status">
+          <Svg inner={PAUSE_SVG} size={13} sw={2.6} />
+          <span>{m('maintBanner', { x: maint.map((w) => MISSING_WALLET_LABEL[w]).join(', ') })}</span>
+        </div>
+      )}
       {/* In the sticky header so it's seen wherever the leader has scrolled. */}
       {newCount > 0 && (
         <button type="button" className="ms-new" onClick={() => void reload()}>
@@ -479,9 +521,9 @@ function ExportBtn({ url, tab, f }: { url: string; tab: Tab; f: string }) {
             type: d.kind === 'vdo' ? 'Video Case' : 'Missing',
             wallet: d.wallet ? MISSING_WALLET_LABEL[d.wallet] : '',
             status: s === 'hist' ? (a!.status === 'received' ? 'Received' : 'Not Received') : s === 'nr' ? 'No Response' : 'Pending',
-            remaining: s === 'open' ? clock(leftOf(d, at)) : '',
+            remaining: s === 'open' ? clock(leftOf(d, at)) + (isPaused(d) ? ' (paused)' : '') : '',
             created: fmtT(d.created),
-            expired: fmtT(d.created + LIMIT),
+            expired: isPaused(d) ? '' : fmtT(endOf(d)),
             answered: a ? fmtT(a.at) : '',
             answeredBy: a?.by || '',
             reason: a?.reason || '',
@@ -740,7 +782,8 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
   const { m, reason } = useMissingT();
   const s = stateOf(d, now);
   const l = leftOf(d, now);
-  const tn = tone(l);
+  const paused = isPaused(d);
+  const tn = paused ? 'p' : tone(l);
   const hist = s === 'hist';
   // History: tapping the card (anywhere but its buttons) opens the Case details page
   const openDetails = (e: React.MouseEvent) => {
@@ -773,7 +816,10 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
         {s === 'open' ? (
           <div className="ms-tc">
             <small>{m('timeLeft')}</small>
-            <span className={`ms-tm t-${tn}`}>{clock(l)}</span>
+            <span className={`ms-tm t-${tn}`}>
+              {paused && <Svg inner={PAUSE_SVG} size={11} sw={2.6} />}
+              {clock(l)}
+            </span>
           </div>
         ) : (
           <div />
@@ -806,9 +852,17 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
         </>
       ) : (
         <>
+          {paused && d.wallet && (
+            <div className="ms-meta">
+              <span className="ms-ans a-pz">
+                <Svg inner={PAUSE_SVG} size={12} sw={2.6} />
+                {m('pausedLine', { x: MISSING_WALLET_LABEL[d.wallet] })}
+              </span>
+            </div>
+          )}
           {s === 'open' && (
             <div className={`ms-bar t-${tn}`}>
-              <i style={{ width: `${((l / LIMIT) * 100).toFixed(1)}%` }} />
+              <i style={{ width: `${(Math.min(1, l / d.win) * 100).toFixed(1)}%` }} />
             </div>
           )}
           {s === 'nr' && (
@@ -821,7 +875,7 @@ function CaseCard({ d, i, now, onCopy, onOpen }: { d: Case; i: number; now: numb
           <div className="ms-meta">
             <span className="ms-dts">
               <span className="ms-ct">{m('created', { t: fmtT(d.created) })}</span>
-              {s === 'nr' && <span className="ms-ct">{m('expired', { t: fmtT(d.created + LIMIT) })}</span>}
+              {s === 'nr' && <span className="ms-ct">{m('expired', { t: fmtT(endOf(d)) })}</span>}
             </span>
             <ProofBtn d={d} onOpen={onOpen} />
           </div>

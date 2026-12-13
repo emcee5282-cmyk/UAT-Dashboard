@@ -8,6 +8,7 @@ import { classifyFetchError, type ClassifiedError, assertAllOk } from '../lib/er
 import DiscrepancyTgTab from './DiscrepancyTgTab';
 import UnreconciledTgTab from './UnreconciledTgTab';
 import AgentAppTab from './AgentAppTab';
+import MissingTimerSection from './MissingTimerSection';
 import { useCan } from '../lib/auth/useSession';
 
 // Same pill/badge tab switcher style as Daily Transaction Entry's own
@@ -831,7 +832,10 @@ export default function SettingsPage() {
         ) : tab === 'unreconciled-tg' ? (
           <UnreconciledTgTab />
         ) : (
-          <AgentAppTab />
+          <>
+            <AgentAppTab />
+            <MissingTimerSection />
+          </>
         )}
       </main>
 

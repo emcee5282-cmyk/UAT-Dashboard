@@ -1,17 +1,19 @@
 // Leader portal → Missing: answer a case (Received / Not Received + reason).
 // One conditional UPDATE: only the leader's own case, still unanswered and
-// still inside the 2-hour window (server clock). Answers are final.
+// still inside its countdown, or paused by wallet maintenance (server clock;
+// app/lib/services/missingTimerService.ts). Answers are final.
 //
 // Body: { status: 'received', remark? }
 //     | { status: 'not_received', reason, correctReference? (Incorrect Reference), remark? (Others) }
 import { NextRequest, NextResponse } from 'next/server';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { missingCases } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { getAgentScope, shopInScope } from '@/app/lib/auth/agentScope';
 import { requireMissingUnlocked } from '@/app/lib/services/missingPinService';
-import { MISSING_ANSWER_WINDOW_MS, MISSING_REASONS, MISSING_TEXT_MAX } from '@/app/lib/missingCases';
+import { MISSING_REASONS, MISSING_TEXT_MAX } from '@/app/lib/missingCases';
+import { missingOpenSql, syncMissingMaintenance } from '@/app/lib/services/missingTimerService';
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -66,11 +68,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, scope.leaderId)))
     .limit(1);
   if (!own || !shopInScope(scope, own.shopName)) return bad('Not found', 404);
-  const openFrom = new Date(Date.now() - MISSING_ANSWER_WINDOW_MS);
+  const now = new Date();
+  await syncMissingMaintenance(now);
   const updated = await db
     .update(missingCases)
-    .set({ ...values, answeredAt: new Date(), answeredBy: session.userId })
-    .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, scope.leaderId), isNull(missingCases.answerStatus), gt(missingCases.createdAt, openFrom)))
+    .set({ ...values, answeredAt: now, answeredBy: session.userId })
+    .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, scope.leaderId), sql`${missingOpenSql(now.toISOString(), '"missing_cases"')}`))
     .returning({ id: missingCases.id, answeredAt: missingCases.answeredAt });
 
   if (updated.length) return NextResponse.json({ ok: true, answeredAt: updated[0].answeredAt?.toISOString(), answeredBy: session.username });

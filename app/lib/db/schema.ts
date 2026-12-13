@@ -1631,9 +1631,33 @@ export const missingCases = pgTable(
     remark: text('remark'),
     answeredAt: timestamp('answered_at', { withTimezone: true }),
     answeredBy: integer('answered_by').references(() => users.id),
+    // Migration 0070 — countdown (app/lib/services/missingTimerService.ts).
+    windowMs: integer('window_ms'), // NULL = old case, 2 h
+    pausedMs: bigint('paused_ms', { mode: 'number' }).notNull().default(0),
+    pausedSince: timestamp('paused_since', { withTimezone: true }), // set while its wallet is under maintenance
   },
   (t) => [uniqueIndex('missing_cases_reference_kind_uq').on(t.reference, t.kind), index('missing_cases_leader_id_idx').on(t.leaderId, t.id)]
 );
+
+// Settings → Agent App → Missing (migration 0070): countdown per case type
+// ('missing' | 'video'; no row = 2 h) and wallet maintenance per wallet type.
+export const missingWindowSettings = pgTable('missing_window_settings', {
+  kind: text('kind').primaryKey(),
+  windowMinutes: integer('window_minutes').notNull(),
+  updatedBy: integer('updated_by').references(() => users.id),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const missingWalletMaintenance = pgTable('missing_wallet_maintenance', {
+  walletType: text('wallet_type').primaryKey(),
+  manualOn: boolean('manual_on').notNull().default(false),
+  schedStart: timestamp('sched_start', { withTimezone: true }),
+  schedEnd: timestamp('sched_end', { withTimezone: true }),
+  activeSince: timestamp('active_since', { withTimezone: true }),
+  syncedAt: timestamp('synced_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: integer('updated_by').references(() => users.id),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 // Agent app → Missing PIN, one row per user account (migration 0063).
 // argon2id hash only; tries / lock are the Missing-page-only lockout.

@@ -2,8 +2,8 @@
 // MISSING_HISTORY_DAYS days, PAGED by the server — 30 at a time, never the
 // whole list. Scoped ONLY by getAgentScope (a sub agent: its families' shops).
 //
-//   ?tab=     all | missing | vdo   open cases (unanswered, inside 2 h)
-//             nr                    No Response (unanswered, past 2 h)
+//   ?tab=     all | missing | vdo   open cases (unanswered, inside their countdown — or paused)
+//             nr                    No Response (unanswered, countdown over)
 //             hist                  History = answered + No Response
 //   ?f=       open tabs / nr: cashout | send     hist: received | not | nr
 //   ?q=       shop, reference or wallet (Nagad / bKash / Rocket / Upay)
@@ -16,12 +16,21 @@
 // The first page (no cursor) also carries the totals over every match and the
 // leader's highest case id. `now` is the server clock so the page's timers
 // don't depend on the phone's clock. answer.answeredBy = username.
+// Countdown per case (window / paused time / paused since) + the wallets under
+// maintenance now: app/lib/services/missingTimerService.ts (synced first).
 import { NextRequest, NextResponse } from 'next/server';
 import { sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { filterByScope, getAgentScope } from '@/app/lib/auth/agentScope';
 import { requireMissingUnlocked } from '@/app/lib/services/missingPinService';
+import {
+  maintenanceWalletsNow,
+  missingDeadlineSql,
+  missingNoResponseSql,
+  missingOpenSql,
+  syncMissingMaintenance,
+} from '@/app/lib/services/missingTimerService';
 import {
   MISSING_ANSWER_WINDOW_MS,
   MISSING_EXPORT_MAX,
@@ -53,6 +62,9 @@ type Row = {
   remark: string | null;
   answered_at: string | Date | null;
   answered_by: string | null;
+  window_ms: number | null;
+  paused_ms: string | number;
+  paused_since: string | Date | null;
   sk: string; // sort key as Postgres text (full microsecond precision)
 };
 
@@ -76,9 +88,11 @@ export async function GET(request: NextRequest) {
   const cursor = isExport ? null : parseCursor(p.get('cursor'));
 
   const db = getDb();
-  const nowMs = Date.now();
+  const nowDate = new Date();
+  await syncMissingMaintenance(nowDate);
+  const nowMs = nowDate.getTime();
+  const nowIso = nowDate.toISOString();
   const since = new Date(nowMs - MISSING_HISTORY_DAYS * 86400000).toISOString();
-  const openFrom = new Date(nowMs - MISSING_ANSWER_WINDOW_MS).toISOString();
 
   // Leader scope. A sub agent's families are matched with the same JS rule
   // as everywhere else (getShopGroup), so pick its case ids first (cheap:
@@ -90,8 +104,8 @@ export async function GET(request: NextRequest) {
     base.push(ids.length ? sql`m.id in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})` : sql`false`);
   }
 
-  const isOpen = sql`(m.answer_status is null and m.created_at > ${openFrom}::timestamptz)`;
-  const isNr = sql`(m.answer_status is null and m.created_at <= ${openFrom}::timestamptz)`;
+  const isOpen = missingOpenSql(nowIso);
+  const isNr = missingNoResponseSql(nowIso);
   const where: SQL[] = [...base];
   if (tab === 'all') where.push(isOpen);
   else if (tab === 'missing') where.push(isOpen, sql`m.kind = 'missing'`);
@@ -113,7 +127,8 @@ export async function GET(request: NextRequest) {
 
   // Sort key: created_at (oldest first) or close time (newest first).
   const hist = tab === 'hist';
-  const sortKey = hist ? sql`coalesce(m.answered_at, m.created_at + ${`${MISSING_ANSWER_WINDOW_MS} milliseconds`}::interval)` : sql`m.created_at`;
+  // No Response closes at its deadline (created + window + paused time).
+  const sortKey = hist ? sql`coalesce(m.answered_at, ${missingDeadlineSql('m')})` : sql`m.created_at`;
   const pageWhere = [...where];
   if (cursor) {
     pageWhere.push(
@@ -125,10 +140,11 @@ export async function GET(request: NextRequest) {
   const limit = isExport ? MISSING_EXPORT_MAX : MISSING_PAGE_SIZE;
   const order = hist ? sql`${sortKey} desc, m.id desc` : sql`${sortKey} asc, m.id asc`;
 
-  const [list, summary] = await Promise.all([
+  const [list, summary, maintenance] = await Promise.all([
     db.execute(sql`
       select m.id, m.shop_name, m.reference, m.amount, m.method, m.kind, m.wallet_type, m.proof_url, m.created_at,
              m.answer_status, m.answer_reason, m.correct_reference, m.remark, m.answered_at, u.username as answered_by,
+             m.window_ms, m.paused_ms, m.paused_since,
              ${sortKey}::text as sk
       from missing_cases m left join users u on u.id = m.answered_by
       where ${sql.join(pageWhere, sql` and `)}
@@ -140,6 +156,7 @@ export async function GET(request: NextRequest) {
           select (select count(*)::int from missing_cases m where ${sql.join(where, sql` and `)}) as count,
                  (select coalesce(sum(m.amount), 0)::float8 from missing_cases m where ${sql.join(where, sql` and `)}) as total,
                  (select coalesce(max(m.id), 0)::int from missing_cases m where ${sql.join(base, sql` and `)}) as max_id`),
+    maintenanceWalletsNow(),
   ]);
 
   const rows = list.rows as Row[];
@@ -152,6 +169,7 @@ export async function GET(request: NextRequest) {
     cases: page.map(toDto),
     nextCursor: !isExport && rows.length > limit && last ? `${last.sk}|${last.id}` : null,
     summary: s ? { count: Number(s.count), total: Number(s.total), maxId: Number(s.max_id) } : null,
+    maintenance,
   };
   return NextResponse.json(body, { headers: { 'Cache-Control': 'no-store' } });
 }
@@ -180,6 +198,9 @@ function toDto(r: Row): MissingCaseDto {
     walletType: parseMissingWalletType(r.wallet_type),
     proofUrl: r.proof_url,
     createdAt: iso(r.created_at),
+    windowMs: r.window_ms === null || r.window_ms === undefined ? MISSING_ANSWER_WINDOW_MS : Number(r.window_ms),
+    pausedMs: Number(r.paused_ms ?? 0),
+    pausedSince: r.paused_since ? iso(r.paused_since) : null,
     answer:
       r.answer_status && r.answered_at
         ? {

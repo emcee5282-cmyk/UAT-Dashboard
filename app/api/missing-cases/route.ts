@@ -13,6 +13,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { MISSING_ANSWER_WINDOW_MS, parseMissingWalletType, type MissingWalletType } from '@/app/lib/missingCases';
+import { missingOpenSql, syncMissingMaintenance } from '@/app/lib/services/missingTimerService';
 
 const MAX_LIMIT = 100;
 const STATUSES = ['pending', 'nr', 'received', 'not_received'] as const;
@@ -41,6 +42,9 @@ export type StaffMissingCase = {
 type Row = {
   id: number;
   created_at: string | Date;
+  window_ms: number | null;
+  paused_ms: string | number | null;
+  paused_since: string | Date | null;
   leader: string | null;
   shop_name: string;
   reference: string;
@@ -73,12 +77,14 @@ export async function GET(request: NextRequest) {
   const kind = p.get('kind') === 'missing' || p.get('kind') === 'video' ? p.get('kind') : null;
   const wallet = parseMissingWalletType(p.get('wallet'));
 
-  // A case still unanswered after the 2-hour window is No Response.
-  const openFrom = new Date(Date.now() - MISSING_ANSWER_WINDOW_MS).toISOString();
+  // A case still unanswered after its countdown is No Response; one paused by
+  // wallet maintenance stays Pending (app/lib/services/missingTimerService.ts).
+  const now = new Date();
+  await syncMissingMaintenance(now);
   const statusExpr = sql`(case
     when m.answer_status = 'received' then 'received'
     when m.answer_status = 'not_received' then 'not_received'
-    when m.created_at > ${openFrom}::timestamptz then 'pending'
+    when ${missingOpenSql(now.toISOString())} then 'pending'
     else 'nr' end)`;
 
   const base: SQL[] = [];
@@ -103,7 +109,8 @@ export async function GET(request: NextRequest) {
   const [list, counts] = await Promise.all([
     db.execute(sql`
       select m.id, m.created_at, l.name as leader, m.shop_name, m.reference, m.amount, m.method, m.kind, m.wallet_type, m.proof_url,
-             ${statusExpr} as status, m.answer_reason, m.correct_reference, m.remark, m.answered_at, u.username as answered_by
+             ${statusExpr} as status, m.answer_reason, m.correct_reference, m.remark, m.answered_at, u.username as answered_by,
+             m.window_ms, m.paused_ms, m.paused_since
       ${from} ${where(listFilters)}
       order by m.id desc
       limit ${limit + 1}`),
@@ -117,7 +124,13 @@ export async function GET(request: NextRequest) {
   const cases: StaffMissingCase[] = page.map((r) => ({
     id: Number(r.id),
     createdAt: iso(r.created_at),
-    expiresAt: new Date(new Date(r.created_at).getTime() + MISSING_ANSWER_WINDOW_MS).toISOString(),
+    // Deadline incl. paused time; while paused, as if it resumed now.
+    expiresAt: new Date(
+      new Date(r.created_at).getTime() +
+        (r.window_ms ?? MISSING_ANSWER_WINDOW_MS) +
+        Number(r.paused_ms ?? 0) +
+        (r.paused_since ? Math.max(0, now.getTime() - new Date(r.paused_since).getTime()) : 0)
+    ).toISOString(),
     leader: r.leader ?? '',
     shopName: r.shop_name,
     reference: r.reference,

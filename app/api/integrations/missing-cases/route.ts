@@ -22,6 +22,7 @@ import { NextResponse } from 'next/server';
 import { timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
+import { newCaseTimer, syncMissingMaintenance } from '@/app/lib/services/missingTimerService';
 import { leaders, missingCases } from '@/app/lib/db/schema';
 import { parseMissingWalletType, type MissingKind, type MissingMethod, type MissingWalletType } from '@/app/lib/missingCases';
 
@@ -109,6 +110,10 @@ export async function POST(request: Request) {
   const leaderRows = await db.select({ id: leaders.id, name: leaders.name }).from(leaders);
   const leaderId = new Map(leaderRows.map((l) => [l.name.trim().toUpperCase(), l.id]));
 
+  // Countdown (Settings → Agent App → Missing): length per case type, frozen
+  // from the start if its wallet is under maintenance right now.
+  await syncMissingMaintenance();
+
   const results: Result[] = [];
   for (const raw of items) {
     const p = parseItem(raw);
@@ -122,9 +127,23 @@ export async function POST(request: Request) {
       results.push({ reference: p.reference, status: 'rejected', error: `Unknown leader "${p.leader}"`, field: 'leader' });
       continue;
     }
+    const timer = await newCaseTimer(p.kind, p.walletType);
+    const createdAt = new Date();
     const inserted = await db
       .insert(missingCases)
-      .values({ leaderId: lid, shopName: p.shopName, reference: p.reference, amount: p.amount.toFixed(2), method: p.method, kind: p.kind, walletType: p.walletType, proofUrl: p.link })
+      .values({
+        leaderId: lid,
+        shopName: p.shopName,
+        reference: p.reference,
+        amount: p.amount.toFixed(2),
+        method: p.method,
+        kind: p.kind,
+        walletType: p.walletType,
+        proofUrl: p.link,
+        createdAt,
+        windowMs: timer.windowMs,
+        pausedSince: timer.paused ? createdAt : null,
+      })
       .onConflictDoNothing({ target: [missingCases.reference, missingCases.kind] })
       .returning({ id: missingCases.id });
     if (inserted.length) {
