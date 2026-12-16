@@ -197,8 +197,7 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
   const [newCount, setNewCount] = useState(0);
   // Wallets under maintenance now (their timers are paused) — from the list
   // and the 3 s counts poll; a change reloads the cards so frozen timers
-  // resume (or freeze) right away.
-  const [maint, setMaint] = useState<MissingWalletType[]>([]);
+  // resume (or freeze) right away. (No banner: the paused cards show it.)
   const maintKey = useRef('');
   // Search goes to the server once typing pauses.
   const [qDeb, setQDeb] = useState('');
@@ -245,7 +244,6 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
         const skew = Date.parse(d.now) - Date.now();
         const s = d.summary ?? { count: d.cases.length, total: 0, maxId: 0 };
         setLoad({ key, cases: d.cases.map((c) => toCase(c, skew)), next: d.nextCursor, count: s.count, total: s.total, maxId: s.maxId });
-        setMaint(d.maintenance ?? []);
         maintKey.current = (d.maintenance ?? []).join(',');
         setNewCount(0);
         setError(false);
@@ -306,7 +304,6 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
         const mk = (d.maintenance ?? []).join(',');
         if (d.maintenance && mk !== maintKey.current) {
           maintKey.current = mk;
-          setMaint(d.maintenance);
           void reload();
         }
       })
@@ -433,12 +430,6 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
           </button>
         ))}
       </div>
-      {maint.length > 0 && (
-        <div className="ms-maint" role="status">
-          <Svg inner={PAUSE_SVG} size={13} sw={2.6} />
-          <span>{m('maintBanner', { x: maint.map((w) => MISSING_WALLET_LABEL[w]).join(', ') })}</span>
-        </div>
-      )}
       {/* In the sticky header so it's seen wherever the leader has scrolled. */}
       {newCount > 0 && (
         <button type="button" className="ms-new" onClick={() => void reload()}>

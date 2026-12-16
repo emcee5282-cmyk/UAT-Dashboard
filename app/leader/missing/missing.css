@@ -79,8 +79,6 @@
 .agent-app .t-p{background:var(--fill);color:var(--muted)}
 .agent-app .ms-tm.t-p{display:inline-flex;align-items:center;gap:4px}
 .agent-app .a-pz{display:inline-flex;align-items:center;gap:5px;background:var(--fill);color:var(--muted)}
-.agent-app .ms-maint{display:flex;align-items:center;gap:8px;margin-top:8px;padding:8px 12px;border-radius:10px;background:var(--fill);color:var(--ink);font-size:12.5px;font-weight:500}
-.agent-app .ms-maint svg{flex:none;color:var(--muted)}
 .agent-app .ms-bar{height:5px;background:var(--fill)!important;border-radius:5px;margin-top:10px;overflow:hidden}
 .agent-app .ms-card:nth-child(odd) .ms-bar{background:var(--surface)!important}
 .agent-app .ms-bar i{display:block;height:100%;background:currentColor;border-radius:3px;transition:width 1s linear}
