@@ -110,10 +110,11 @@ export async function fetchTransferQueueCount(): Promise<number> {
     // getAgentBalances() for Company Balance/Balance Inside/Discrepancy/SDP
     // VS Balance/Wallet Status, including the Login-override fix this
     // Sheets-mode copy below never had). The count is just the row count.
-    const res = await fetch(`/api/v2/transfer-queue?product=cashout&t=${Date.now()}`);
+    // countOnly: the server sends just the number, not every row.
+    const res = await fetch(`/api/v2/transfer-queue?product=cashout&countOnly=1&t=${Date.now()}`);
     if (!res.ok) throw new Error('Failed to fetch Transfer Queue count');
-    const data: { rows: unknown[] } = await res.json();
-    return data.rows.length;
+    const data: { count: number } = await res.json();
+    return data.count;
   }
 
   const [openingRes, balRes, stlmRes, rules] = await Promise.all([
@@ -303,10 +304,10 @@ export async function fetchSendMoneyTransferQueueCount(): Promise<number> {
   if (isPostgresSourceEnabled()) {
     // Postgres path — see fetchTransferQueueCount's own comment above; same
     // reasoning, just the Send Money side of transferQueueService.ts.
-    const res = await fetch(`/api/v2/transfer-queue?product=sendmoney&t=${Date.now()}`);
+    const res = await fetch(`/api/v2/transfer-queue?product=sendmoney&countOnly=1&t=${Date.now()}`);
     if (!res.ok) throw new Error('Failed to fetch Send Money Transfer Queue count');
-    const data: { rows: unknown[] } = await res.json();
-    return data.rows.length;
+    const data: { count: number } = await res.json();
+    return data.count;
   }
 
   const [openingRes, balRes, stlmRes, agentBalRes, agstlmRes, linkedAccountsRes, rules] = await Promise.all([

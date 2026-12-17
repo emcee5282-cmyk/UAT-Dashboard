@@ -23,6 +23,7 @@
 import { and, eq, desc, inArray, gte, lte, isNull } from 'drizzle-orm';
 import { getDb } from '../client';
 import * as schema from '../schema';
+import { txEffectiveAmount } from '../txAmount';
 
 export type Product = 'cashout' | 'sendmoney';
 
@@ -420,7 +421,7 @@ export async function readEstimatedOpeningDisplayPg(product: Product): Promise<{
         agentCode: schema.agents.agentCode,
         isActive: schema.agents.isActive,
         transactionType: schema.walletTransactions.transactionType,
-        amount: schema.walletTransactions.amount,
+        amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
         wallet: schema.walletTransactions.wallet,
         remarks: schema.walletTransactions.remarks,
       })

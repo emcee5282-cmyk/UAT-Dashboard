@@ -11,6 +11,8 @@ export type ClientSession = {
   permissions: Permission[];
   mustChangePassword: boolean;
   avatar: string | null;
+  // Leader accounts: their leader group's name (null for staff).
+  leaderName?: string | null;
 };
 
 // One /api/auth/me request per page load, shared by every component that

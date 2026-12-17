@@ -7,6 +7,7 @@ import { canSettleTicket } from '@/app/lib/auth/permissions';
 import { isClosedStatus } from '@/app/lib/ticketKinds';
 import { leaveWaitingFields } from '@/app/lib/services/ticketAutoStatusService';
 import { markTeamRead } from '@/app/lib/ticketReadState';
+import { wipeClosedTicketFiles } from '@/app/lib/services/ticketFilesService';
 
 // Staff/admin-only (admin now shares the staff queue, see middleware.ts).
 // Separate from PATCH .../status — Rejected is only ever reached through
@@ -45,7 +46,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const [updated] = await db
     .update(tickets)
-    .set({ status: 'rejected', updatedAt: new Date(), staffLastViewedAt: new Date(), ...leaveWaitingFields() })
+    .set({ status: 'rejected', updatedAt: new Date(), staffLastViewedAt: new Date(), ...leaveWaitingFields(), replyUrgentAt: null, replyUrgentBy: null })
     .where(eq(tickets.id, ticketId))
     .returning();
 
@@ -70,5 +71,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .returning();
 
   await markTeamRead(ticketId, session.userId);
+  // Rejected = closed: wipe the uploaded shops template (holds PINs).
+  await wipeClosedTicketFiles(ticketId);
   return NextResponse.json({ ticket: updated, message: rejectMessage, statusLogMessage: logEntry }, { headers: { 'Cache-Control': 'no-store' } });
 }

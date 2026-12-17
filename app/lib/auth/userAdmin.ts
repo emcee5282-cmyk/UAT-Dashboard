@@ -1,8 +1,9 @@
 // Shared bits for the User Management API routes (app/api/admin/users/*).
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { leaders, roles, users } from '@/app/lib/db/schema';
-import { SYSTEM_ROLE, normalizeRoleKey } from './permissions';
+import { agents, leaders, roles, users } from '@/app/lib/db/schema';
+import { cleanFamilies, familiesOf } from '@/app/lib/shopFamily';
+import { AGENT_ROLE_KEY, SYSTEM_ROLE, normalizeRoleKey } from './permissions';
 
 export type UserStatus = 'Active' | 'Locked' | 'Deactivated';
 
@@ -15,6 +16,7 @@ export type AdminUserRow = {
   team: string | null;
   leaderId: number | null;
   leaderName: string | null;
+  agentFamilies: string[] | null; // role 'agent' (sub agent) only
   status: UserStatus;
   lockedUntil: string | null;
   mustChangePassword: boolean;
@@ -53,6 +55,7 @@ export async function listUsers(): Promise<AdminUserRow[]> {
       team: u.team,
       leaderId: u.leaderId,
       leaderName,
+      agentFamilies: role === AGENT_ROLE_KEY ? (u.agentFamilies ?? []) : null,
       status: deriveStatus(u),
       lockedUntil: u.lockedUntil?.toISOString() ?? null,
       mustChangePassword: u.mustChangePassword,
@@ -76,4 +79,25 @@ export function cleanText(value: unknown, max = 100): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim().slice(0, max);
   return trimmed || null;
+}
+
+// Sub agents (role 'agent'): the families of one leader's active shops, for
+// the Users & Roles picker and to validate what gets saved.
+export async function leaderFamilies(leaderId: number): Promise<{ family: string; shops: number }[]> {
+  const rows = await getDb()
+    .select({ code: agents.agentCode })
+    .from(agents)
+    .where(and(eq(agents.leaderId, leaderId), eq(agents.isActive, true)));
+  return familiesOf(rows.map((r) => r.code));
+}
+
+// Role 'agent' needs at least one family, every one of them under that leader.
+// Returns the clean list, or an error for the form's Family field.
+export async function checkAgentFamilies(leaderId: number, raw: unknown): Promise<{ families: string[] } | { error: string }> {
+  const families = cleanFamilies(raw);
+  if (!families.length) return { error: 'Pick at least one family for this sub agent.' };
+  const known = new Set((await leaderFamilies(leaderId)).map((f) => f.family));
+  const bad = families.filter((f) => !known.has(f));
+  if (bad.length) return { error: `Not a family of this leader: ${bad.join(', ')}.` };
+  return { families };
 }

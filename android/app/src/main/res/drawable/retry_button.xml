@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Same purple gradient as the Login button / Tickets "+" button. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33FFFFFF">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="14dp" />
+            <gradient
+                android:angle="315"
+                android:endColor="#8B5CF6"
+                android:startColor="#5B4BF5" />
+        </shape>
+    </item>
+</ripple>

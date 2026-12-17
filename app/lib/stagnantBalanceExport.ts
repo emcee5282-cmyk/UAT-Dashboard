@@ -11,13 +11,12 @@
 import ExcelJS from 'exceljs';
 import type { StagnantAllViews, StagnantViewResult } from './stagnantBalanceAggregate';
 
-const WHITE = 'FFFFFFFF';
-const BLACK = 'FF000000';
-const NAVY = 'FF1F4E78';
-const GRAY = 'FFE7E6E6';
-const RED = 'FFC00000';
+export const WHITE = 'FFFFFFFF';
+export const BLACK = 'FF000000';
+export const NAVY = 'FF1F4E78';
+export const GRAY = 'FFE7E6E6';
 const BORDER_COLOR = 'FFBFBFBF';
-const NUMBER_FORMAT = '#,##0';
+export const NUMBER_FORMAT = '#,##0';
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = (() => {
   const side: ExcelJS.Border = { style: 'thin', color: { argb: BORDER_COLOR } };
@@ -25,7 +24,8 @@ const THIN_BORDER: Partial<ExcelJS.Borders> = (() => {
 })();
 const CENTER_ALIGN: Partial<ExcelJS.Alignment> = { horizontal: 'center', vertical: 'middle' };
 
-function styleUniformRow(row: ExcelJS.Row, opts: { bold: boolean; color: string; fill: string; numericCols: number[] }) {
+// Exported: the leader Balance export (leaderBalanceExport.ts) reuses the same look.
+export function styleUniformRow(row: ExcelJS.Row, opts: { bold: boolean; color: string; fill: string; numericCols: number[] }) {
   row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
     cell.font = { name: 'Calibri', size: 10, bold: opts.bold, color: { argb: opts.color } };
     cell.alignment = CENTER_ALIGN;
@@ -35,7 +35,7 @@ function styleUniformRow(row: ExcelJS.Row, opts: { bold: boolean; color: string;
   });
 }
 
-function styleShopRow(row: ExcelJS.Row, leaderColIndex: number, numericCols: number[]) {
+export function styleShopRow(row: ExcelJS.Row, leaderColIndex: number, numericCols: number[]) {
   row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
     cell.font = { name: 'Calibri', size: 10, bold: colNumber === leaderColIndex, color: { argb: BLACK } };
     cell.alignment = CENTER_ALIGN;
@@ -52,7 +52,6 @@ function buildSheet(workbook: ExcelJS.Workbook, name: string, view: StagnantView
     : ['Leader', 'Shop Name', 'Company Balance', 'Balance Inside', 'SDP', 'Settlement', 'Shops / Days', 'Recovered', 'Remarks'];
   const numericCols = hasLine ? [4, 5, 6, 7, 8, 9] : [3, 4, 5, 6, 7, 8];
   const leaderColIndex = hasLine ? 2 : 1;
-  const shopNameColIndex = leaderColIndex + 1;
   const remarksColIndex = headers.length;
 
   // Remarks last and wider — free text, left-aligned and wrapped.
@@ -73,8 +72,6 @@ function buildSheet(workbook: ExcelJS.Workbook, name: string, view: StagnantView
       const row = worksheet.addRow(shopValues);
       styleShopRow(row, leaderColIndex, numericCols);
       row.getCell(remarksColIndex).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
-      // Same red flag as the page: Main Reason "Locked Wallet - Reported by Member".
-      if (shop.lockedByMember) row.getCell(shopNameColIndex).font = { name: 'Calibri', size: 10, bold: true, color: { argb: RED } };
     }
   }
 

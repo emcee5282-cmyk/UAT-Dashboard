@@ -85,6 +85,9 @@ export const users = pgTable('users', {
   // "shop replacement" search to that leader's own agents (agents.leaderId)
   // without any string-matching between users.name and leaders.name.
   leaderId: integer('leader_id').references(() => leaders.id),
+  // Role 'agent' (sub agent) only: the families of the parent leader's shops
+  // this account may see (app/lib/shopFamily.ts). Null for every other role.
+  agentFamilies: text('agent_families').array(),
   // 'active' | 'deactivated' — users are never hard-deleted (audit history
   // references them). "Locked" is not a status value; it's derived from
   // lockedUntil being in the future.
@@ -120,8 +123,15 @@ export const sessions = pgTable(
     lastActiveAt: timestamp('last_active_at', { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    // Why it ended (EndReason in app/lib/auth/logoutReason.ts; migration
+    // 0064). null = still live, or ended before 0064.
+    revokedReason: text('revoked_reason'),
     ip: text('ip'),
     userAgent: text('user_agent'),
+    // Idle timeout for this session; null = SESSION_IDLE_MS (migration 0061).
+    idleMs: integer('idle_ms'),
+    // Missing PIN entered on this session (migration 0063); null = locked.
+    missingUnlockedAt: timestamp('missing_unlocked_at', { withTimezone: true }),
   },
   (t) => [index('sessions_user_id_idx').on(t.userId), uniqueIndex('sessions_token_hash_uq').on(t.tokenHash)]
 );
@@ -319,6 +329,10 @@ export const walletTransactions = pgTable(
     // same thing regardless of product.
     transactionType: transactionTypeEnum('transaction_type').notNull(),
     amount: numeric('amount', { precision: 18, scale: 2 }).notNull(), // always positive; sign implied by transactionType
+    // Settlement only, optional (migration 0067). NULL = no fee (all rows
+    // before the column existed). Shown apart from amount on the Settlement
+    // tab; every balance sum uses txEffectiveAmount (amount + fee).
+    fee: numeric('fee', { precision: 18, scale: 2 }),
     wallet: text('wallet'), // Bkash/Nagad/Rocket/Upay
     occurredOn: date('occurred_on').notNull(),
     // Originally Settlement-only (Cashout's own free-text Remarks column
@@ -1336,6 +1350,13 @@ export const tickets = pgTable(
     // schema change.
     priority: ticketPriorityEnum('priority').notNull().default('normal'),
     prioritySource: text('priority_source'),
+    // Staff-set "Urgent" (migration 0058): the team needs the LEADER to reply
+    // quickly — shown on the agent app. Not tickets.priority (that's the
+    // leader's urgency for staff). Set/cleared by PATCH .../reply-urgent;
+    // cleared for good whenever the ticket becomes settled / rejected /
+    // closed_no_response. replyUrgentBy is never sent to leaders.
+    replyUrgentAt: timestamp('reply_urgent_at', { withTimezone: true }),
+    replyUrgentBy: integer('reply_urgent_by').references(() => users.id, { onDelete: 'set null' }),
     createdBy: integer('created_by').notNull().references(() => users.id),
     // Staff member handling the ticket. Set when a ticket moves to 'ongoing'
     // (PATCH .../status, the list's Claim button, or a staff reply's
@@ -1409,6 +1430,9 @@ export const ticketMessages = pgTable(
     // older messages. FK added in SQL (ticket_attachments references this
     // table too, so it's declared without .references() to avoid a cycle).
     attachmentId: integer('attachment_id'),
+    // Reply to an earlier chat message in the same ticket (migration 0057;
+    // Messenger-style quoted reply). Null for normal messages.
+    replyToId: integer('reply_to_id').references((): AnyPgColumn => ticketMessages.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1448,6 +1472,42 @@ export const ticketAttachments = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('ticket_attachments_ticket_id_idx').on(t.ticketId)]
+);
+
+// Settings → Agent App → "Ticket open hours" (migration 0060): one schedule
+// per agent ticket type code (app/lib/agentTicketTypes.ts). No row = open
+// 24/7 ("New"). days: 0 Sun … 6 Sat; times "HH:MM" Manila. Rules:
+// app/lib/ticketHours.ts; service: ticketHoursService.ts.
+export const ticketTypeHours = pgTable('ticket_type_hours', {
+  ticketType: text('ticket_type').primaryKey(),
+  days: integer('days').array().notNull(),
+  openTime: text('open_time').notNull(),
+  closeTime: text('close_time').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: integer('updated_by').references(() => users.id, { onDelete: 'set null' }),
+});
+
+// "Adding new account" 6+ shops template the leader uploaded (migration
+// 0059), one per ticket (kind). Holds ACCOUNT NUMBER + PIN: settlers only,
+// and `data` is wiped (deletedAt set) once the ticket is settled / rejected
+// / closed — see app/lib/newAccountTemplate.ts and ticketFilesService.ts.
+export const ticketFiles = pgTable(
+  'ticket_files',
+  {
+    id: serial('id').primaryKey(),
+    ticketId: integer('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().default('new_accounts'),
+    fileName: text('file_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    rowCount: integer('row_count').notNull(),
+    data: bytea('data'),
+    uploadedBy: integer('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [uniqueIndex('ticket_files_ticket_kind_uq').on(t.ticketId, t.kind)]
 );
 
 // Per-person read receipts (migration 0053). A message is delivered/seen for
@@ -1546,3 +1606,103 @@ export const estimatedBalanceWalletLinesRelations = relations(estimatedBalanceWa
   upload: one(estimatedBalanceUploads, { fields: [estimatedBalanceWalletLines.uploadId], references: [estimatedBalanceUploads.id] }),
   agent: one(agents, { fields: [estimatedBalanceWalletLines.agentId], references: [agents.id] }),
 }));
+
+// Agent app → Missing (migration 0062). Posted by the sender system via
+// /api/integrations/missing-cases; answered by the leader in the agent app.
+// Only the slip link is stored, never the file.
+export const missingCases = pgTable(
+  'missing_cases',
+  {
+    id: serial('id').primaryKey(),
+    leaderId: integer('leader_id')
+      .notNull()
+      .references(() => leaders.id),
+    shopName: text('shop_name').notNull(),
+    reference: text('reference').notNull(),
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    method: text('method').notNull(), // 'cashout' | 'sendmoney'
+    kind: text('kind').notNull(), // 'missing' | 'video'
+    walletType: text('wallet_type'), // 'nagad' | 'bkash' | 'rocket' | 'upay'; NULL only on cases from before migration 0068
+    proofUrl: text('proof_url').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    answerStatus: text('answer_status'), // null | 'received' | 'not_received'
+    answerReason: text('answer_reason'),
+    correctReference: text('correct_reference'),
+    remark: text('remark'),
+    answeredAt: timestamp('answered_at', { withTimezone: true }),
+    answeredBy: integer('answered_by').references(() => users.id),
+    // Migration 0070 — countdown (app/lib/services/missingTimerService.ts).
+    windowMs: integer('window_ms'), // NULL = old case, 2 h
+    pausedMs: bigint('paused_ms', { mode: 'number' }).notNull().default(0),
+    pausedSince: timestamp('paused_since', { withTimezone: true }), // set while its wallet is under maintenance
+    // Migration 0071 — brand from the sender API (echoed in the webhook,
+    // never shown in the app; NULL on older cases) + response webhook
+    // delivery state (app/lib/services/missingWebhookService.ts).
+    brand: text('brand'),
+    webhookSentAt: timestamp('webhook_sent_at', { withTimezone: true }),
+    webhookAttempts: integer('webhook_attempts').notNull().default(0),
+    webhookClaimedAt: timestamp('webhook_claimed_at', { withTimezone: true }),
+    webhookLastError: text('webhook_last_error'),
+  },
+  (t) => [uniqueIndex('missing_cases_reference_kind_uq').on(t.reference, t.kind), index('missing_cases_leader_id_idx').on(t.leaderId, t.id)]
+);
+
+// Settings → Agent App → Missing (migration 0070): countdown per case type
+// ('missing' | 'video'; no row = 2 h) and wallet maintenance per wallet type.
+export const missingWindowSettings = pgTable('missing_window_settings', {
+  kind: text('kind').primaryKey(),
+  windowMinutes: integer('window_minutes').notNull(),
+  updatedBy: integer('updated_by').references(() => users.id),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const missingWalletMaintenance = pgTable('missing_wallet_maintenance', {
+  walletType: text('wallet_type').primaryKey(),
+  manualOn: boolean('manual_on').notNull().default(false),
+  schedStart: timestamp('sched_start', { withTimezone: true }),
+  schedEnd: timestamp('sched_end', { withTimezone: true }),
+  activeSince: timestamp('active_since', { withTimezone: true }),
+  syncedAt: timestamp('synced_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: integer('updated_by').references(() => users.id),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Agent app → Missing PIN, one row per user account (migration 0063).
+// argon2id hash only; tries / lock are the Missing-page-only lockout.
+export const missingPins = pgTable('missing_pins', {
+  userId: integer('user_id').primaryKey().references(() => users.id),
+  pinHash: text('pin_hash').notNull(),
+  failedTries: integer('failed_tries').notNull().default(0),
+  lockCount: integer('lock_count').notNull().default(0),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Agent app → bell = staff announcements (migration 0065). Soft delete only.
+export const announcements = pgTable('announcements', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  body: text('body').notNull(),
+  createdBy: integer('created_by')
+    .notNull()
+    .references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: integer('deleted_by').references(() => users.id),
+});
+
+// One row per (announcement, user account) once read; no row = unread.
+export const announcementReads = pgTable(
+  'announcement_reads',
+  {
+    announcementId: integer('announcement_id')
+      .notNull()
+      .references(() => announcements.id),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.announcementId, t.userId] })]
+);

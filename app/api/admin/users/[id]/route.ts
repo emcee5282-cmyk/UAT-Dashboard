@@ -3,16 +3,17 @@ import { eq } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { users } from '@/app/lib/db/schema';
 import { authorizeApi } from '@/app/lib/auth/guard';
-import { ADMIN_ROLE, SYSTEM_ROLE, needsLeaderLink, normalizeRoleKey } from '@/app/lib/auth/permissions';
+import { ADMIN_ROLE, AGENT_ROLE_KEY, SYSTEM_ROLE, needsLeaderLink, normalizeRoleKey } from '@/app/lib/auth/permissions';
 import { isAssignableRole, storedPermissionsFor } from '@/app/lib/auth/roles';
 import { hashPassword } from '@/app/lib/auth/password';
 import { revokeUserSessions } from '@/app/lib/auth/session';
 import { logAudit, requestMeta } from '@/app/lib/auth/audit';
-import { cleanText, leaderExists } from '@/app/lib/auth/userAdmin';
+import { resetPin } from '@/app/lib/services/missingPinService';
+import { checkAgentFamilies, cleanText, leaderExists } from '@/app/lib/auth/userAdmin';
 import { isKnownTeam } from '@/app/lib/auth/teams';
 
-type Action = 'update' | 'reset_password' | 'unlock' | 'deactivate' | 'reactivate';
-const ACTIONS: Action[] = ['update', 'reset_password', 'unlock', 'deactivate', 'reactivate'];
+type Action = 'update' | 'reset_password' | 'unlock' | 'deactivate' | 'reactivate' | 'reset_missing_pin';
+const ACTIONS: Action[] = ['update', 'reset_password', 'unlock', 'deactivate', 'reactivate', 'reset_missing_pin'];
 
 // One PATCH per row action from User Management. Users are never deleted —
 // "deactivate" is the removal path, so audit history keeps its references.
@@ -73,14 +74,24 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (needsLeader && (!leaderId || !Number.isInteger(leaderId) || !(await leaderExists(leaderId)))) {
       return NextResponse.json({ error: 'This role raises tickets, so the account must be linked to a leader name.', field: 'leaderId' }, { status: 400 });
     }
-
+    // Agent (sub agent): Parent leader (leaderId above) + at least one of that
+    // leader's families. Read on every request by the session, so a change
+    // applies at once. Every other role: no families.
+    let agentFamilies: string[] | null = null;
+    if (role === AGENT_ROLE_KEY) {
+      const fam = await checkAgentFamilies(leaderId!, body.agentFamilies);
+      if ('error' in fam) return NextResponse.json({ error: fam.error, field: 'agentFamilies' }, { status: 400 });
+      agentFamilies = fam.families;
+    }
+  
     const nextLeaderId = needsLeader ? leaderId : null;
-    await db.update(users).set({ name, team, role, leaderId: nextLeaderId, updatedAt: now }).where(eq(users.id, targetId));
+    await db.update(users).set({ name, team, role, leaderId: nextLeaderId, agentFamilies, updatedAt: now }).where(eq(users.id, targetId));
 
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     if (name !== target.name) changes.name = { from: target.name, to: name };
     if (team !== target.team) changes.team = { from: target.team, to: team };
     if (nextLeaderId !== target.leaderId) changes.leaderId = { from: target.leaderId, to: nextLeaderId };
+    if ((target.agentFamilies ?? []).join(',') !== (agentFamilies ?? []).join(',')) changes.agentFamilies = { from: target.agentFamilies ?? null, to: agentFamilies };
     if (Object.keys(changes).length > 0) {
       await logAudit({ event: 'user_edited', actorUserId: actorId, targetUserId: targetId, meta, details: changes });
     }
@@ -107,7 +118,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         updatedAt: now,
       })
       .where(eq(users.id, targetId));
-    await revokeUserSessions(targetId);
+    await revokeUserSessions(targetId, 'admin_reset');
     await logAudit({ event: 'password_reset', actorUserId: actorId, targetUserId: targetId, meta });
     return NextResponse.json({ ok: true, username: target.username, tempPassword }, { headers: { 'Cache-Control': 'no-store' } });
   }
@@ -118,10 +129,19 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return NextResponse.json({ ok: true });
   }
 
+  // Agent app → Missing PIN: clears the PIN, its wrong tries and lock; the
+  // leader creates a new one the next time they open Missing.
+  if (action === 'reset_missing_pin') {
+    if (!target.leaderId) return NextResponse.json({ error: 'Only leader accounts have a Missing PIN.' }, { status: 400 });
+    const had = await resetPin(targetId);
+    await logAudit({ event: 'missing_pin_reset', actorUserId: actorId, targetUserId: targetId, meta, details: { hadPin: had } });
+    return NextResponse.json({ ok: true });
+  }
+
   if (action === 'deactivate') {
     if (isSelf) return NextResponse.json({ error: 'You cannot deactivate your own account.' }, { status: 400 });
     await db.update(users).set({ status: 'deactivated', updatedAt: now }).where(eq(users.id, targetId));
-    await revokeUserSessions(targetId);
+    await revokeUserSessions(targetId, 'deactivated');
     await logAudit({ event: 'user_deactivated', actorUserId: actorId, targetUserId: targetId, meta });
     return NextResponse.json({ ok: true });
   }

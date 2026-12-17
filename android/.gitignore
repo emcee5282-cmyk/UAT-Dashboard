@@ -1,0 +1,15 @@
+# Signing secrets — never commit
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
+# Build output / local machine
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+captures/
+.cxx/

@@ -21,7 +21,7 @@ import { downloadTemplate, type TemplateModule } from '../lib/templates';
 import { displayNum, parseAmount } from '../lib/format';
 import { parseWorkbookFile, mapSettlementRows, mapTopUpRows, mapOpeningRows, type SettlementImportRow, type TopUpImportRow, type OpeningImportRow } from '../lib/xlsxParser';
 import {
-  validateSettlementRows, checkBrandField, checkAgentNameField, checkWalletField, checkAmountField, checkDateField, parseImportDate,
+  validateSettlementRows, checkBrandField, checkAgentNameField, checkWalletField, checkAmountField, checkFeeField, checkDateField, parseImportDate,
   type ValidationEntry, type ValidationConfig,
 } from '../lib/settlementValidation';
 import { getBusinessToday, manilaFields, formatManilaClockTime } from '../lib/businessDate';
@@ -55,6 +55,7 @@ type ImportRow = {
   brand?: string;
   wallet?: string;
   amount?: string;
+  fee?: string; // Settlement only, optional
   date?: string;
   remarks?: string;
   type?: string;
@@ -138,6 +139,7 @@ const ISSUE_FIELD_TO_KEY: Record<string, string> = {
   'Agent Name Format': 'agentName',
   Wallet: 'wallet',
   Amount: 'amount',
+  Fee: 'fee',
   Date: 'date',
   Type: 'type',
   Remarks: 'remarks',
@@ -367,6 +369,11 @@ type BulkImportModalProps = {
   // balanceTotals only — "Balance Limit" or "Manage Accounts" picked; the
   // page swaps back to BalanceLimitUploadModal with that choice selected.
   onPickBalanceLimit?: (kind: 'balancelimit' | 'accounts') => void;
+  // Opening estimate opened from a Balance page's upload dialog (the
+  // "Estimate Opening Balance" checkbox lives there now, not on Opening):
+  // opens already ticked; unticking calls this so the page swaps back to
+  // BalanceLimitUploadModal.
+  onUntickEstimate?: () => void;
   // Open/close without the pop-in / fade-out — set by the page while it
   // swaps between this and BalanceLimitUploadModal, so the swap looks like
   // one dialog changing content.
@@ -395,9 +402,11 @@ export default function BulkImportModal({
   estimateVariant = 'opening',
   initialEstimateKind,
   onPickBalanceLimit,
+  onUntickEstimate,
   instant = false,
 }: BulkImportModalProps) {
   const isBalanceTotals = estimateVariant === 'balanceTotals';
+  const estimateFromBalance = !isBalanceTotals && onUntickEstimate !== undefined;
   // Opening's own route pair vs the balance-totals single endpoint.
   const estimateShopsUrl = isBalanceTotals ? `${estimateApiBasePath}` : `${estimateApiBasePath}/upload-estimated-balance`;
   const estimateLastImportUrl = isBalanceTotals ? `${estimateApiBasePath}` : `${estimateApiBasePath}/estimated-balance`;
@@ -570,11 +579,11 @@ export default function BulkImportModal({
   // Balance totals: Estimate Mode is the whole wizard (no checkbox), opened
   // with the DP/WD choice the page's picker already made.
   useEffect(() => {
-    if (!isOpen || !isBalanceTotals) return;
+    if (!isOpen || !(isBalanceTotals || estimateFromBalance)) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- seeds the wizard's mode/kind each time it opens (same reset-on-open pattern as the scan effect below)
     setEstimateMode(true);
-    setEstimateKind(initialEstimateKind ?? null);
-  }, [isOpen, isBalanceTotals, initialEstimateKind]);
+    setEstimateKind(isBalanceTotals ? initialEstimateKind ?? null : null);
+  }, [isOpen, isBalanceTotals, estimateFromBalance, initialEstimateKind]);
 
   // Balance totals keep a Last Import per kind — show the chosen kind's.
   const shownLastImport = isBalanceTotals ? (estimateKind ? balanceLastImports[estimateKind] : null) : lastImport;
@@ -663,6 +672,8 @@ export default function BulkImportModal({
     const sixthField: RecordFormField = moduleKind === 'topup'
       ? { key: 'type', label: 'Type', kind: 'combobox', options: typeOptions, required: true }
       : { key: 'remarks', label: 'Remarks', kind: 'combobox', options: remarksSuggestions, allowCustom: true };
+    // Settlement's optional Fee sits beside Amount (adjacent amount fields pair up).
+    if (moduleKind === 'settlement') base.push({ key: 'fee', label: 'Fee', kind: 'amount', placeholder: 'Optional' });
     return [...base, sixthField, { key: 'date', label: 'Date', kind: 'date', required: true }];
   }, [brandOptions, agentRoster, walletOptions, remarksSuggestions, typeOptions, moduleKind]);
 
@@ -679,6 +690,7 @@ export default function BulkImportModal({
         : checkAgentNameField(value, validationConfig);
       case 'wallet': return checkWalletField(value, validationConfig);
       case 'amount': return checkAmountField(value);
+      case 'fee': return checkFeeField(value);
       case 'date': return checkDateField(value);
       case 'type': return checkTypeField(value, validationConfig);
       case 'openingBalance': return checkOptionalAmountField(value);
@@ -754,6 +766,7 @@ export default function BulkImportModal({
       agentName: toProperCase(editingRow.agentName),
       wallet: toProperCase(editingRow.wallet ?? ''),
       amount: editingRow.amount ? String(parseAmount(editingRow.amount)) : '',
+      ...(moduleKind === 'settlement' ? { fee: editingRow.fee ? String(parseAmount(editingRow.fee)) : '' } : {}),
       [sixthKey]: moduleKind === 'topup' ? (editingRow.type ?? '') : (editingRow.remarks ?? ''),
       date: formatDateForEdit(editingRow.date ?? ''),
     };
@@ -806,7 +819,7 @@ export default function BulkImportModal({
           wallet: values.wallet ?? '',
           amount: values.amount ?? '',
           date: values.date ?? '',
-          ...(moduleKind === 'topup' ? { type: values.type ?? '' } : { remarks: values.remarks ?? '' }),
+          ...(moduleKind === 'topup' ? { type: values.type ?? '' } : { remarks: values.remarks ?? '', fee: values.fee ?? '' }),
         };
       });
       const { entries: newEntries, alreadyImportedMatchByRow: newMatches } = runValidation(updatedRows, existingRecords);
@@ -860,7 +873,7 @@ export default function BulkImportModal({
     }
     // Balance totals is Estimate Mode only — "Import Another File" stays on
     // it (kind cleared so the user picks again).
-    setEstimateMode(isBalanceTotals);
+    setEstimateMode(isBalanceTotals || estimateFromBalance);
     setEstimateKind(null);
     setEstimateShopCount(0);
     setEstimateCountByDate({});
@@ -881,7 +894,7 @@ export default function BulkImportModal({
       clearInterval(estimateProgressTimerRef.current);
       estimateProgressTimerRef.current = null;
     }
-  }, [isBalanceTotals]);
+  }, [isBalanceTotals, estimateFromBalance]);
 
   const requestClose = useCallback(() => {
     cancelImportRef.current();
@@ -1663,7 +1676,7 @@ export default function BulkImportModal({
         // Send Money Balance upload (DP/WD): same indigo as the Balance Limit /
         // Manage Accounts wizard it swaps with (BalanceLimitUploadModal), so
         // the one "What is this file?" dialog never changes color.
-        style={isBalanceTotals ? ({ '--product-accent': '#4f46e5', '--product-accent-soft': 'rgba(79, 70, 229, 0.08)' } as CSSProperties) : undefined}
+        style={isBalanceTotals || estimateFromBalance ? ({ '--product-accent': '#4f46e5', '--product-accent-soft': 'rgba(79, 70, 229, 0.08)' } as CSSProperties) : undefined}
       >
         <div className="flex items-start justify-between gap-3 p-6 pb-0">
           <div className="flex items-center gap-2.5">
@@ -1745,7 +1758,10 @@ export default function BulkImportModal({
                   <input
                     type="checkbox"
                     checked={estimateMode}
-                    onChange={(event) => { setEstimateMode(event.target.checked); setEstimateKind(null); setScanError(null); }}
+                    onChange={(event) => {
+                      if (!event.target.checked && onUntickEstimate) { onUntickEstimate(); return; }
+                      setEstimateMode(event.target.checked); setEstimateKind(null); setScanError(null);
+                    }}
                     className="mt-0.5 h-[18px] w-[18px] shrink-0 rounded-[5px] border-border accent-[color:var(--ui-accent)]"
                   />
                   <div className="min-w-0">

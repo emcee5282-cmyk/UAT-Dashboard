@@ -29,10 +29,16 @@ export type ChatMessage = {
   thumbUrl: string | null;
   imageWidth: number | null;
   imageHeight: number | null;
+  // Messenger-style quoted reply (migration 0057): the message this one
+  // answers — short preview only. senderName is staff-only, like above.
+  replyTo: { id: number; senderRole: 'leader' | 'staff' | 'system'; senderName?: string | null; text: string; hasImage: boolean } | null;
   createdAt: Date;
 };
 
 const sender = alias(users, 'msg_sender');
+const replyMsg = alias(ticketMessages, 'reply_msg');
+const replySender = alias(users, 'reply_sender');
+const REPLY_PREVIEW_CHARS = 140;
 
 type Page = { messages: ChatMessage[]; hasMore: boolean };
 
@@ -72,11 +78,19 @@ export async function loadChatMessages(opts: {
       hasThumb: sql<boolean>`(${ticketAttachments.thumbData} IS NOT NULL)`,
       width: ticketAttachments.width,
       height: ticketAttachments.height,
+      replyId: replyMsg.id,
+      replyRole: replyMsg.senderRole,
+      replyText: sql<string | null>`left(${replyMsg.message}, ${REPLY_PREVIEW_CHARS})`,
+      replyHasImage: sql<boolean>`(${replyMsg.attachmentId} IS NOT NULL OR (${replyMsg.attachmentData} IS NOT NULL AND ${replyMsg.attachmentMimeType} LIKE 'image/%'))`,
+      replySenderName: replySender.name,
+      replySenderUsername: replySender.username,
       createdAt: ticketMessages.createdAt,
     })
     .from(ticketMessages)
     .leftJoin(sender, eq(sender.id, ticketMessages.senderId))
     .leftJoin(ticketAttachments, eq(ticketAttachments.id, ticketMessages.attachmentId))
+    .leftJoin(replyMsg, eq(replyMsg.id, ticketMessages.replyToId))
+    .leftJoin(replySender, eq(replySender.id, replyMsg.senderId))
     .where(and(...where))
     .orderBy(forward ? asc(ticketMessages.id) : desc(ticketMessages.id));
   const rows = opts.all ? await query : await query.limit(limit + 1);
@@ -101,6 +115,16 @@ export async function loadChatMessages(opts: {
         thumbUrl: attachmentUrl && r.hasThumb ? `${attachmentUrl}?thumb=1` : attachmentUrl,
         imageWidth: r.width ?? null,
         imageHeight: r.height ?? null,
+        replyTo:
+          r.replyId != null && r.replyRole
+            ? {
+                id: r.replyId,
+                senderRole: r.replyRole,
+                ...(isStaff ? { senderName: r.replySenderName || r.replySenderUsername || null } : {}),
+                text: r.replyText ?? '',
+                hasImage: !!r.replyHasImage,
+              }
+            : null,
         createdAt: r.createdAt,
       };
     }),

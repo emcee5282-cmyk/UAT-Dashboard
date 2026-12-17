@@ -12,6 +12,7 @@
 import { eq, and, gte, desc, inArray } from 'drizzle-orm';
 import { getDb } from '../db/client';
 import * as schema from '../db/schema';
+import { txEffectiveAmount } from '../db/txAmount';
 import {
   computeCompanyBalance,
   computeAgentWithdrawal,
@@ -194,7 +195,7 @@ export async function getTopUpSettlementTotals(product: Product): Promise<Map<st
     .select({
       agentId: schema.walletTransactions.agentId,
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
     })
     .from(schema.walletTransactions)
     .where(and(
@@ -242,6 +243,9 @@ export type AgentBalanceRow = {
   sdpVsBalance: number;
   walletStatus: string;
   walletType: string[];
+  // Every wallet's type code (logged in or not), deduped — the agent app
+  // Balance tab's Wallet filter, so a disconnected shop still has its wallets.
+  walletTypeAll?: string[];
 };
 
 // Cache for getAgentBalances()/getAgentBalancesForBalancePage() — profiled
@@ -346,7 +350,7 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
     .select({
       agentId: schema.walletTransactions.agentId,
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
     })
     .from(schema.walletTransactions)
     .where(and(
@@ -420,6 +424,7 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
     const walletType = Array.from(new Set(
       wallets.filter((w) => w.isLoggedIn && w.walletTypeCode).map((w) => w.walletTypeCode as string)
     ));
+    const walletTypeAll = Array.from(new Set(wallets.filter((w) => w.walletTypeCode).map((w) => w.walletTypeCode as string)));
 
     return {
       agentId: agent.id,
@@ -444,6 +449,7 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
       sdpVsBalance,
       walletStatus,
       walletType,
+      walletTypeAll,
     };
   });
 }
@@ -599,7 +605,7 @@ async function getAgentBalancesForBalancePageUncached(product: Product): Promise
     .select({
       agentId: schema.walletTransactions.agentId,
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
       wallet: schema.walletTransactions.wallet,
     })
     .from(schema.walletTransactions)

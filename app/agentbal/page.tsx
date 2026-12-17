@@ -18,23 +18,27 @@ import TableLoadingSpinner from '../components/TableLoadingSpinner';
 import FilterDropdown from '../components/FilterDropdown';
 import ColumnsDropdown from '../components/ColumnsDropdown';
 import BalanceLimitUploadModal from '../components/BalanceLimitUploadModal';
+import BulkImportModal from '../components/BulkImportModal';
+import { extractRealShopName } from '../lib/realShopName';
 import { classifyFetchError, type ClassifiedError, assertAllOk } from '../lib/errors';
-import { rawVal, fmt, fmtAbbrev, exportNum } from '@/app/lib/format';
-import { parseCsvLines } from '../lib/csv';
-import { normalizeOpeningAgentName, extractOpeningWalletTypeSuffix } from '../lib/realShopName';
-import { getBusinessToday, toBusinessDate, parseCardCutoffDate } from '../lib/businessDate';
-import {
-  computeWalletStatus,
-  WALLET_STATUS_OPTIONS,
-  computeCompanyBalance,
-  computeAgentWithdrawal,
-  computeSdpVsBalance,
-  resolveBrand,
-  isLockedStatus,
-} from '../lib/balanceEngine';
+import { fmt, fmtAbbrev, exportNum } from '@/app/lib/format';
 import { getPreference, setPreference } from '../lib/preferences';
-import type { BalanceLimitWalletRow } from '../lib/db/read/balanceLimit';
-import type { AgentBalanceSplitRow as PgAgentBalanceRow } from '@/app/lib/services/balanceService';
+import { WALLET_STATUS_OPTIONS } from '@/app/lib/balanceEngine';
+import {
+  CO_COLUMN_IDS,
+  displayNum,
+  getColumnDisplayText,
+  parseNumber,
+  sdpDisplay,
+  coQueryToParams,
+  toProperCase,
+  WALLET_TYPE_FILTER_LABELS,
+  type CoBalanceQuery,
+  type CoBalanceRow,
+  type CoBalanceTableResponse,
+  type CoColumnKey,
+  type CoKpis,
+} from '@/app/lib/cashoutBalanceTable';
 import { useCan } from '@/app/lib/auth/useSession';
 
 // Page-scoped font override (Manrope for body/labels, Space Grotesk for
@@ -45,181 +49,21 @@ import { useCan } from '@/app/lib/auth/useSession';
 const manrope = Manrope({ subsets: ['latin'], variable: '--font-manrope', display: 'swap' });
 const spaceGrotesk = Space_Grotesk({ subsets: ['latin'], variable: '--font-space-grotesk', display: 'swap' });
 
-type OpeningRow = {
-  agentName: string;
-  openingBal: string;
-  sdp: string;
-  leader: string;
+// One table row — shape + helpers shared with the server (app/lib/cashoutBalanceTable.ts).
+type MergedRow = CoBalanceRow;
+
+const EMPTY_ROWS: MergedRow[] = [];
+const EMPTY_ROSTER: string[] = [];
+const EMPTY_KPIS: CoKpis = {
+  totalDP: 0, totalWD: 0, totalSdp: 0, totalTopUp: 0, totalSettlement: 0,
+  totalBalanceInside: 0, totalRunningBalance: 0, totalOpening: 0, totalAgentWithdrawal: 0,
 };
-
-type MergedRow = OpeningRow & {
-  // Real agents.agent_code — distinct from `agentName` (the display label)
-  // only for a per-wallet split row on the Postgres path, where agentName
-  // is instead the Opening file's own raw per-wallet text (e.g.
-  // "N-K1AG-T1-SANGE006-BK"). Anything that needs to match against the real
-  // roster (e.g. the Balance Limit upload wizard's own agentRoster prop)
-  // must use this field, not agentName.
-  agentCode: string;
-  agentTotalDP: number;
-  agentTotalWD: number;
-  totalTopUp: number;
-  totalStlm: number;
-  balanceInside: number;
-  runningBalance: number;
-  agentWithdrawal: number;
-  sdpVsBalance: number;
-  walletStatus: string;
-  brand: string;
-  walletType: string;
-};
-
-function displayNum(val: string | number | null | undefined): string {
-  if (val === null || val === undefined) return '−';
-
-  let num: number;
-  if (typeof val === 'number') {
-    num = val;
-  } else {
-    const cleaned = val.replace(/"/g, '').replace(/,/g, '').trim();
-    if (cleaned === '-' || cleaned === '') return '−';
-    num = parseFloat(cleaned);
-  }
-
-  if (isNaN(num) || Math.abs(num) < 0.01) return '−';
-
-  const formatted = Math.abs(num).toLocaleString('en-PH', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return num < 0 ? `-${formatted}` : formatted;
-}
-
-function numOrBlank(num: number): number | undefined {
-  return Math.abs(num) < 0.01 ? undefined : num;
-}
-
-function parseNumber(val: string): number {
-  const cleaned = (val ?? '').replace(/"/g, '').replace(/,/g, '').trim();
-  if (cleaned === '-' || cleaned === '') return 0;
-  const num = parseFloat(cleaned);
-  return isNaN(num) ? 0 : num;
-}
-
-// A shop auto-created by the Balance Limit upload (unmatched shop code with
-// real DP/WD activity — see balanceLimitService.ts) has no real SDP to show
-// (the column is numeric, so it can't literally store "NEW SHOP" — leader
-// is the one field that actually carries that text, via a real "NEW SHOP"
-// leader record). Displaying the raw 0 here would misleadingly read as "a
-// real shop with zero SDP" instead of "no SDP data exists yet" — this
-// keys off the same signal every other page would use to spot one of these
-// rows: its Leader is literally "NEW SHOP".
-function sdpDisplay(row: MergedRow): string {
-  return row.leader === 'NEW SHOP' ? 'NEW SHOP' : displayNum(row.sdp);
-}
-
-// Opening sheet col G holds a "REPORT LAST UPDATE" card, e.g. "July 2 - 8:54 AM".
-// This is the cutoff: Top Up / Settlement totals should only include rows dated
-// on or after this reset point, so entries already folded into the last Opening
-// Balance reset aren't double-counted.
-function parseReportCutoffDate(openingRawRows: string[][]): Date | null {
-  for (const row of openingRawRows) {
-    const parsed = parseCardCutoffDate(row[6] ?? '');
-    if (parsed) return parsed;
-  }
-  return null;
-}
-
-const WALLET_TYPE_ORDER = [
-  { match: 'BKASH', abbreviation: 'BK' },
-  { match: 'NAGAD', abbreviation: 'NG' },
-  { match: 'ROCKET', abbreviation: 'RK' },
-  { match: 'UPAY', abbreviation: 'UP' },
-];
-const WALLET_TYPE_ABBREVIATIONS: Record<string, string> = Object.fromEntries(
-  WALLET_TYPE_ORDER.map(({ match, abbreviation }) => [match, abbreviation])
-);
-// Local-bank wallets (Bank "BRAK" / "IBBL") — Type column label only. Kept
-// out of WALLET_TYPE_ABBREVIATIONS above: that map also builds the
-// BK/NG/RK/UP per-wallet keys matched against the Opening roster.
-const LOCAL_BANK_TYPE_ORDER = [
-  { match: 'BRAK', abbreviation: 'BRACK' },
-  { match: 'IBBL', abbreviation: 'IBBL' },
-];
-
-function computeWalletType(types: string[]): string {
-  const normalized = new Set(types.map((raw) => raw.trim().toUpperCase()).filter((t) => t && t !== '-'));
-
-  const abbreviations = [...WALLET_TYPE_ORDER, ...LOCAL_BANK_TYPE_ORDER]
-    .filter(({ match }) => normalized.has(match))
-    .map(({ abbreviation }) => abbreviation);
-
-  return abbreviations.length > 0 ? abbreviations.join(', ') : '−';
-}
-
-// Same pattern as Send Money Balance's own flag (app/sendmoney/balances/
-// page.tsx) — page-scoped, explicit opt-in only. Any value other than the
-// literal 'postgres' keeps this page on Google Sheets, its always-safe
-// default. Only /api/v2/balance-limit and /api/v2/stlmtopup are already
-// unconditionally Postgres-backed above (both paths use them); this flag
-// gates the one remaining Sheets call, /api/opening, plus the roster/
-// Opening/SDP/Company Balance figures that come from it.
-function isPostgresSourceEnabled(): boolean {
-  return process.env.NEXT_PUBLIC_AGENTBAL_SOURCE === 'postgres';
-}
-
-const WALLET_TYPE_FILTER_OPTIONS = [
-  { label: 'Bkash', abbreviation: 'BK' },
-  { label: 'Nagad', abbreviation: 'NG' },
-  { label: 'Rocket', abbreviation: 'RK' },
-  { label: 'UPay', abbreviation: 'UP' },
-  { label: 'BRACK', abbreviation: 'BRACK' },
-  { label: 'IBBL', abbreviation: 'IBBL' },
-];
-
-const WALLET_TYPE_FILTER_LABELS = [...WALLET_TYPE_FILTER_OPTIONS.map((opt) => opt.label), '-'];
-
-const EXCLUDED_SDP_LEADERS = [
-  'AFF JAR', 'AIMAN', 'ALADDIN', 'JISAN', 'MIR', 'MR LEE',
-  'MUNIM', 'NIHJUM', 'NURNOBY', 'ONEMEN', 'OSMAN', 'MOTIN',
-  'ROSE', 'SAM', 'XYZ', 'SHAKIL', 'SHARIF', 'SVEN', 'TANVIR', 'ZUBAIR'
-];
-
-const BRAND_PRIORITY = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1', 'F1'];
-const BRAND_CODES = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1', 'F1'];
-
-// Leader names come from the sheet in ALL CAPS — same helper as
-// Settlement/Top Up's own toProperCase, display-only (sorting/filtering/
-// export all still key off the raw value).
-function toProperCase(str: string): string {
-  return str
-    .toLowerCase()
-    .split(/([\s-]+)/)
-    .map((part) => (/^[\s-]+$/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
-    .join('');
-}
 
 // Permanent column identifiers — same Enterprise Table V2 pattern as
 // app/stlm/page.tsx (the canonical reference); this page gets its own
 // COLUMN_IDS rather than sharing Settlement's, per that file's own note.
-const COLUMN_IDS = {
-  BRAND: 'brand',
-  LEADER: 'leader',
-  WALLET_NAME: 'walletName',
-  WALLET_TYPE: 'walletType',
-  SDP: 'sdp',
-  OPENING: 'opening',
-  TOTAL_DP: 'totalDP',
-  TOTAL_WD: 'totalWD',
-  TOP_UP: 'topUp',
-  SETTLEMENT: 'settlement',
-  COMPANY_BALANCE: 'companyBalance',
-  BALANCE_INSIDE: 'balanceInside',
-  AGENT_WITHDRAWAL: 'agentWithdrawal',
-  SDP_VS_BALANCE: 'sdpVsBalance',
-  WALLET_STATUS: 'walletStatus',
-} as const;
-
-type ColumnKey = typeof COLUMN_IDS[keyof typeof COLUMN_IDS];
+const COLUMN_IDS = CO_COLUMN_IDS;
+type ColumnKey = CoColumnKey;
 
 // Column model matches Settlement's ColumnDef shape ({key/label/visible/
 // sortable/hideable/align} — `key` kept instead of Settlement's `id` since
@@ -322,29 +166,6 @@ const WALLET_STATUS_BADGE_CHROME_PX = 30;
 // Extra breathing room so the longest value never sits flush against the
 // next column's edge.
 const EXTRA_BREATHING_ROOM_PX = 8;
-
-// Exact display string per column — mirrors renderCell's own per-column
-// JSX content, kept as plain strings here purely for width measurement.
-function getColumnDisplayText(row: MergedRow, key: ColumnKey): string {
-  switch (key) {
-    case 'brand': return row.brand;
-    case 'leader': return toProperCase(row.leader);
-    case 'walletName': return row.agentName;
-    case 'walletType': return row.walletType;
-    case 'sdp': return sdpDisplay(row);
-    case 'opening': return displayNum(row.openingBal);
-    case 'totalDP': return displayNum(row.agentTotalDP);
-    case 'totalWD': return displayNum(row.agentTotalWD);
-    case 'topUp': return displayNum(row.totalTopUp);
-    case 'settlement': return displayNum(row.totalStlm);
-    case 'balanceInside': return displayNum(String(row.balanceInside ?? 0));
-    case 'agentWithdrawal': return displayNum(String(row.agentWithdrawal));
-    case 'sdpVsBalance': return row.sdpVsBalance > 0 ? displayNum(String(Math.abs(row.sdpVsBalance))) : '−';
-    case 'walletStatus': return row.walletStatus;
-    case 'companyBalance':
-    default: return displayNum(row.runningBalance);
-  }
-}
 
 // For every visible column: measures the longest real value across the
 // full dataset (plus each column's own badge chrome, where applicable),
@@ -839,15 +660,13 @@ function renderCell(row: MergedRow, key: ColumnKey, colWidthsPx?: Partial<Record
 export default function AgentBalance() {
   // UI-only (the import API enforces data.upload server-side).
   const canUpload = useCan('page.balance.upload');
-  const [rows, setRows] = useState<MergedRow[]>([]);
-
-  // Fixed width per column — sized to each column's own longest real value
-  // across the FULL dataset (rows, not the current page/search/sort
-  // slice), so every column stays constant no matter which rows are on
-  // screen. See computeColumnWidthsPx above for why this can't just be a
-  // CSS min-width. Computed over DEFAULT_COLUMNS (not visibleColumns) so it
-  // never depends on columnDefs' own declaration order below.
-  const colWidthsPx = useMemo(() => computeColumnWidthsPx(rows, DEFAULT_COLUMNS), [rows]);
+  // One server page at a time (/api/v2/agentbal/table): the 50ish
+  // rows on screen + KPI totals + filter counts over EVERY matching shop.
+  const [data, setData] = useState<CoBalanceTableResponse | null>(null);
+  // A widest-few sample over all shops keeps column widths fixed to the full
+  // dataset, not just the page on screen.
+  const widthSamples = data?.widthSamples;
+  const colWidthsPx = useMemo(() => computeColumnWidthsPx(widthSamples ?? [], DEFAULT_COLUMNS), [widthSamples]);
 
   const [loading, setLoading] = useState(true);
   // Skeleton -> real data is a real two-step cross-fade, not an instant
@@ -877,7 +696,8 @@ export default function AgentBalance() {
   // on Opening's own page, unaffected). See fetchData's Sheets-path branch
   // below for the other source; Postgres-path (isPostgresSourceEnabled)
   // fetches it via /api/v2/agentbal's own lastImport field.
-  const [lastBalanceLimitUpload, setLastBalanceLimitUpload] = useState<Date | null>(null);
+  const lastBalanceLimitUploadIso = data?.lastBalanceLimitUpload ?? null;
+  const lastBalanceLimitUpload = useMemo(() => (lastBalanceLimitUploadIso ? new Date(lastBalanceLimitUploadIso) : null), [lastBalanceLimitUploadIso]);
   const [searchTerm, setSearchTerm] = useState('');
   const [leaderFilter, setLeaderFilter] = useState<Record<string, boolean>>({});
   const [brandFilter, setBrandFilter] = useState<Record<string, boolean>>({});
@@ -907,6 +727,11 @@ export default function AgentBalance() {
   // the modal's client-side preview can flag an unmatched shop before the
   // real upload without a second fetch.
   const [balanceLimitModalOpen, setBalanceLimitModalOpen] = useState(false);
+  // "Estimate Opening Balance" ticked in the upload dialog (moved here from
+  // the Opening page) — swaps to the Opening estimate wizard. uploadSwapping
+  // skips both dialogs' open/close animation so the swap looks like one dialog.
+  const [estimateOpeningOpen, setEstimateOpeningOpen] = useState(false);
+  const [uploadSwapping, setUploadSwapping] = useState(false);
 
   const [walletStatusFilter, setWalletStatusFilter] = useState<Record<string, boolean>>(
     () => Object.fromEntries(WALLET_STATUS_OPTIONS.map((status) => [status, true]))
@@ -917,7 +742,6 @@ export default function AgentBalance() {
   const leaderButtonRef = useRef<HTMLButtonElement>(null);
   const walletTypeButtonRef = useRef<HTMLButtonElement>(null);
   const walletStatusButtonRef = useRef<HTMLButtonElement>(null);
-  const scrollRef = useRef<number>(0);
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isHScrolled, setIsHScrolled] = useState(false);
@@ -967,380 +791,163 @@ export default function AgentBalance() {
     setWalletStatusMenuOpen(false);
   }, []);
 
-  const fetchData = useCallback(async () => {
-    scrollRef.current = window.scrollY;
-    try {
-      setSpinning(true);
-      setLoading(true);
-      setError(null);
+  // ---- Server paging ----
+  // Pages are cached by their query string; after a page shows, the NEXT page
+  // is fetched in the background so "Next" opens instantly. Refresh and
+  // uploads clear the cache (generation bump) and recompute (fresh=1).
+  const pageCacheRef = useRef(new Map<string, CoBalanceTableResponse>());
+  const inflightRef = useRef(new Map<string, Promise<CoBalanceTableResponse>>());
+  const genRef = useRef(0);
+  const freshRef = useRef(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [pageLoading, setPageLoading] = useState(false);
 
-      if (isPostgresSourceEnabled()) {
-        // Postgres path — /api/v2/agentbal already computes every financial
-        // field server-side (balanceService.ts, the same balanceEngine.ts
-        // formulas the Sheets path below calls directly), including
-        // walletStatus and walletType (raw type codes; this page's own
-        // computeWalletType() still does the abbreviate-and-join formatting,
-        // so that logic isn't duplicated a third time). No separate Balance
-        // Limit ROWS fetch is needed here — unlike the Sheets path below,
-        // which still reads them client-side for Wallet Type/Status, the
-        // Postgres route already folds that in. It does still return
-        // lastImport (Bulk Import Balance Limit's own last-upload
-        // timestamp) alongside rows, for the header's "Updated" indicator.
-        const res = await fetch(`/api/v2/agentbal?t=${Date.now()}`);
-        await assertAllOk([res]);
-        const { rows: pgRows, lastImport }: { rows: PgAgentBalanceRow[]; lastImport: { fileName: string; uploadedBy: string; completedAt: string } | null } = await res.json();
-        setLastBalanceLimitUpload(lastImport?.completedAt ? new Date(lastImport.completedAt) : null);
-        const merged: MergedRow[] = pgRows.map((row) => ({
-          agentCode: row.agentCode,
-          agentName: row.displayName,
-          openingBal: String(row.openingBalance),
-          sdp: String(row.sdp),
-          leader: row.leader,
-          agentTotalDP: row.totalDp,
-          agentTotalWD: row.totalWd,
-          totalTopUp: row.totalTopUp,
-          totalStlm: row.totalSettlement,
-          balanceInside: row.balanceInside,
-          runningBalance: row.companyBalance,
-          agentWithdrawal: row.agentWithdrawal,
-          sdpVsBalance: row.sdpVsBalance,
-          walletStatus: row.walletStatus,
-          brand: row.brand,
-          walletType: computeWalletType(row.walletType),
-        }));
-
-        setRows(merged);
-        setTimeout(() => {
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              window.scrollTo({ top: scrollRef.current, behavior: 'instant' });
-            });
-          });
-        }, 50);
-        return;
-      }
-
-      const [openingRes, balRes, stlmRes, estimatedRes] = await Promise.all([
-        fetch(`/api/opening?t=${Date.now()}`),
-        // Phase 8B — Balance Limit's own display now reads PostgreSQL
-        // (written by the validated Phase 8/8A upload pipeline), not
-        // Google Sheets. Opening/Estimated Opening below are unrelated to
-        // Balance Limit and stay on Sheets, unchanged.
-        fetch(`/api/v2/balance-limit?product=cashout&t=${Date.now()}`),
-        // Settlement/Top Up migration — reads PostgreSQL (wallet_transactions,
-        // via the Settlement/Top Up bulk-import wizards) instead of the raw
-        // "AG BD STLM + TOPUP" sheet. Server-side already applies the same
-        // topUpSettlementCutoff widening this file computes below for the
-        // Assumed Balance check, so no client-side date filtering is needed
-        // here anymore — see app/lib/services/balanceService.ts's
-        // getTopUpSettlementTotals().
-        fetch(`/api/v2/stlmtopup?product=cashout&t=${Date.now()}`),
-        fetch(`/api/opening/estimated-balance?t=${Date.now()}`),
-      ]);
-
-      await assertAllOk([openingRes, balRes, stlmRes, estimatedRes]);
-
-      const openingText = await openingRes.text();
-      const balJson: { rows: BalanceLimitWalletRow[]; lastImport: { fileName: string; uploadedBy: string; completedAt: string } | null } = await balRes.json();
-      const stlmJson: { totals: Record<string, { totalTopUp: number; totalSettlement: number }> } = await stlmRes.json();
-      const estimatedData: { balances: Record<string, number>; uploadedAt: string | null } = await estimatedRes.json();
-
-      // Balance's own "Updated" indicator (header, top-right) — reflects
-      // when the Bulk Import Balance Limit file was last uploaded, not page
-      // load time, per explicit instruction. /api/v2/balance-limit already
-      // returns this (getBalanceLimitLastImport, Phase 8B) — it just had no
-      // UI slot until now.
-      setLastBalanceLimitUpload(balJson.lastImport?.completedAt ? new Date(balJson.lastImport.completedAt) : null);
-
-      const openingRawRows = parseCsvLines(openingText);
-      // Opening's own "Updated Time" card — still needed to detect whether
-      // Opening AG has been manually refreshed yet, for the Assumed Balance
-      // validity check below AND (per explicit instruction) the Top Up/
-      // Settlement cutoff further down, so Company Balance and the
-      // Dashboard's own Top Up/Settlement (app/page.tsx) never disagree —
-      // same figures whether the user reads them here or exports this page.
-      const reportCutoffDate = parseReportCutoffDate(openingRawRows);
-
-      // Assumed Balance (uploaded via Opening's "Upload Excel Data") only
-      // takes over when BOTH hold:
-      // 1. Opening's own "Updated Time" card is still showing the PREVIOUS
-      //    business day — i.e. the real Opening reset for today hasn't
-      //    happened yet. The instant "Updated Time" catches up to today,
-      //    this stops applying on its own (no manual delete needed).
-      // 2. The upload's OWN "Last Updated" timestamp is itself from TODAY's
-      //    business day — a fresh upload made right around/after the 2AM
-      //    rollover reads as "today" already (see app/lib/businessDate.ts).
-      //    An upload left over from a prior business day (stale — no fresh
-      //    file was uploaded for today) must NOT keep being applied just
-      //    because Opening's own reset happens to be running late too.
-      // Per explicit instruction, kept as this original dual-condition check
-      // for Cashout — Send Money's own counterpart
-      // (app/sendmoney/balances/page.tsx) dropped requirement 1.
-      const estimatedUploadedAt = estimatedData.uploadedAt ? new Date(estimatedData.uploadedAt) : null;
-      const estimatedOpeningValid =
-        reportCutoffDate !== null &&
-        reportCutoffDate.getTime() < getBusinessToday().getTime() &&
-        estimatedUploadedAt !== null &&
-        toBusinessDate(estimatedUploadedAt).getTime() === getBusinessToday().getTime();
-      const estimatedBalances = new Map(Object.entries(estimatedData.balances ?? {}));
-
-      // Top Up/Settlement's own date-window widening (matching this exact
-      // rule) now happens server-side in getTopUpSettlementTotals() — see
-      // the /api/v2/stlmtopup fetch above. No client-side cutoff needed here
-      // anymore.
-
-      const openingRows = openingRawRows
-        .slice(1)
-        .filter((row) => row.some((cell) => cell.trim() !== ''))
-        .map((row) => ({
-          // Kept RAW here — display, the row's React key, and row-selection
-          // identity all key off this field, and ~1,446 real Opening AG
-          // rows are genuinely per-WALLET entries (e.g.
-          // "N-M1AG-R5-SHAKER068-BK" / "...-NG", each its own real Balance/
-          // Opening/DP/WD — confirmed live, NOT duplicates of one shop) that
-          // must stay visually distinguishable as separate rows. Matching
-          // against Postgres data (which is always bare-coded) instead
-          // happens per-lookup, below, via normalizeOpeningAgentName() /
-          // extractOpeningWalletTypeSuffix() — see the merge step's own
-          // comment for which lookups need the wallet-type suffix (DP/WD,
-          // Wallet Type, Wallet Status) vs. which stay bare-shop-code only
-          // (Top Up/Settlement, Balance Inside, Brand).
-          agentName: rawVal(row[0]),
-          openingBal: rawVal(row[1]),
-          sdp: rawVal(row[2]),
-          leader: rawVal(row[3]),
-        }))
-        .filter((row) => row.agentName && row.agentName !== '-' && row.agentName !== 'OLD')
-        .map((row) => {
-          if (!estimatedOpeningValid) return row;
-          const assumedBalance = estimatedBalances.get(row.agentName);
-          return assumedBalance === undefined ? row : { ...row, openingBal: String(assumedBalance) };
-        });
-
-      // Already clean, typed JSON objects (one row per agent/wallet-type,
-      // same shape the sheet-based parsing above used to build by hand) —
-      // no CSV header row to skip, no blank-row filtering needed.
-      const balRows = balJson.rows.filter((row) => row.agentCode && row.agentCode !== '-');
-
-      const balWalletNames = new Set(balRows.map((bal) => bal.agentCode));
-      const balanceTotals = new Map<string, { dp: number; wd: number }>();
-      // Per-WALLET DP/WD, e.g. "SHAKER068-BK". Top Up/Settlement, Brand, and
-      // Balance Inside genuinely ARE shop-level (Postgres doesn't track a
-      // per-wallet version of those) and correctly stay aggregated across
-      // however many wallets the shop has, matched via bareCode in the
-      // merge step below. Wallet Type and Wallet Status are NOT shop-level
-      // — despite being (wrongly) grouped in with the shop-level ones
-      // originally — each is a real per-wallet attribute (one Postgres
-      // agent_wallets row = one wallet's own Type/Status), confirmed live
-      // via MAYA001 (4 real wallets: BK/NG/RK/UP) whose "-UP" Opening row
-      // was showing "BK, RK, UP" / "DP + WD" instead of just UP's own
-      // "UP" / "WD Only". Those two get their own per-wallet maps below
-      // (walletTypeValuesByWallet / walletStatusValuesByWallet), same
-      // pattern as this one.
-      const balanceTotalsByWallet = new Map<string, { dp: number; wd: number }>();
-      const balanceInsideTotals = new Map<string, number>();
-      const walletStatusValues = new Map<string, string[]>();
-      const brandGroups = new Map<string, string[]>();
-      const walletTypeValues = new Map<string, string[]>();
-      // Per-WALLET Type and Status — same reasoning as balanceTotalsByWallet
-      // above: a Pattern B row (e.g. "N-M1AG-A4-MAYA001-UP") represents only
-      // ONE of a shop's several real wallets, so it must read only that
-      // wallet's own Type/Status, not every wallet's rolled up together.
-      // Confirmed live: MAYA001 has 4 real wallets (BK/NG/RK/UP), its -UP
-      // row was showing "BK, RK, UP" for Type (every logged-in wallet) and
-      // "DP + WD" for Status (dominance across all 3) instead of just UP's
-      // own "UP" / "WD Only" — this was the bug the shop-level maps below
-      // (walletTypeValues/walletStatusValues) still have for Pattern A rows
-      // (a shop's ONE combined row, where "every wallet" is correct).
-      const walletTypeValuesByWallet = new Map<string, string[]>();
-      const walletStatusValuesByWallet = new Map<string, string[]>();
-      balRows.forEach((bal) => {
-        const name = bal.agentCode;
-        // A wallet that's Disconnected (Login=No) or Disable no longer
-        // contributes its DP/WD to the shop's Total DP/WD — per explicit
-        // instruction, its own historical figures are stale/frozen and
-        // must not inflate the live-looking total. Confirmed live:
-        // FADE050's BKASH wallet is Disable with a stale 5,000 DP while
-        // its other 3 wallets are healthy DP+WD — the row's Wallet Status
-        // badge correctly shows "DP + WD" (dominance ranking across
-        // wallets is unchanged/correct), but Total DP was silently
-        // including that disabled wallet's 5,000 on top. Company Balance
-        // (opening + totalDP + topUp − totalWD − settlement) benefits
-        // automatically since it's derived from these totals.
-        const excludedFromDpWd = !bal.isLoggedIn || bal.accountStatus === 'Disable';
-        if (!excludedFromDpWd) {
-          const existing = balanceTotals.get(name) ?? { dp: 0, wd: 0 };
-          balanceTotals.set(name, {
-            dp: existing.dp + bal.totalDP,
-            wd: existing.wd + bal.totalWD,
-          });
-        }
-
-        const walletSuffix = WALLET_TYPE_ABBREVIATIONS[bal.walletType];
-        if (walletSuffix && !excludedFromDpWd) {
-          const walletKey = `${name}-${walletSuffix}`;
-          const existingWallet = balanceTotalsByWallet.get(walletKey) ?? { dp: 0, wd: 0 };
-          balanceTotalsByWallet.set(walletKey, {
-            dp: existingWallet.dp + bal.totalDP,
-            wd: existingWallet.wd + bal.totalWD,
-          });
-        }
-
-        if (bal.group && bal.group !== '-') {
-          const groups = brandGroups.get(name) ?? [];
-          groups.push(bal.group);
-          brandGroups.set(name, groups);
-        }
-
-        if (bal.accountStatus && bal.accountStatus !== '-') {
-          const statuses = walletStatusValues.get(name) ?? [];
-          // A wallet that isn't logged in reads as Disconnected regardless
-          // of what its Group would otherwise resolve to.
-          statuses.push(bal.isLoggedIn ? bal.accountStatus : 'Disconnected');
-          walletStatusValues.set(name, statuses);
-
-          if (walletSuffix) {
-            const walletKey = `${name}-${walletSuffix}`;
-            const statusesForWallet = walletStatusValuesByWallet.get(walletKey) ?? [];
-            statusesForWallet.push(bal.isLoggedIn ? bal.accountStatus : 'Disconnected');
-            walletStatusValuesByWallet.set(walletKey, statusesForWallet);
-          }
-        }
-
-        if (bal.walletType && bal.walletType !== '-' && bal.isLoggedIn) {
-          const types = walletTypeValues.get(name) ?? [];
-          types.push(bal.walletType);
-          walletTypeValues.set(name, types);
-
-          if (walletSuffix) {
-            const walletKey = `${name}-${walletSuffix}`;
-            const typesForWallet = walletTypeValuesByWallet.get(walletKey) ?? [];
-            typesForWallet.push(bal.walletType);
-            walletTypeValuesByWallet.set(walletKey, typesForWallet);
-          }
-        }
-
-        // Login=Yes alone isn't enough — a wallet whose own Account Status
-        // reads exactly "Locked" is excluded from Balance Inside regardless
-        // (same gate as balanceService.ts's own server-side version).
-        if (bal.isLoggedIn && !isLockedStatus(bal.accountStatus)) {
-          balanceInsideTotals.set(name, (balanceInsideTotals.get(name) ?? 0) + bal.balance);
-        }
-      });
-
-      // "AG BD STLM + TOPUP" is Cashout's own dedicated Settlement + Top Up
-      // sheet (replaces the old shared "Stlm Top Up" source). Top Up lives
-      // in cols B-F (indices 1-5): To Agent/Amount/Date/Wallet/Type (the
-      // sheet's own header row mislabels cols D/E as "Wallet"/"Date" — the
-      // actual data order matches this, confirmed by sampling), amounts
-      // stored positive. Settlement lives in cols H-L (indices 7-11), same
-      // field order, amounts stored negative (money leaving) so they're
-      // abs()'d. Cols Q-AA are a last-month archive and are not read.
-      // Top Up/Settlement keys are normalized (uppercased, all whitespace
-      // stripped) before every set/get on this map — /api/v2/stlmtopup keys
-      // by agents.agent_code exactly, but the Opening roster's own agentName
-      // text isn't always cased/spaced the same (e.g. "Konan001 " vs
-      // "KONAN001"), which previously (Sheets-sourced) silently dropped that
-      // agent's Top Up/Settlement from its sum since the Map key never
-      // matched. Scoped to just this lookup — opening.agentName itself is
-      // left untouched for every other map below, since those sheets
-      // haven't shown this mismatch.
-      const normalizeAgentKey = (name: string): string => name.toUpperCase().replace(/\s+/g, '');
-
-      const stlmTopUpTotals = new Map<string, { totalTopUp: number; totalSettlement: number }>();
-      for (const [agentCode, totals] of Object.entries(stlmJson.totals ?? {})) {
-        stlmTopUpTotals.set(normalizeAgentKey(agentCode), totals);
-      }
-
-      const merged: MergedRow[] = openingRows.map((opening) => {
-        // bareCode is the identity every Postgres-sourced map below is
-        // keyed by (agents.agent_code, always bare). walletSuffix is only
-        // non-null for a Pattern B row (opening.agentName carries a real
-        // wallet-account string, not a bare code) — see
-        // extractOpeningWalletTypeSuffix's own comment.
-        const bareCode = normalizeOpeningAgentName(opening.agentName);
-        const walletSuffix = extractOpeningWalletTypeSuffix(opening.agentName);
-        // DP/WD is the one figure that's genuinely per-wallet — a Pattern B
-        // row must read ONLY its own wallet's totals (balanceTotalsByWallet),
-        // never the shop's combined total (balanceTotals), or two of a
-        // shop's separate wallet rows would both show the same summed
-        // figure instead of their own real, different ones (confirmed live:
-        // SHAKER068-BK is 94,850/30,833, SHAKER068-NG is 39,320/41,300 —
-        // showing 134,170/72,133 on both was the bug this replaces).
-        const totals = walletSuffix
-          ? (balanceTotalsByWallet.get(`${bareCode}-${walletSuffix}`) ?? { dp: 0, wd: 0 })
-          : (balanceTotals.get(bareCode) ?? { dp: 0, wd: 0 });
-        // Top Up/Settlement and Balance Inside stay shop-level (bareCode
-        // only, never walletSuffix) — Postgres doesn't track "this wallet's
-        // own Top Up" as a distinct concept, so a shop's several Pattern B
-        // rows correctly show the SAME (correct) value for both, same as
-        // they always have for a normal multi-wallet shop's one row. Wallet
-        // Type and Wallet Status are NOT shop-level though — each is a real
-        // per-wallet attribute in Postgres (see walletTypeValuesByWallet's
-        // comment above) — a Pattern B row must read only its own wallet's
-        // Type/Status, same as DP/WD already does.
-        const stlmTopUp = stlmTopUpTotals.get(normalizeAgentKey(bareCode));
-        const totalTopUp = stlmTopUp?.totalTopUp ?? 0;
-        const totalStlm = stlmTopUp?.totalSettlement ?? 0;
-        const balanceInside = balanceInsideTotals.get(bareCode) ?? 0;
-        const runningBalance = computeCompanyBalance(parseNumber(opening.openingBal), totals.dp, totalTopUp, totals.wd, totalStlm);
-        const sdpNum = parseNumber(opening.sdp);
-        const walletStatus = balWalletNames.has(bareCode)
-          ? computeWalletStatus(
-              walletSuffix
-                ? (walletStatusValuesByWallet.get(`${bareCode}-${walletSuffix}`) ?? [])
-                : (walletStatusValues.get(bareCode) ?? [])
-            )
-          : 'No Record';
-        return {
-          ...opening,
-          agentCode: bareCode,
-          agentTotalDP: totals.dp,
-          agentTotalWD: totals.wd,
-          totalTopUp,
-          totalStlm,
-          balanceInside,
-          runningBalance,
-          agentWithdrawal: computeAgentWithdrawal(runningBalance, balanceInside),
-          sdpVsBalance: computeSdpVsBalance(opening.leader, opening.sdp, sdpNum, runningBalance, EXCLUDED_SDP_LEADERS),
-          walletStatus,
-          // Second arg stays the RAW opening.agentName on purpose — resolveBrand's
-          // own fallback (zero real Group data) matches a brand code as a
-          // substring of this string, and a Pattern B row's raw account text
-          // (e.g. "N-M1AG-R5-...") still carries that brand segment ("M1")
-          // even though bareCode itself ("SHAKER068") no longer does.
-          brand: resolveBrand(brandGroups.get(bareCode) ?? [], opening.agentName, { brandPriority: BRAND_PRIORITY, brandCodes: BRAND_CODES }),
-          walletType: computeWalletType(
-            walletSuffix
-              ? (walletTypeValuesByWallet.get(`${bareCode}-${walletSuffix}`) ?? [])
-              : (walletTypeValues.get(bareCode) ?? [])
-          ),
-        };
-      });
-
-      setRows(merged);
-      setTimeout(() => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            window.scrollTo({ top: scrollRef.current, behavior: 'instant' });
-          });
-        });
-      }, 50);
-    } catch (err) {
-      setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setLoading(false);
-      setSpinning(false);
+  const getPage = useCallback((key: string, fresh = false): Promise<CoBalanceTableResponse> => {
+    if (!fresh) {
+      const hit = pageCacheRef.current.get(key);
+      if (hit) return Promise.resolve(hit);
+      const pending = inflightRef.current.get(key);
+      if (pending) return pending;
     }
+    const gen = genRef.current;
+    const request = (async () => {
+      const res = await fetch(`/api/v2/agentbal/table?${key}${fresh ? '&fresh=1' : ''}`);
+      await assertAllOk([res]);
+      const body: CoBalanceTableResponse = await res.json();
+      if (gen === genRef.current) {
+        const cache = pageCacheRef.current;
+        if (cache.size >= 40) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(key, body);
+      }
+      return body;
+    })();
+    inflightRef.current.set(key, request);
+    request
+      .finally(() => {
+        if (inflightRef.current.get(key) === request) inflightRef.current.delete(key);
+      })
+      .catch(() => {});
+    return request;
   }, []);
 
+  // Search waits 300ms after the last keystroke before asking the server.
+  const [searchQuery, setSearchQuery] = useState('');
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const timer = setTimeout(() => setSearchQuery(searchTerm), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Any search / filter / sort change goes back to page 1 — done during
+  // render (not in an effect) so a request for the old page number is never sent.
+  const filtersKey = JSON.stringify([searchQuery, leaderFilter, brandFilter, walletStatusFilter, walletTypeFilter, sortColumn, sortDirection]);
+  const [pageFiltersKey, setPageFiltersKey] = useState(filtersKey);
+  if (pageFiltersKey !== filtersKey) {
+    setPageFiltersKey(filtersKey);
+    setPage(1);
+  }
+
+  const presentWalletStatuses = data?.options.walletStatuses;
+  const queryKey = useMemo(() => {
+    const unchecked = (record: Record<string, boolean>) =>
+      Object.keys(record).filter((key) => record[key] === false).sort();
+    const statuses = presentWalletStatuses ?? WALLET_STATUS_OPTIONS;
+    const query: CoBalanceQuery = {
+      search: searchQuery,
+      exLeaders: unchecked(leaderFilter),
+      exBrands: unchecked(brandFilter),
+      exWalletTypes: unchecked(walletTypeFilter),
+      walletStatuses: statuses.some((status) => !walletStatusFilter[status])
+        ? statuses.filter((status) => walletStatusFilter[status])
+        : null,
+      sort: sortColumn,
+      dir: sortDirection,
+      page,
+      size: rowsPerPage,
+    };
+    return coQueryToParams(query).toString();
+  }, [searchQuery, leaderFilter, brandFilter, walletTypeFilter, walletStatusFilter, presentWalletStatuses, sortColumn, sortDirection, page, rowsPerPage]);
 
   useEffect(() => {
-    setPage(1);
-  }, [searchTerm, leaderFilter, brandFilter, walletStatusFilter, walletTypeFilter, sortColumn, sortDirection]);
+    let cancelled = false;
+    const requested = new URLSearchParams(queryKey);
+    const show = (result: CoBalanceTableResponse) => {
+      setData(result);
+      setError(null);
+      // Server clamps a page past the end (e.g. after a filter shrank the list).
+      if (String(result.page) !== requested.get('page')) setPage(result.page);
+      if (result.page * Number(requested.get('size')) < result.total) {
+        const next = new URLSearchParams(queryKey);
+        next.set('page', String(result.page + 1));
+        getPage(next.toString()).catch(() => {});
+      }
+    };
+    const cached = freshRef.current ? undefined : pageCacheRef.current.get(queryKey);
+    if (cached) {
+      show(cached);
+      setLoading(false);
+      setPageLoading(false);
+      return;
+    }
+    // Next tick: a filter change also resets the page to 1 in the same
+    // commit, so the stale-page request is dropped before it is sent.
+    const timer = setTimeout(() => {
+      setPageLoading(true);
+      const fresh = freshRef.current;
+      freshRef.current = false;
+      getPage(queryKey, fresh)
+        .then((result) => {
+          if (!cancelled) show(result);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
+        })
+        .finally(() => {
+          if (cancelled) return;
+          setLoading(false);
+          setPageLoading(false);
+          setSpinning(false);
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [queryKey, reloadTick, getPage]);
+
+  // Every shop code, only for the Balance Limit upload's roster check —
+  // fetched when that wizard opens.
+  const [roster, setRoster] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!balanceLimitModalOpen || roster !== null) return;
+    let cancelled = false;
+    fetch('/api/v2/agentbal/table?roster=1')
+      .then(async (res) => {
+        await assertAllOk([res]);
+        const body: { roster: string[] } = await res.json();
+        if (!cancelled) setRoster(body.roster);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [balanceLimitModalOpen, roster]);
+
+  // Refresh button, error Retry, and after every upload: drop cached pages
+  // and recompute on the server.
+  const refreshData = useCallback(() => {
+    genRef.current += 1;
+    pageCacheRef.current.clear();
+    inflightRef.current.clear();
+    freshRef.current = true;
+    setRoster(null);
+    setSpinning(true);
+    setLoading(true);
+    setReloadTick((tick) => tick + 1);
+  }, []);
+
 
   useEffect(() => {
     setMounted(true);
@@ -1372,27 +979,20 @@ export default function AgentBalance() {
     [columnDefs]
   );
 
-  const walletStatusOptions = useMemo(() => {
-    const present = new Set(rows.map((row) => row.walletStatus));
-    return WALLET_STATUS_OPTIONS.filter((status) => present.has(status));
-  }, [rows]);
+  // Option lists come from the server (over ALL shops); counts are faceted
+  // there (search + the other filters), same rules as before.
+  const walletStatusOptions = useMemo(() => data?.options.walletStatuses ?? [], [data]);
 
   const anyWalletStatusUnchecked = walletStatusOptions.some((status) => !walletStatusFilter[status]);
   const selectedWalletStatusCount = walletStatusOptions.filter((status) => walletStatusFilter[status]).length;
 
-  const leaderOptions = useMemo(() => {
-    const leaders = Array.from(new Set(rows.map((row) => row.leader).filter(Boolean))).sort((a, b) => a.localeCompare(b));
-    return leaders;
-  }, [rows]);
+  const leaderOptions = useMemo(() => data?.options.leaders ?? [], [data]);
 
   const isLeaderChecked = (name: string) => leaderFilter[name] !== false;
   const anyLeaderUnchecked = leaderOptions.some((name) => !isLeaderChecked(name));
   const selectedLeaderCount = leaderOptions.filter((name) => isLeaderChecked(name)).length;
 
-  const brandOptions = useMemo(() => {
-    const brands = Array.from(new Set(rows.map((row) => row.brand).filter(Boolean))).sort((a, b) => a.localeCompare(b));
-    return brands;
-  }, [rows]);
+  const brandOptions = useMemo(() => data?.options.brands ?? [], [data]);
 
   const isBrandChecked = (name: string) => brandFilter[name] !== false;
   const anyBrandUnchecked = brandOptions.some((name) => !isBrandChecked(name));
@@ -1406,268 +1006,55 @@ export default function AgentBalance() {
 
   const anyFilterActive = anyBrandUnchecked || anyLeaderUnchecked || anyWalletTypeUnchecked || anyWalletStatusUnchecked;
 
-  const searchedRows = useMemo(() => {
-    const query = searchTerm.toLowerCase();
-    if (!query) return rows;
+  const facets = data?.facets;
+  const leaderFilterOptions = useMemo(
+    () => leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: facets?.leader[name] ?? 0 })),
+    [leaderOptions, facets]
+  );
+  const brandFilterOptions = useMemo(
+    () => brandOptions.map((name) => ({ value: name, label: name, count: facets?.brand[name] ?? 0 })),
+    [brandOptions, facets]
+  );
+  const walletStatusFilterOptions = useMemo(
+    () => walletStatusOptions.map((status) => ({ value: status, label: status, count: facets?.walletStatus[status] ?? 0 })),
+    [walletStatusOptions, facets]
+  );
+  const walletTypeFilterOptions = useMemo(
+    () => walletTypeOptions.map((name) => ({ value: name, label: name, count: facets?.walletType[name] ?? 0 })),
+    [walletTypeOptions, facets]
+  );
 
-    return rows.filter((row) => {
-      const haystack = `${row.leader} ${row.agentName} ${row.openingBal} ${row.sdp}`.toLowerCase();
-      return haystack.includes(query);
-    });
-  }, [rows, searchTerm]);
+  // Hero + grid KPI cards (Running Balance hero with vs-Opening delta +
+  // Discrepancy; Total DP, SDP, Total WD, Actual Balance, Top Up, Settlement)
+  // — totals computed on the server over EVERY matching shop, not the page.
+  const kpis: CoKpis = data?.kpis ?? EMPTY_KPIS;
 
-  const filteredRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (walletStatusOptions.some((status) => !walletStatusFilter[status])) {
-      list = list.filter((row) => walletStatusFilter[row.walletStatus]);
-    }
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) {
-      list = list.filter((row) => {
-        if (row.walletType === '−') return isWalletTypeChecked('-');
-        const rowAbbreviations = row.walletType.split(', ');
-        return WALLET_TYPE_FILTER_OPTIONS.some(
-          (opt) => rowAbbreviations.includes(opt.abbreviation) && isWalletTypeChecked(opt.label)
-        );
-      });
-    }
-    return list;
-  }, [leaderFilter, leaderOptions, brandFilter, brandOptions, walletStatusFilter, walletTypeFilter, walletTypeOptions, searchedRows]);
-
-  // Faceted option counts for the 4 filter dropdowns — same "other filters +
-  // search" composition as filteredRows above, each omitting its own facet's
-  // clause so unchecking an option doesn't shrink its own list toward zero.
-  // Presentation-only tallies; filteredRows itself (the real table filter)
-  // is untouched.
-  const leaderFacetRows = useMemo(() => {
-    let list = searchedRows;
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (walletStatusOptions.some((status) => !walletStatusFilter[status])) {
-      list = list.filter((row) => walletStatusFilter[row.walletStatus]);
-    }
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) {
-      list = list.filter((row) => {
-        if (row.walletType === '−') return isWalletTypeChecked('-');
-        const rowAbbreviations = row.walletType.split(', ');
-        return WALLET_TYPE_FILTER_OPTIONS.some(
-          (opt) => rowAbbreviations.includes(opt.abbreviation) && isWalletTypeChecked(opt.label)
-        );
-      });
-    }
-    return list;
-  }, [searchedRows, brandFilter, brandOptions, walletStatusFilter, walletStatusOptions, walletTypeFilter, walletTypeOptions]);
-
-  const leaderFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of leaderFacetRows) {
-      counts.set(row.leader, (counts.get(row.leader) ?? 0) + 1);
-    }
-    return leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: counts.get(name) ?? 0 }));
-  }, [leaderFacetRows, leaderOptions]);
-
-  const brandFacetRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    if (walletStatusOptions.some((status) => !walletStatusFilter[status])) {
-      list = list.filter((row) => walletStatusFilter[row.walletStatus]);
-    }
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) {
-      list = list.filter((row) => {
-        if (row.walletType === '−') return isWalletTypeChecked('-');
-        const rowAbbreviations = row.walletType.split(', ');
-        return WALLET_TYPE_FILTER_OPTIONS.some(
-          (opt) => rowAbbreviations.includes(opt.abbreviation) && isWalletTypeChecked(opt.label)
-        );
-      });
-    }
-    return list;
-  }, [searchedRows, leaderFilter, leaderOptions, walletStatusFilter, walletStatusOptions, walletTypeFilter, walletTypeOptions]);
-
-  const brandFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of brandFacetRows) {
-      counts.set(row.brand, (counts.get(row.brand) ?? 0) + 1);
-    }
-    return brandOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [brandFacetRows, brandOptions]);
-
-  const walletStatusFacetRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) {
-      list = list.filter((row) => {
-        if (row.walletType === '−') return isWalletTypeChecked('-');
-        const rowAbbreviations = row.walletType.split(', ');
-        return WALLET_TYPE_FILTER_OPTIONS.some(
-          (opt) => rowAbbreviations.includes(opt.abbreviation) && isWalletTypeChecked(opt.label)
-        );
-      });
-    }
-    return list;
-  }, [searchedRows, leaderFilter, leaderOptions, brandFilter, brandOptions, walletTypeFilter, walletTypeOptions]);
-
-  const walletStatusFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of walletStatusFacetRows) {
-      counts.set(row.walletStatus, (counts.get(row.walletStatus) ?? 0) + 1);
-    }
-    return walletStatusOptions.map((status) => ({ value: status, label: status, count: counts.get(status) ?? 0 }));
-  }, [walletStatusFacetRows, walletStatusOptions]);
-
-  const walletTypeFacetRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (walletStatusOptions.some((status) => !walletStatusFilter[status])) {
-      list = list.filter((row) => walletStatusFilter[row.walletStatus]);
-    }
-    return list;
-  }, [searchedRows, leaderFilter, leaderOptions, brandFilter, brandOptions, walletStatusFilter, walletStatusOptions]);
-
-  const walletTypeFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of walletTypeFacetRows) {
-      if (row.walletType === '−') {
-        counts.set('-', (counts.get('-') ?? 0) + 1);
-        continue;
-      }
-      const rowAbbreviations = row.walletType.split(', ');
-      for (const opt of WALLET_TYPE_FILTER_OPTIONS) {
-        if (rowAbbreviations.includes(opt.abbreviation)) {
-          counts.set(opt.label, (counts.get(opt.label) ?? 0) + 1);
-        }
-      }
-    }
-    return walletTypeOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [walletTypeFacetRows, walletTypeOptions]);
-
-  // Hero + grid KPI card layout — ported from Daily Txn Entry's own
-  // PgBalanceCard (hero) + StatCard (grid) components exactly
-  // (app/daily-txn-entry/page.tsx), per explicit instruction/reference
-  // screenshot. Running Balance is the hero (biggest figure, with a
-  // tinted ▲/▼ delta pill vs Opening); Total DP, SDP, Total WD, Actual
-  // Balance, Top Up, and Settlement fill the 3 stacked-pair columns
-  // alongside it. Colors mirror this same table's own established
-  // per-column convention (case 'totalDP'/'totalWD'/'settlement' in
-  // renderCell below): Total DP green when nonzero, Total WD/Settlement
-  // red (stored as positive magnitudes but read as deductions), everything
-  // else neutral.
-  const kpis = useMemo(() => {
-    const totalDP = filteredRows.reduce((sum, row) => sum + row.agentTotalDP, 0);
-    const totalWD = filteredRows.reduce((sum, row) => sum + row.agentTotalWD, 0);
-    const totalSdp = filteredRows.reduce((sum, row) => sum + parseNumber(row.sdp), 0);
-    const totalTopUp = filteredRows.reduce((sum, row) => sum + row.totalTopUp, 0);
-    const totalSettlement = filteredRows.reduce((sum, row) => sum + row.totalStlm, 0);
-    // Disconnected/No Record wallets never really "hold" a balance worth
-    // counting toward the KPI, per explicit instruction — excluded here
-    // even though balanceInside is already 0 for most of them in practice
-    // (it's only summed from logged-in wallets), since a wallet can be
-    // logged in with unrecognized/blank status text and still resolve to
-    // "Disconnected" — this guards that edge case too.
-    const totalBalanceInside = filteredRows
-      .filter((row) => row.walletStatus !== 'Disconnected' && row.walletStatus !== 'No Record')
-      .reduce((sum, row) => sum + row.balanceInside, 0);
-    const totalRunningBalance = filteredRows.reduce((sum, row) => sum + row.runningBalance, 0);
-    const totalOpening = filteredRows.reduce((sum, row) => sum + parseNumber(row.openingBal), 0);
-    // Sum of each row's own Agent Withdrawal (Company Balance − Balance
-    // Inside, already computed per row via computeAgentWithdrawal) — shown
-    // as the Running Balance hero card's "discrepancy" figure, per explicit
-    // instruction, alongside (not replacing) the existing "vs Opening" delta.
-    const totalAgentWithdrawal = filteredRows.reduce((sum, row) => sum + row.agentWithdrawal, 0);
-
-    return { totalDP, totalWD, totalSdp, totalTopUp, totalSettlement, totalBalanceInside, totalRunningBalance, totalOpening, totalAgentWithdrawal };
-  }, [filteredRows]);
-
-  const sortedRows = useMemo(() => {
-    const list = [...filteredRows];
-    list.sort((a, b) => {
-      // "No Record" (zero agent_wallets rows for this shop) always sinks to
-      // the bottom, regardless of which column is sorted or asc/desc — per
-      // explicit instruction. Checked before any column-specific comparison
-      // so it overrides every other sort key; unaffected by sortDirection on
-      // purpose (flipping the active column's direction must never pull
-      // No Record rows up to the top). Rows within each group (No Record vs.
-      // everything else) still sort normally against each other below.
-      const aNoRecord = a.walletStatus === 'No Record';
-      const bNoRecord = b.walletStatus === 'No Record';
-      if (aNoRecord !== bNoRecord) return aNoRecord ? 1 : -1;
-
-      const getValue = (row: typeof a, column: ColumnKey) => {
-        switch (column) {
-          case 'brand':
-            return row.brand.toLowerCase();
-          case 'leader':
-            return row.leader.toLowerCase();
-          case 'walletName':
-            return row.agentName.toLowerCase();
-          case 'walletType':
-            return row.walletType.toLowerCase();
-          case 'sdp':
-            return parseNumber(row.sdp);
-          case 'opening':
-            return parseNumber(row.openingBal);
-          case 'totalDP':
-            return row.agentTotalDP;
-          case 'totalWD':
-            return row.agentTotalWD;
-          case 'topUp':
-            return row.totalTopUp;
-          case 'settlement':
-            return row.totalStlm;
-          case 'balanceInside':
-            return row.balanceInside;
-          case 'agentWithdrawal':
-            return row.agentWithdrawal;
-          case 'sdpVsBalance':
-            return row.sdpVsBalance;
-          case 'walletStatus':
-            return row.walletStatus.toLowerCase();
-          case 'companyBalance':
-          default:
-            return row.runningBalance;
-        }
-      };
-
-      const valueA = getValue(a, sortColumn);
-      const valueB = getValue(b, sortColumn);
-
-      if (sortColumn === 'walletName' || sortColumn === 'walletType' || sortColumn === 'leader' || sortColumn === 'walletStatus' || sortColumn === 'brand') {
-        const comparison = String(valueA).localeCompare(String(valueB), undefined, { sensitivity: 'base' });
-        return sortDirection === 'asc' ? comparison : -comparison;
-      }
-
-      const comparison = Number(valueA) - Number(valueB);
-      return sortDirection === 'asc' ? comparison : -comparison;
-    });
-
-    return list;
-  }, [filteredRows, sortColumn, sortDirection]);
-
-  const totalPages = Math.max(1, Math.ceil(sortedRows.length / rowsPerPage));
-  const currentPage = Math.min(page, totalPages);
+  const totalRows = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalRows / rowsPerPage));
+  const currentPage = Math.min(data?.page ?? page, totalPages);
   const startIndex = (currentPage - 1) * rowsPerPage;
   const endIndex = startIndex + rowsPerPage;
-  const pagedRows = sortedRows.slice(startIndex, endIndex);
+  const pagedRows = data?.rows ?? EMPTY_ROWS;
 
-  const handleExport = useCallback(() => {
+  const [exporting, setExporting] = useState(false);
+  const handleExport = useCallback(async () => {
+    if (exporting) return;
+    // Every matching shop in the current sort, fetched only when Export is
+    // pressed (the page itself only holds one page of rows).
+    let exportRows: MergedRow[];
+    setExporting(true);
+    try {
+      const params = new URLSearchParams(queryKey);
+      params.set('export', '1');
+      const res = await fetch(`/api/v2/agentbal/table?${params.toString()}`);
+      await assertAllOk([res]);
+      exportRows = ((await res.json()) as { rows: MergedRow[] }).rows;
+    } catch {
+      window.alert('Export failed. Please try again.');
+      return;
+    } finally {
+      setExporting(false);
+    }
     const getExportValue = (row: MergedRow, key: ColumnKey) => {
       switch (key) {
         case 'brand':
@@ -1704,9 +1091,9 @@ export default function AgentBalance() {
     };
 
     const headers = visibleColumns.map((col) => col.label);
-    const data = sortedRows.map((row) => visibleColumns.map((col) => getExportValue(row, col.key)));
+    const sheetRows = exportRows.map((row) => visibleColumns.map((col) => getExportValue(row, col.key)));
 
-    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...sheetRows]);
     worksheet['!cols'] = headers.map(() => ({ wch: 16 }));
 
     const workbook = XLSX.utils.book_new();
@@ -1716,13 +1103,7 @@ export default function AgentBalance() {
     const datePart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const timePart = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
     XLSX.writeFile(workbook, `SSP1_BALANCES_SUMMARY_${datePart}_${timePart}.xlsx`);
-  }, [sortedRows, visibleColumns]);
-
-  useEffect(() => {
-    if (page !== currentPage) {
-      setPage(currentPage);
-    }
-  }, [page, currentPage]);
+  }, [exporting, queryKey, visibleColumns]);
 
   return (
     <div className={`balance-page h-screen w-full flex flex-col overflow-hidden bg-background text-foreground transition-colors duration-300 dark:bg-[#0A0C11] ${manrope.variable} ${spaceGrotesk.variable}`}>
@@ -1743,7 +1124,7 @@ export default function AgentBalance() {
         icon={Wallet}
         title="Balance"
         isRefreshing={spinning}
-        onRefresh={fetchData}
+        onRefresh={refreshData}
         titleExtra={
           lastBalanceLimitUpload && (
             <span className="hidden text-[10.5px] text-muted-foreground sm:inline">
@@ -1763,7 +1144,7 @@ export default function AgentBalance() {
       <main className="flex-1 flex flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8">
         <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col min-h-0">
 
-        {error && <ConnectionErrorState error={error} onRetry={fetchData} />}
+        {error && <ConnectionErrorState error={error} onRetry={refreshData} />}
 
         {!error && (
           <DataTable>
@@ -1942,7 +1323,7 @@ export default function AgentBalance() {
                 <div className="ml-[10px] flex shrink-0 items-center gap-[10px]">
                   {canUpload && (
                     <div className="relative">
-                      <button type="button" ref={uploadButtonRef} onClick={() => setBalanceLimitModalOpen(true)} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
+                      <button type="button" ref={uploadButtonRef} onClick={() => { setUploadSwapping(false); setBalanceLimitModalOpen(true); }} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
                         <Upload size={13} />
                         <span className="hidden xl:inline">Upload</span>
                       </button>
@@ -1990,7 +1371,7 @@ export default function AgentBalance() {
                   horizontally-scrollable content width. See
                   TableLoadingSpinner's own comment for why that distinction
                   matters once a table has enough columns to overflow. */}
-              {loading && <TableLoadingSpinner overlay />}
+              {(loading || pageLoading) && <TableLoadingSpinner overlay />}
               <div
                 ref={tableScrollRef}
                 className={`dt-scroll h-full ${
@@ -2198,9 +1579,9 @@ export default function AgentBalance() {
             {!loading && (
               <CompactTableFooter
                 recordCountText={
-                  sortedRows.length === 0
+                  totalRows === 0
                     ? 'Showing 0 of 0 Accounts'
-                    : `Showing ${startIndex + 1}–${Math.min(endIndex, sortedRows.length)} of ${sortedRows.length} Accounts`
+                    : `Showing ${startIndex + 1}–${Math.min(endIndex, totalRows)} of ${totalRows} Accounts`
                 }
                 currentPage={currentPage}
                 totalPages={totalPages}
@@ -2208,7 +1589,7 @@ export default function AgentBalance() {
                 pageSize={rowsPerPage}
                 pageSizeOptions={PAGE_SIZE_OPTIONS}
                 onPageSizeChange={handlePageSizeChange}
-                totalRecords={sortedRows.length}
+                totalRecords={totalRows}
                 variant="premium"
               />
             )}
@@ -2219,11 +1600,31 @@ export default function AgentBalance() {
 
       <BalanceLimitUploadModal
         isOpen={balanceLimitModalOpen}
-        onClose={() => setBalanceLimitModalOpen(false)}
+        onClose={() => { setUploadSwapping(false); setBalanceLimitModalOpen(false); }}
+        instant={uploadSwapping}
         product="cashout"
-        agentRoster={rows.map((row) => row.agentCode)}
+        agentRoster={roster ?? EMPTY_ROSTER}
         accentButtonClassName="bg-indigo-600 hover:bg-indigo-700"
-        onImported={fetchData}
+        onImported={refreshData}
+        onTickEstimate={() => { setUploadSwapping(true); setBalanceLimitModalOpen(false); setEstimateOpeningOpen(true); }}
+      />
+
+      <BulkImportModal
+        isOpen={estimateOpeningOpen}
+        onClose={() => { setUploadSwapping(false); setEstimateOpeningOpen(false); }}
+        instant={uploadSwapping}
+        moduleLabel="Opening Balance"
+        templateModule="openingCashout"
+        moduleKind="opening"
+        accentButtonClassName="bg-indigo-600 hover:bg-indigo-700"
+        brandOptions={[]}
+        walletOptions={[]}
+        agentRoster={[]}
+        allowEstimateMode
+        estimateApiBasePath="/api/opening"
+        estimateExtractShopName={extractRealShopName}
+        onImported={refreshData}
+        onUntickEstimate={() => { setUploadSwapping(true); setEstimateOpeningOpen(false); setBalanceLimitModalOpen(true); }}
       />
     </div>
   );

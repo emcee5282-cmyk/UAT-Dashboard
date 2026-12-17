@@ -40,18 +40,19 @@ export type Presence = {
 // A leader group = every active leader account sharing the same leaders row
 // (e.g. JAVED has more than one login). The group is online if any account
 // is; otherwise it shows the most recent time across them. A user with no
-// leader link stands alone.
+// leader link — or a sub agent (role 'agent'; its ticket is its own) —
+// stands alone.
 export async function leaderGroupPresence(userId: number): Promise<Presence> {
   const db = getDb();
   const [me] = await db
-    .select({ leaderId: users.leaderId, username: users.username, lastActiveAt: users.lastActiveAt })
+    .select({ leaderId: users.leaderId, role: users.role, username: users.username, lastActiveAt: users.lastActiveAt })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
   if (!me) return { lastActiveAt: null, online: false, via: null };
 
   let row: { username: string; lastActiveAt: Date | null } | undefined = me;
-  if (me.leaderId != null) {
+  if (me.leaderId != null && me.role !== 'agent') {
     const [best] = await db
       .select({ username: users.username, lastActiveAt: users.lastActiveAt })
       .from(users)

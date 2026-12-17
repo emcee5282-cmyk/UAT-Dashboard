@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
     .set({ passwordHash: await hashPassword(newPassword), mustChangePassword: false, passwordChangedAt: now, updatedAt: now })
     .where(eq(users.id, user.id));
   // Everywhere else is signed out; this device stays signed in.
-  await revokeUserSessions(user.id, session.sessionId);
+  await revokeUserSessions(user.id, 'password', session.sessionId);
   await logAudit({
     event: 'password_changed',
     actorUserId: user.id,

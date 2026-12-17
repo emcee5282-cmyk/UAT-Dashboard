@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo, useRef, useDeferredValue, type CSSProperties } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Search, Columns3, ChevronUp, ChevronDown, ChevronsUpDown, Download, BookOpen, RefreshCw,
@@ -23,12 +23,18 @@ import BulkEditModal, { type BulkEditUpdates } from '@/app/components/BulkEditMo
 import { deleteJson, deleteRowsOneByOne } from '@/app/lib/bulkDelete';
 import ConfirmDeleteModal from '@/app/components/ConfirmDeleteModal';
 import { classifyFetchError, type ClassifiedError } from '@/app/lib/errors';
-import { parseSendMoneyOpeningCsv, parseNullableNumber, type SendMoneyOpeningRow } from '@/app/lib/sendMoneyOpening';
-import { extractSendMoneyShopName } from '@/app/lib/realShopName';
 import { getPreference, setPreference } from '@/app/lib/preferences';
 import { SETTLEMENT_BRAND_OPTIONS } from '@/app/lib/topupOptions';
 import { fmtAbbrev, exportNum } from '@/app/lib/format';
-import type { SendMoneyOpeningPgRow } from '@/app/lib/services/openingPageService';
+import {
+  WALLET_TYPE_FILTER_LABELS,
+  fmt,
+  smOpeningMatcher,
+  smOpeningQueryToParams,
+  sortSmOpeningRows,
+  type SmOpeningRow,
+  type SmOpeningTableResponse,
+} from '@/app/lib/sendMoneyOpeningTable';
 import { useCan } from '@/app/lib/auth/useSession';
 
 // Phase 6 — Today's Opening is PostgreSQL-only at runtime (no opt-in flag,
@@ -335,21 +341,7 @@ function ResetFiltersButton({ anyFilterActive, onClick }: { anyFilterActive: boo
 // "N-T1PS2-NAVY040-NG" -> "NG". Copied verbatim from Balance
 // (app/sendmoney/balances/page.tsx), confirmed by sampling every suffix in
 // the roster: only NG/RK/UP/BK ever appear.
-const WALLET_TYPE_SUFFIXES = ['NG', 'RK', 'UP', 'BK'];
 
-function computeWalletType(agentName: string): string {
-  const segments = agentName.trim().toUpperCase().split('-');
-  const suffix = segments[segments.length - 1];
-  return WALLET_TYPE_SUFFIXES.includes(suffix) ? suffix : '−';
-}
-
-const WALLET_TYPE_FILTER_OPTIONS = [
-  { label: 'Bkash', abbreviation: 'BK' },
-  { label: 'Nagad', abbreviation: 'NG' },
-  { label: 'Rocket', abbreviation: 'RK' },
-  { label: 'UPay', abbreviation: 'UP' },
-];
-const WALLET_TYPE_FILTER_LABELS = [...WALLET_TYPE_FILTER_OPTIONS.map((opt) => opt.label), '-'];
 
 // Single badge (never multiple — each Send Money shop has exactly one
 // wallet type, unlike Cashout's own multi-wallet-per-shop model) using the
@@ -420,14 +412,6 @@ function toProperCase(str: string): string {
 // visually identical to Cashout's fmt(), but null stays a distinct value
 // upstream (see app/lib/sendMoneyOpening.ts) for counts/sums that need to
 // tell "no opening balance" apart from "opening balance of exactly 0".
-function fmt(value: number | null): string {
-  if (value === null || value === 0) return '-';
-  const formatted = Math.abs(value).toLocaleString('en-PH', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return value < 0 ? `-${formatted}` : formatted;
-}
 
 const LAST_UPLOAD_MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -470,7 +454,11 @@ function FadeValue({ value, className }: { value: string; className: string }) {
 // since that type is also the legacy CSV-parse shape (parseSendMoneyOpeningCsv,
 // unused on this page's own PG-backed fetchData, kept only as an import for
 // its type), which has no equivalent concept.
-type Row = SendMoneyOpeningRow & { _id: number; walletType: string; isActive: boolean };
+// One table row — shape + helpers shared with the server (app/lib/sendMoneyOpeningTable.ts).
+type Row = SmOpeningRow;
+
+const EMPTY_ROWS: Row[] = [];
+const EMPTY_STRINGS: string[] = [];
 
 const COLUMN_IDS = {
   BRAND: 'brand',
@@ -699,26 +687,21 @@ function renderCell(row: Row, key: ColumnKey, onEdit: (row: Row) => void, onDele
   }
 }
 
-function compareNullableNumber(a: number | null, b: number | null, direction: 'asc' | 'desc'): number {
-  if (a === null && b === null) return 0;
-  if (a === null) return 1;
-  if (b === null) return -1;
-  return direction === 'asc' ? a - b : b - a;
-}
 
 export default function SendMoneyOpeningPage() {
   // UI-only: hides New/Upload/Edit/Delete for read-only roles; the API
   // routes enforce the same permissions server-side.
   const canEdit = useCan('page.opening.edit');
   const canUpload = useCan('page.opening.upload');
-  const [rows, setRows] = useState<Row[]>([]);
+  const [data, setData] = useState<SmOpeningTableResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ClassifiedError | null>(null);
   const [spinning, setSpinning] = useState(false);
   // Opening's own last completed import (import_batches, importType
   // 'opening') — header's "Last update" indicator, same as Cashout's own
   // Opening page (app/summary/page.tsx).
-  const [lastOpeningUpload, setLastOpeningUpload] = useState<Date | null>(null);
+  const lastOpeningUploadIso = data?.lastOpeningUpload ?? null;
+  const lastOpeningUpload = useMemo(() => (lastOpeningUploadIso ? new Date(lastOpeningUploadIso) : null), [lastOpeningUploadIso]);
   const [searchTerm, setSearchTerm] = useState('');
   const [sortColumn, setSortColumn] = useState<SortColumn>('leader');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
@@ -754,7 +737,8 @@ export default function SendMoneyOpeningPage() {
   const [editingRow, setEditingRow] = useState<Row | null>(null);
   const [newRecordOpen, setNewRecordOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  // Selected rows by shop code (kept across pages; cleared on every reload).
+  const [selectedIds, setSelectedIds] = useState<Map<string, Row>>(() => new Map());
   // Rows counted when Delete Selected was clicked; 0 = confirm dialog closed.
   const [bulkDeleteCount, setBulkDeleteCount] = useState(0);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
@@ -784,61 +768,165 @@ export default function SendMoneyOpeningPage() {
     };
   }, []);
 
-  const fetchData = useCallback(async () => {
-    const MIN_SPIN_MS = 600;
-    const startedAt = Date.now();
-    try {
-      setSpinning(true);
-      setLoading(true);
-      setError(null);
-      setRows([]);
+  // ---- Server paging (GET /api/v2/sendmoney/opening/table) ----
+  // One page of rows + KPI strip + filter counts over EVERY matching shop.
+  // Pages are cached by query string; after a page shows, the NEXT page is
+  // fetched in the background so "Next" opens instantly. Refresh / edits /
+  // uploads clear the cache and reload from the database (fresh=1).
+  const pageCacheRef = useRef(new Map<string, SmOpeningTableResponse>());
+  const inflightRef = useRef(new Map<string, Promise<SmOpeningTableResponse>>());
+  const genRef = useRef(0);
+  const freshRef = useRef(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [pageLoading, setPageLoading] = useState(false);
 
-      // Today's Opening — PostgreSQL runtime source (Phase 6).
-      // /api/v2/sendmoney/opening preserves the null-vs-zero distinction this
-      // page's data model requires (see openingPageService.ts's own comment);
-      // brand already resolved server-side. walletType stays the page's own
-      // existing name-suffix computation, unchanged, just fed agentCode
-      // instead of the Sheets-derived agentName.
-      const [res, lastUploadRes] = await Promise.all([
-        fetch(`/api/v2/sendmoney/opening?t=${Date.now()}`),
-        fetch(`/api/v2/sendmoney/opening/last-upload?t=${Date.now()}`),
-      ]);
-      if (!res.ok) throw new Error((await res.text().catch(() => '')) || `Request failed with status ${res.status}`);
-      const pgRows: SendMoneyOpeningPgRow[] = await res.json();
-      if (lastUploadRes.ok) {
-        const { lastOpeningUpload: lastOpeningUploadStr }: { lastOpeningUpload: string | null } = await lastUploadRes.json();
-        setLastOpeningUpload(lastOpeningUploadStr ? new Date(lastOpeningUploadStr) : null);
-      }
-      setRows(
-        pgRows.map((r, index) => ({
-          agentName: r.agentCode,
-          leader: r.leader,
-          brand: r.brand,
-          openingBalance: r.openingBalance,
-          securityDeposit: r.securityDeposit,
-          _id: index,
-          walletType: computeWalletType(r.agentCode),
-          isActive: r.isActive,
-        }))
-      );
-      setSelectedIds(new Set());
-    } catch (err) {
-      setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
-    } finally {
-      const remaining = MIN_SPIN_MS - (Date.now() - startedAt);
-      if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
-      setLoading(false);
-      setSpinning(false);
+  const getPage = useCallback((key: string, fresh = false): Promise<SmOpeningTableResponse> => {
+    if (!fresh) {
+      const hit = pageCacheRef.current.get(key);
+      if (hit) return Promise.resolve(hit);
+      const pending = inflightRef.current.get(key);
+      if (pending) return pending;
     }
+    const gen = genRef.current;
+    const request = (async () => {
+      const res = await fetch(`/api/v2/sendmoney/opening/table?${key}${fresh ? '&fresh=1' : ''}`);
+      if (!res.ok) throw new Error((await res.text().catch(() => '')) || `Request failed with status ${res.status}`);
+      const body: SmOpeningTableResponse = await res.json();
+      if (gen === genRef.current) {
+        const cache = pageCacheRef.current;
+        if (cache.size >= 40) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(key, body);
+      }
+      return body;
+    })();
+    inflightRef.current.set(key, request);
+    request
+      .finally(() => {
+        if (inflightRef.current.get(key) === request) inflightRef.current.delete(key);
+      })
+      .catch(() => {});
+    return request;
   }, []);
 
+  // Search waits 300ms after the last keystroke before asking the server.
+  const [searchQuery, setSearchQuery] = useState('');
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const timer = setTimeout(() => setSearchQuery(searchTerm), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Search / sort / page-size changes go back to page 1 (filters keep the
+  // page, as before — the server clamps it). Done during render so a request
+  // for the old page number is never sent.
+  const pageResetKey = JSON.stringify([searchQuery, sortColumn, sortDirection, rowsPerPage]);
+  const [pageResetSeen, setPageResetSeen] = useState(pageResetKey);
+  if (pageResetSeen !== pageResetKey) {
+    setPageResetSeen(pageResetKey);
+    setPage(1);
+  }
+
+  const tableQuery = useMemo(() => {
+    const unchecked = (record: Record<string, boolean>) =>
+      Object.keys(record).filter((key) => record[key] === false).sort();
+    return {
+      search: searchQuery,
+      exBrands: unchecked(brandFilter),
+      exLeaders: unchecked(leaderFilter),
+      exWalletTypes: unchecked(walletTypeFilter),
+      sort: sortColumn,
+      dir: sortDirection,
+    };
+  }, [searchQuery, brandFilter, leaderFilter, walletTypeFilter, sortColumn, sortDirection]);
+  const queryKey = useMemo(
+    () => smOpeningQueryToParams({ ...tableQuery, page, size: rowsPerPage }).toString(),
+    [tableQuery, page, rowsPerPage]
+  );
 
   useEffect(() => {
-    setPage(1);
-  }, [searchTerm, sortColumn, sortDirection, rowsPerPage]);
+    let cancelled = false;
+    const requested = new URLSearchParams(queryKey);
+    const show = (result: SmOpeningTableResponse) => {
+      setData(result);
+      setError(null);
+      if (String(result.page) !== requested.get('page')) setPage(result.page);
+      if (result.page * Number(requested.get('size')) < result.total) {
+        const next = new URLSearchParams(queryKey);
+        next.set('page', String(result.page + 1));
+        getPage(next.toString()).catch(() => {});
+      }
+    };
+    const cached = freshRef.current ? undefined : pageCacheRef.current.get(queryKey);
+    if (cached) {
+      show(cached);
+      setLoading(false);
+      setPageLoading(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPageLoading(true);
+      const fresh = freshRef.current;
+      freshRef.current = false;
+      const startedAt = Date.now();
+      getPage(queryKey, fresh)
+        .then((result) => {
+          if (!cancelled) show(result);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
+        })
+        .finally(() => {
+          if (cancelled) return;
+          // Refresh keeps its 600ms minimum spin (Send Money Opening's own rule).
+          const remaining = fresh ? 600 - (Date.now() - startedAt) : 0;
+          setTimeout(() => {
+            if (cancelled) return;
+            setLoading(false);
+            setPageLoading(false);
+            setSpinning(false);
+          }, Math.max(0, remaining));
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [queryKey, reloadTick, getPage]);
+
+  // Every shop code, only for the Bulk Import wizard's roster check —
+  // fetched when that wizard opens.
+  const [roster, setRoster] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!bulkImportOpen || roster !== null) return;
+    let cancelled = false;
+    fetch('/api/v2/sendmoney/opening/table?roster=1')
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        const body: { roster: string[] } = await res.json();
+        if (!cancelled) setRoster(body.roster);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bulkImportOpen, roster]);
+
+  // Refresh button, error Retry, after every edit / delete / create / upload:
+  // drop cached pages, clear the selection and reload from the database.
+  const fetchData = useCallback(() => {
+    genRef.current += 1;
+    pageCacheRef.current.clear();
+    inflightRef.current.clear();
+    freshRef.current = true;
+    setRoster(null);
+    setSelectedIds(new Map());
+    setSpinning(true);
+    setLoading(true);
+    setError(null);
+    setReloadTick((tick) => tick + 1);
+  }, []);
 
   useEffect(() => {
     setMounted(true);
@@ -860,41 +948,9 @@ export default function SendMoneyOpeningPage() {
     [columnDefs, mounted]
   );
 
-  // Deferred — typing drives searchTerm (and the input's own displayed
-  // value) instantly every keystroke, but the expensive filter/facet/sort
-  // pipeline below re-runs off this lower-priority value instead. Without
-  // it, each keystroke synchronously re-filters+re-sorts ~12,700 rows
-  // (multiple full passes: filteredRows, facet options, sortedRows) before
-  // React can commit the next character, which reads as the search bar
-  // "hanging" for a beat before text appears. React schedules the deferred
-  // recompute after the input paints, so typing stays responsive even while
-  // the heavy pass is still catching up.
-  const deferredSearchTerm = useDeferredValue(searchTerm);
-
-  // Memoized — same fix as app/summary/page.tsx's filteredRows (Cashout
-  // Opening's own toolbar-hover-tanks-the-table bug): an unmemoized filter
-  // here fed downstream useMemo blocks a fresh array reference on every
-  // render, defeating their memoization and re-running the full filter/sort
-  // pipeline on every toolbar tooltip hover. Invisible at small row counts,
-  // real at this page's ~12,700-row scale.
-  const filteredRows = useMemo(() => rows.filter((row) => {
-    const haystack = `${row.leader} ${row.agentName} ${row.walletType} ${fmt(row.openingBalance)} ${fmt(row.securityDeposit)} ${row.brand ?? ''}`.toLowerCase();
-    return haystack.includes(deferredSearchTerm.toLowerCase());
-  }), [rows, deferredSearchTerm]);
-
-  // Toolbar filters — Brand/Leader/Wallet Type, same style/arrangement as
-  // Balance (app/agentbal/page.tsx). Wallet Type here is single-value per
-  // row (one wallet per shop) — simpler exact-match logic than Cashout
-  // Opening's own multi-value version, matching Send Money Balance's own
-  // Wallet Type filter (app/sendmoney/balances/page.tsx).
-  const brandOptions = useMemo(
-    () => Array.from(new Set(rows.map((row) => row.brand ?? '-'))).sort((a, b) => a.localeCompare(b)),
-    [rows]
-  );
-  const leaderOptions = useMemo(
-    () => Array.from(new Set(rows.map((row) => row.leader).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
-    [rows]
-  );
+  // Option lists over ALL shops, counts faceted — both from the server.
+  const brandOptions = data?.options.brands ?? EMPTY_STRINGS;
+  const leaderOptions = data?.options.leaders ?? EMPTY_STRINGS;
   const walletTypeOptions = WALLET_TYPE_FILTER_LABELS;
 
   const isBrandChecked = (name: string) => brandFilter[name] !== false;
@@ -920,104 +976,28 @@ export default function SendMoneyOpeningPage() {
     setWalletTypeMenuOpen(false);
   }, []);
 
-  const matchesWalletTypeFilter = useCallback((row: Row) => {
-    if (!walletTypeOptions.some((name) => walletTypeFilter[name] === false)) return true;
-    if (row.walletType === '−') return isWalletTypeChecked('-');
-    const opt = WALLET_TYPE_FILTER_OPTIONS.find((o) => o.abbreviation === row.walletType);
-    return opt ? isWalletTypeChecked(opt.label) : isWalletTypeChecked('-');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [walletTypeFilter, walletTypeOptions]);
+  const facets = data?.facets;
+  const brandFilterOptions = useMemo(
+    () => brandOptions.map((name) => ({ value: name, label: name, count: facets?.brand[name] ?? 0 })),
+    [brandOptions, facets]
+  );
+  const leaderFilterOptions = useMemo(
+    () => leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: facets?.leader[name] ?? 0 })),
+    [leaderOptions, facets]
+  );
+  const walletTypeFilterOptions = useMemo(
+    () => walletTypeOptions.map((name) => ({ value: name, label: name, count: facets?.walletType[name] ?? 0 })),
+    [walletTypeOptions, facets]
+  );
 
-  const facetFilteredRows = useMemo(() => {
-    let list = filteredRows;
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand ?? '-'] !== false);
-    }
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    list = list.filter(matchesWalletTypeFilter);
-    return list;
-  }, [filteredRows, brandFilter, brandOptions, leaderFilter, leaderOptions, matchesWalletTypeFilter]);
-
-  // Faceted option counts — each omits its own facet's clause so unchecking
-  // an option in a dropdown doesn't shrink its own list toward zero.
-  const brandFilterOptions = useMemo(() => {
-    let list = filteredRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    list = list.filter(matchesWalletTypeFilter);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.brand ?? '-', (counts.get(row.brand ?? '-') ?? 0) + 1);
-    return brandOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [filteredRows, leaderFilter, leaderOptions, matchesWalletTypeFilter, brandOptions]);
-
-  const leaderFilterOptions = useMemo(() => {
-    let list = filteredRows;
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand ?? '-'] !== false);
-    }
-    list = list.filter(matchesWalletTypeFilter);
-    const counts = new Map<string, number>();
-    for (const row of list) counts.set(row.leader, (counts.get(row.leader) ?? 0) + 1);
-    return leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: counts.get(name) ?? 0 }));
-  }, [filteredRows, brandFilter, brandOptions, matchesWalletTypeFilter, leaderOptions]);
-
-  const walletTypeFilterOptions = useMemo(() => {
-    let list = filteredRows;
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand ?? '-'] !== false);
-    }
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    const counts = new Map<string, number>();
-    for (const row of list) {
-      if (row.walletType === '−') {
-        counts.set('-', (counts.get('-') ?? 0) + 1);
-        continue;
-      }
-      const opt = WALLET_TYPE_FILTER_OPTIONS.find((o) => o.abbreviation === row.walletType);
-      counts.set(opt ? opt.label : '-', (counts.get(opt ? opt.label : '-') ?? 0) + 1);
-    }
-    return walletTypeOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [filteredRows, brandFilter, brandOptions, leaderFilter, leaderOptions, walletTypeOptions]);
-
-  const sortedRows = useMemo(() => {
-    if (!sortColumn) return facetFilteredRows;
-    const list = [...facetFilteredRows];
-    list.sort((a, b) => {
-      if (sortColumn === 'openingBalance' || sortColumn === 'securityDeposit') {
-        return compareNullableNumber(a[sortColumn], b[sortColumn], sortDirection);
-      }
-      const getValue = (row: Row) => {
-        switch (sortColumn) {
-          case 'brand':
-            return (row.brand ?? '').toLowerCase();
-          case 'leader':
-            return row.leader.toLowerCase();
-          case 'agentName':
-            return row.agentName.toLowerCase();
-          case 'walletType':
-            return row.walletType.toLowerCase();
-          default:
-            return '';
-        }
-      };
-      const comparison = getValue(a).localeCompare(getValue(b));
-      return sortDirection === 'asc' ? comparison : -comparison;
-    });
-    return list;
-  }, [facetFilteredRows, sortColumn, sortDirection]);
-
-  const totalPages = Math.max(1, Math.ceil(sortedRows.length / rowsPerPage));
-  const currentPage = Math.min(page, totalPages);
+  const totalRows = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalRows / rowsPerPage));
+  const currentPage = Math.min(data?.page ?? page, totalPages);
   const startIndex = (currentPage - 1) * rowsPerPage;
   const endIndex = startIndex + rowsPerPage;
-  const pagedRows = sortedRows.slice(startIndex, endIndex);
+  const pagedRows = data?.rows ?? EMPTY_ROWS;
 
-  const pageRowIds = pagedRows.map((row) => row._id);
+  const pageRowIds = pagedRows.map((row) => row.agentName);
   const selectedOnPageCount = pageRowIds.filter((id) => selectedIds.has(id)).length;
   const allOnPageSelected = pageRowIds.length > 0 && selectedOnPageCount === pageRowIds.length;
 
@@ -1025,26 +1005,25 @@ export default function SendMoneyOpeningPage() {
     setSelectionBarRendered(selectedIds.size > 0);
   }, [selectedIds.size]);
 
-  const toggleRowSelection = useCallback((id: number) => {
+  const toggleRowSelection = useCallback((row: Row) => {
     setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id); else next.add(id);
+      const next = new Map(current);
+      if (next.has(row.agentName)) next.delete(row.agentName); else next.set(row.agentName, row);
       return next;
     });
   }, []);
 
   const toggleSelectAllOnPage = useCallback(() => {
     if (allOnPageSelected) {
-      setSelectedIds(new Set());
+      setSelectedIds(new Map());
       return;
     }
     setSelectedIds((current) => {
-      const next = new Set(current);
-      pageRowIds.forEach((id) => next.add(id));
+      const next = new Map(current);
+      pagedRows.forEach((row) => next.set(row.agentName, row));
       return next;
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allOnPageSelected, pageRowIds.join(',')]);
+  }, [allOnPageSelected, pagedRows]);
 
   // Single Edit and Bulk Edit both write through this: agentCode is the
   // stable PostgreSQL lookup key (agents.agent_code), never the edited
@@ -1075,25 +1054,25 @@ export default function SendMoneyOpeningPage() {
 
   // Delete Selected — one existing single-row DELETE per selected wallet.
   const handleConfirmBulkDelete = useCallback(async () => {
-    const agentCodes = rows.filter((row) => selectedIds.has(row._id)).map((row) => row.agentName);
+    const agentCodes = [...selectedIds.keys()];
     try {
       await deleteRowsOneByOne(agentCodes, (agentCode) => deleteJson('/api/v2/sendmoney/opening', { agentCode }));
     } finally {
-      setSelectedIds(new Set());
+      setSelectedIds(new Map());
       await fetchData();
     }
-  }, [rows, selectedIds, fetchData]);
+  }, [selectedIds, fetchData]);
 
   const handleBulkEditApply = useCallback(async (updates: BulkEditUpdates) => {
-    const agentCodes = rows.filter((row) => selectedIds.has(row._id)).map((row) => row.agentName);
+    const agentCodes = [...selectedIds.keys()];
     await patchOpeningAgents(agentCodes, {
       ...(updates.leader !== undefined ? { leader: updates.leader } : {}),
       ...(updates.openingBalance !== undefined ? { openingBalance: updates.openingBalance } : {}),
       ...(updates.sdp !== undefined ? { sdp: updates.sdp } : {}),
     });
     setBulkEditOpen(false);
-    setSelectedIds(new Set());
-  }, [rows, selectedIds, patchOpeningAgents]);
+    setSelectedIds(new Map());
+  }, [selectedIds, patchOpeningAgents]);
 
   const handleConfirmDelete = useCallback(async (agentCode: string) => {
     const res = await fetch('/api/v2/sendmoney/opening', {
@@ -1105,7 +1084,7 @@ export default function SendMoneyOpeningPage() {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error || `Request failed with status ${res.status}`);
     }
-    setSelectedIds(new Set());
+    setSelectedIds(new Map());
     await fetchData();
   }, [fetchData]);
 
@@ -1128,12 +1107,6 @@ export default function SendMoneyOpeningPage() {
     await fetchData();
   }, [fetchData]);
 
-  useEffect(() => {
-    if (page !== currentPage) {
-      setPage(currentPage);
-    }
-  }, [page, currentPage]);
-
   const openingRecordFields: RecordFormField[] = useMemo(() => [
     { key: 'brand', label: 'Brand', kind: 'combobox', options: [...SETTLEMENT_BRAND_OPTIONS, 'SH'], required: true },
     { key: 'agentName', label: 'Agent Name', kind: 'text', required: true },
@@ -1145,7 +1118,21 @@ export default function SendMoneyOpeningPage() {
   // Optional `rowsOverride`/`fileTag` let the Bulk Actions dropdown's own
   // "Export Selected" reuse this same export path against just the
   // checked rows, instead of duplicating the worksheet-building logic.
-  const handleExport = useCallback((rowsOverride?: Row[], fileTag: string = 'OPENING_BALANCE') => {
+  const handleExport = useCallback(async (rowsOverride?: Row[], fileTag: string = 'OPENING_BALANCE') => {
+    // Whole list: every matching shop in the current sort, fetched on click.
+    let exportRows = rowsOverride;
+    if (!exportRows) {
+      try {
+        const params = new URLSearchParams(queryKey);
+        params.set('export', '1');
+        const res = await fetch(`/api/v2/sendmoney/opening/table?${params.toString()}`);
+        if (!res.ok) throw new Error(String(res.status));
+        exportRows = ((await res.json()) as { rows: Row[] }).rows;
+      } catch {
+        window.alert('Export failed. Please try again.');
+        return;
+      }
+    }
     const getExportValue = (row: Row, key: ColumnKey) => {
       switch (key) {
         case 'brand':
@@ -1167,9 +1154,9 @@ export default function SendMoneyOpeningPage() {
 
     const exportColumns = visibleColumns.filter((col) => col.key !== COLUMN_IDS.ACTIONS);
     const headers = exportColumns.map((col) => col.label);
-    const data = (rowsOverride ?? sortedRows).map((row) => exportColumns.map((col) => getExportValue(row, col.key)));
+    const sheetRows = exportRows.map((row) => exportColumns.map((col) => getExportValue(row, col.key)));
 
-    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...sheetRows]);
     worksheet['!cols'] = headers.map(() => ({ wch: 16 }));
 
     const workbook = XLSX.utils.book_new();
@@ -1179,12 +1166,15 @@ export default function SendMoneyOpeningPage() {
     const datePart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const timePart = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
     XLSX.writeFile(workbook, `SENDMONEY_${fileTag}_${datePart}_${timePart}.xlsx`);
-  }, [sortedRows, visibleColumns]);
+  }, [queryKey, visibleColumns]);
 
+  // Selected rows that the current search + filters show, in the current sort
+  // (same rows the old full-list export picked).
   const handleExportSelected = useCallback(() => {
-    const selectedRows = sortedRows.filter((row) => selectedIds.has(row._id));
-    handleExport(selectedRows, 'OPENING_BALANCE_SELECTED');
-  }, [sortedRows, selectedIds, handleExport]);
+    const matcher = smOpeningMatcher(tableQuery);
+    const picked = [...selectedIds.values()].filter(matcher.all).sort((a, b) => a._id - b._id);
+    handleExport(sortSmOpeningRows(picked, sortColumn, sortDirection), 'OPENING_BALANCE_SELECTED');
+  }, [tableQuery, selectedIds, sortColumn, sortDirection, handleExport]);
 
   const clearSearch = useCallback(() => {
     setSearchTerm('');
@@ -1206,13 +1196,14 @@ export default function SendMoneyOpeningPage() {
   // Follows the current filters + search (per explicit instruction: only
   // what's filtered gets counted) — same rows the table shows. One row per
   // shop here, so no per-shop dedup is needed.
+  const kpiData = data?.kpis;
   const kpis = useMemo(() => {
-    const totalOpening = facetFilteredRows.reduce((sum, row) => sum + (row.openingBalance ?? 0), 0);
-    const totalSdp = facetFilteredRows.reduce((sum, row) => sum + (row.securityDeposit ?? 0), 0);
+    const totalOpening = kpiData?.totalOpening ?? 0;
+    const totalSdp = kpiData?.totalSdp ?? 0;
     return [
       {
         label: 'Total Accounts',
-        bigValue: facetFilteredRows.length.toLocaleString('en-US'), subtitle: undefined as string | undefined,
+        bigValue: (kpiData?.count ?? 0).toLocaleString('en-US'), subtitle: undefined as string | undefined,
       },
       {
         label: 'Total Opening Balance',
@@ -1224,12 +1215,12 @@ export default function SendMoneyOpeningPage() {
       },
       {
         label: 'No Opening Yet',
-        bigValue: facetFilteredRows.filter((row) => row.openingBalance === null).length.toLocaleString('en-US'), subtitle: undefined as string | undefined,
+        bigValue: (kpiData?.noOpening ?? 0).toLocaleString('en-US'), subtitle: undefined as string | undefined,
       },
     ];
-  }, [facetFilteredRows]);
+  }, [kpiData]);
 
-  const hasAnyRecords = rows.length > 0;
+  const hasAnyRecords = (data?.totalAll ?? 0) > 0;
   const emptyStateNode = !hasAnyRecords ? (
     <EmptyState
       icon={Inbox}
@@ -1424,7 +1415,7 @@ export default function SendMoneyOpeningPage() {
                     count={selectedIds.size}
                     onBulkEdit={() => setBulkEditOpen(true)}
                     onExportSelected={handleExportSelected}
-                    onClearSelection={() => setSelectedIds(new Set())}
+                    onClearSelection={() => setSelectedIds(new Map())}
                     onDeleteSelected={() => setBulkDeleteCount(selectedIds.size)}
                   />
                 </div>
@@ -1504,7 +1495,7 @@ export default function SendMoneyOpeningPage() {
             {/* Overlay, not in-flow — centers on this outer (bounded,
                 non-scrolling) container instead of the table's own
                 horizontally-scrollable content width. */}
-            {loading && <TableLoadingSpinner overlay />}
+            {(loading || pageLoading) && <TableLoadingSpinner overlay />}
             <div ref={tableScrollRef} className="dt-scroll h-full overflow-y-auto overflow-x-auto">
               <table className="w-full table-fixed text-sm" style={{ minWidth: TABLE_MIN_WIDTH_PX }}>
                 <colgroup>
@@ -1600,7 +1591,7 @@ export default function SendMoneyOpeningPage() {
                     // on the outer container above, not row content here.
                     null
                   ) : pagedRows.length > 0 ? pagedRows.map((row, i) => {
-                    const isChecked = selectedIds.has(row._id);
+                    const isChecked = selectedIds.has(row.agentName);
                     return (
                       <tr
                         key={row.agentName || i}
@@ -1618,7 +1609,7 @@ export default function SendMoneyOpeningPage() {
                               type="checkbox"
                               aria-label={`Select row for ${row.agentName}`}
                               checked={isChecked}
-                              onChange={() => toggleRowSelection(row._id)}
+                              onChange={() => toggleRowSelection(row)}
                               className="h-[11px] w-[11px] cursor-pointer"
                             />
                           </div>
@@ -1688,9 +1679,9 @@ export default function SendMoneyOpeningPage() {
             {!loading && (
               <CompactTableFooter
                 recordCountText={
-                  sortedRows.length === 0
+                  totalRows === 0
                     ? 'Showing 0 of 0 Accounts'
-                    : `Showing ${startIndex + 1}–${Math.min(endIndex, sortedRows.length)} of ${sortedRows.length} Accounts`
+                    : `Showing ${startIndex + 1}–${Math.min(endIndex, totalRows)} of ${totalRows} Accounts`
                 }
                 currentPage={currentPage}
                 totalPages={totalPages}
@@ -1698,7 +1689,7 @@ export default function SendMoneyOpeningPage() {
                 pageSize={rowsPerPage}
                 pageSizeOptions={PAGE_SIZE_OPTIONS}
                 onPageSizeChange={handlePageSizeChange}
-                totalRecords={sortedRows.length}
+                totalRecords={totalRows}
                 variant="premium"
               />
             )}
@@ -1766,10 +1757,7 @@ export default function SendMoneyOpeningPage() {
         dataProduct="sendmoney"
         brandOptions={[...SETTLEMENT_BRAND_OPTIONS, 'SH']}
         walletOptions={[]}
-        agentRoster={rows.map((row) => row.agentName)}
-        allowEstimateMode
-        estimateApiBasePath="/api/sendmoney/opening"
-        estimateExtractShopName={extractSendMoneyShopName}
+        agentRoster={roster ?? EMPTY_STRINGS}
         onImported={fetchData}
       />
 

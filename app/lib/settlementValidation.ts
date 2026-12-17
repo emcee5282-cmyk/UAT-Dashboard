@@ -121,6 +121,23 @@ export function checkAmountField(value: string): FieldCheckResult {
   return null;
 }
 
+// Settlement Fee — optional. Blank = no fee (NULL). Otherwise a number ≥ 0.
+export function checkFeeField(value: string | undefined | null): FieldCheckResult {
+  const v = (value ?? '').trim();
+  if (!v) return null;
+  const numeric = parseAmount(v);
+  const looksNumeric = /^-?\d+(\.\d+)?$/.test(v.replace(/,/g, ''));
+  if (!looksNumeric || isNaN(numeric)) return { message: `Fee "${v}" is not a valid number.` };
+  if (numeric < 0) return { message: 'Fee cannot be negative.' };
+  return null;
+}
+
+// '' → null, else the fee as a 2-decimal string. Call after checkFeeField.
+export function feeForStorage(value: string | undefined | null): string | null {
+  const v = (value ?? '').trim();
+  return v ? parseAmount(v).toFixed(2) : null;
+}
+
 export function checkDateField(value: string): FieldCheckResult {
   if (!value) return { message: 'Date is required.' };
   const parsed = parseImportDate(value);
@@ -150,6 +167,7 @@ export function validateSettlementRows(rows: SettlementImportRow[], config: Vali
     addIssue(entries, row, 'Wallet', row.wallet, checkWalletField(row.wallet, config), 'error');
     addIssue(entries, row, 'Wallet', row.wallet, checkShopNameWalletField(row.agentName, row.wallet, config), 'error');
     addIssue(entries, row, 'Amount', row.amount, checkAmountField(row.amount), 'error');
+    addIssue(entries, row, 'Fee', row.fee, checkFeeField(row.fee), 'error');
     addIssue(entries, row, 'Date', row.date, checkDateField(row.date), 'error');
     addIssue(entries, row, 'Remarks', row.remarks, checkRemarksField(row.remarks, config), 'warning');
   }

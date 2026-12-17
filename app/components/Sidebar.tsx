@@ -6,7 +6,23 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useEffect, useState, type ComponentType } from 'react';
 import { getActiveProduct, getCounterpartPath } from '@/app/lib/productRoutes';
 import { fetchTransferQueueCount, fetchSendMoneyTransferQueueCount } from '@/app/lib/transferQueueCount';
-import { Menu, X, ChevronLeft, Hourglass, Users } from 'lucide-react';
+import { Menu, X, ChevronLeft } from 'lucide-react';
+import {
+  SquaresFour as IconDashboard,
+  Scales as IconBalance,
+  Notebook as IconOpening,
+  ArrowsLeftRight as IconSettlement,
+  PlusCircle as IconTopUp,
+  NotePencil as IconDailyEntry,
+  Queue as IconTransferQueue,
+  Wallet as IconWalletStatus,
+  GearSix as IconSettings,
+  Ticket as IconTickets,
+  Hourglass,
+  FileMagnifyingGlass,
+  UsersThree,
+  type IconWeight,
+} from '@phosphor-icons/react';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { SIDEBAR_SYNC_DURATION_CLASS } from '@/app/design-system/transitions';
@@ -18,77 +34,8 @@ const BrandLogo = () => (
   <Image src="/kibo-ui-light.svg" alt="" width={36} height={36} className="h-full w-full rounded-lg object-contain p-1.5" unoptimized />
 );
 
-// ---- Nav icons — copied verbatim (same viewBox/paths/stroke-width) from
-// the Dashboard Demo mockup (public/dashboard-demo.html) per explicit
-// instruction to match its sidebar exactly, in place of the lucide-react
-// icon set this dock used before.
-type IconProps = { size?: number; strokeWidth?: number; className?: string };
-
-const IconDashboard = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <rect x="3" y="3" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth={strokeWidth} />
-    <rect x="14" y="3" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth={strokeWidth} />
-    <rect x="3" y="14" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth={strokeWidth} />
-    <rect x="14" y="14" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth={strokeWidth} />
-  </svg>
-);
-const IconBalance = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <rect x="3" y="7" width="18" height="13" rx="1.6" stroke="currentColor" strokeWidth={strokeWidth} />
-    <path d="M3 11h18M8 4h8" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
-  </svg>
-);
-const IconOpening = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <path d="M4 4h16v16H4z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
-    <path d="M8 8h8M8 12h8M8 16h5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
-  </svg>
-);
-const IconSettlement = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <path d="M4 7h16M16 3l4 4-4 4" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
-    <path d="M20 17H4M8 21l-4-4 4-4" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-const IconTopUp = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth={strokeWidth} />
-    <path d="M12 8v8M8 12h8" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
-  </svg>
-);
-const IconDailyEntry = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <path d="M6 3h9l5 5v13a1 1 0 01-1 1H6a1 1 0 01-1-1V4a1 1 0 011-1z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
-    <path d="M14 3v5h5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
-    <path d="M8 13h8M8 17h5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
-  </svg>
-);
-const IconTransferQueue = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <path d="M17 7l4 4-4 4M7 17l-4-4 4-4" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
-    <path d="M3 12h18" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
-  </svg>
-);
-const IconWalletStatus = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <path d="M3 7a2 2 0 012-2h13a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
-    <path d="M3 9h18" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
-    <path d="M15 14h3" stroke="currentColor" strokeWidth={strokeWidth + 0.2} strokeLinecap="round" />
-  </svg>
-);
-const IconSettings = ({ size = 15, strokeWidth = 1.3, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth={strokeWidth} />
-    <path d="M19 12a7 7 0 00-.14-1.4l2-1.55-2-3.46-2.36.95a7 7 0 00-2.42-1.4L13.6 3h-4l-.48 2.14a7 7 0 00-2.42 1.4l-2.36-.95-2 3.46 2 1.55a7 7 0 000 2.8l-2 1.55 2 3.46 2.36-.95a7 7 0 002.42 1.4L9.6 21h4l.48-2.14a7 7 0 002.42-1.4l2.36.95 2-3.46-2-1.55c.09-.46.14-.93.14-1.4z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
-  </svg>
-);
-// Staff/admin-only nav entry (see role fetch below) — a speech-bubble
-// shape, matching this dock's existing simple line-art icon convention.
-const IconTickets = ({ size = 15, strokeWidth = 1.6, className }: IconProps) => (
-  <svg viewBox="0 0 24 24" fill="none" width={size} height={size} className={className}>
-    <path d="M4 5h16a1 1 0 011 1v10a1 1 0 01-1 1H9l-4 4v-4H4a1 1 0 01-1-1V6a1 1 0 011-1z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
-  </svg>
-);
+// ---- Nav icons — Phosphor (regular weight; the active row switches to the
+// fill weight). DockRow draws every icon at the same fixed size.
 
 // Hover tooltip shown ONLY while the dock is collapsed (once expanded, the
 // inline label already covers this — see DockRow below). Parent must have
@@ -105,7 +52,7 @@ function DockTooltip({ label }: { label: string }) {
   );
 }
 
-type IconType = ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
+type IconType = ComponentType<{ size?: number; weight?: IconWeight; className?: string }>;
 
 // Colors/spacing/active-state treatment below match the Dashboard Demo
 // mockup's own .sb-item/.sb-item.active rules exactly (public/
@@ -160,8 +107,8 @@ function DockRow({
 
   const inner = (
     <>
-      <span className="flex h-[15px] w-[15px] shrink-0 items-center justify-center">
-        <Icon size={15} strokeWidth={1.6} className="opacity-[0.85]" />
+      <span className="flex h-[16px] w-[16px] shrink-0 items-center justify-center">
+        <Icon size={16} weight={active ? 'fill' : 'regular'} className="opacity-[0.85]" />
       </span>
       <span
         className={`overflow-hidden transition-all duration-300 ease-in-out ${
@@ -245,7 +192,12 @@ const PENDING_BALANCE_ITEM = { href: '/monitoring/pending-balance', label: 'Pend
 
 // Staff/admin only — the leader-facing ticket flow (/tickets, /tickets/create)
 // stays a completely separate standalone destination, not in this nav.
-const SUPPORT_ITEMS = [{ href: '/staff/tickets', label: 'Tickets', icon: IconTickets }];
+// Each item shows only if the role may open it (Tickets: a ticket queue right;
+// Missing: missing.view).
+const SUPPORT_ITEMS = [
+  { href: '/staff/tickets', label: 'Tickets', icon: IconTickets },
+  { href: '/missing', label: 'Missing', icon: FileMagnifyingGlass },
+];
 
 export default function Sidebar() {
   const pathname = usePathname();
@@ -277,7 +229,7 @@ export default function Sidebar() {
   // Same check the proxy applies to the page itself (roles are edited on
   // Users → Roles, so this list is never hardcoded per role).
   const canSee = (href: string) => canOpenPage(permissions, href);
-  const canSeeTickets = canSee('/staff/tickets');
+  const supportItems = SUPPORT_ITEMS.filter((item) => canSee(item.href));
   const canSeeDailyEntry = canSee(DAILY_ENTRY_ITEM.href);
   const canSeePending = canSee(PENDING_BALANCE_ITEM.href);
   const canSeeSettings = canSee('/settings');
@@ -444,10 +396,10 @@ export default function Sidebar() {
                 />
               )}
 
-              {canSeeTickets && (
+              {supportItems.length > 0 && (
                 <>
                   <NavSection label="Support" expanded />
-                  {SUPPORT_ITEMS.map((item) => (
+                  {supportItems.map((item) => (
                     <DockRow
                       key={item.href}
                       href={item.href}
@@ -477,7 +429,7 @@ export default function Sidebar() {
               {canManageUsers && (
                 <DockRow
                   href="/admin/users"
-                  icon={Users}
+                  icon={UsersThree}
                   label="Users"
                   active={pathname.startsWith('/admin/users')}
                   expanded
@@ -591,10 +543,10 @@ export default function Sidebar() {
                 />
               )}
 
-              {canSeeTickets && (
+              {supportItems.length > 0 && (
                 <>
                   <NavSection label="Support" expanded={panelOpen} />
-                  {SUPPORT_ITEMS.map((item) => (
+                  {supportItems.map((item) => (
                     <DockRow
                       key={item.href}
                       href={item.href}
@@ -622,7 +574,7 @@ export default function Sidebar() {
           {canManageUsers && (
             <DockRow
               href="/admin/users"
-              icon={Users}
+              icon={UsersThree}
               label="Users"
               active={pathname.startsWith('/admin/users')}
               expanded={panelOpen}

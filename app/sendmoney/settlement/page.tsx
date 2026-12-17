@@ -372,6 +372,7 @@ function highlightMatch(text: string, query: string): React.ReactNode {
 type StlmRow = {
   agentName: string;
   amount: string;
+  fee: string | null; // optional Settlement Fee; null = none (old rows)
   remarks: string;
   date: string;
   wallet: string;
@@ -451,6 +452,7 @@ const COLUMN_IDS = {
   AGENT_NAME: 'agentName',
   WALLET: 'wallet',
   AMOUNT: 'amount',
+  FEE: 'fee',
   REMARKS: 'remarks',
   DATE: 'date',
   ACTIONS: 'actions',
@@ -483,6 +485,7 @@ const DEFAULT_COLUMNS: ColumnDef[] = [
   { key: COLUMN_IDS.AGENT_NAME, label: 'Agent Name', visible: true, sortable: true, hideable: true, align: 'left' },
   { key: COLUMN_IDS.WALLET, label: 'Wallet', visible: true, sortable: true, hideable: true, align: 'center' },
   { key: COLUMN_IDS.AMOUNT, label: 'Amount', visible: true, sortable: true, hideable: true, align: 'right' },
+  { key: COLUMN_IDS.FEE, label: 'Fee', visible: true, sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.REMARKS, label: 'Type', visible: true, sortable: true, hideable: true, align: 'center' },
   { key: COLUMN_IDS.DATE, label: 'Date', visible: true, sortable: true, hideable: true, align: 'right' },
   { key: COLUMN_IDS.ACTIONS, label: 'Action', visible: true, sortable: false, hideable: false, align: 'center' },
@@ -516,7 +519,8 @@ const CASHOUT_COLUMN_SIZING: Record<ColumnKey, { minWidth: number; preferredWidt
   leader: { minWidth: 100, preferredWidth: 150, grow: true },
   agentName: { minWidth: 140, preferredWidth: 216, grow: true },
   wallet: { minWidth: 90, preferredWidth: 208, grow: true },
-  amount: { minWidth: 115, preferredWidth: 244, grow: true },
+  amount: { minWidth: 115, preferredWidth: 200, grow: true },
+  fee: { minWidth: 90, preferredWidth: 130, grow: true },
   remarks: { minWidth: 160, preferredWidth: 243, grow: false },
   date: { minWidth: 110, preferredWidth: 149, grow: true },
   actions: { minWidth: 56, preferredWidth: 109, grow: true },
@@ -668,6 +672,7 @@ function RowActionsCell({ row, onEdit, onDelete }: { row: StlmRow; onEdit: (row:
       `Agent Name: ${row.agentName}`,
       `Wallet: ${row.wallet}`,
       `Amount: ${displayNum(row.amount)}`,
+      `Fee: ${displayNum(row.fee ?? '')}`,
       `Type: ${row.remarks}`,
       `Date: ${formatDateDisplay(row.date)}`,
     ].join('\n');
@@ -792,6 +797,10 @@ function renderCell(row: StlmRow, key: ColumnKey, onEdit: (row: StlmRow) => void
       // total/sum. Bold is reserved for genuine totals (e.g. the stat bar's
       // Total Amount above), per explicit instruction.
       return <td key={key} className={`${base} tabular-nums`}>{highlightMatch(displayNum(row.amount), searchTerm)}</td>;
+    case 'fee':
+      // Optional Settlement Fee (migration 0067) — its own figure, never
+      // merged into Amount here. Old rows / no fee = "−".
+      return <td key={key} className={`${base} tabular-nums`}>{highlightMatch(displayNum(row.fee ?? ''), searchTerm)}</td>;
     case 'remarks':
       return <td key={key} title={row.remarks} className={base}>{highlightMatch(row.remarks, searchTerm)}</td>;
     case 'date':
@@ -967,7 +976,7 @@ export default function SendMoneySettlementPage() {
         const body = await res.json().catch(() => null);
         throw new Error(body?.error || `Request failed with status ${res.status}`);
       }
-      type RawStlmRow = { id: number; agentName: string; amount: string; remarks: string; date: string; wallet: string; brand: string; leader: string };
+      type RawStlmRow = { id: number; agentName: string; amount: string; fee: string | null; remarks: string; date: string; wallet: string; brand: string; leader: string };
       const data: {
         rows: RawStlmRow[];
         total: number; count: number; previousPeriodTotal: number; previousPeriodCount: number;
@@ -977,6 +986,7 @@ export default function SendMoneySettlementPage() {
       const toStlmRow = (r: RawStlmRow): StlmRow => ({
         agentName: r.agentName,
         amount: r.amount,
+        fee: r.fee ?? null,
         remarks: r.remarks,
         date: r.date,
         wallet: r.wallet,
@@ -1191,6 +1201,8 @@ export default function SendMoneySettlementPage() {
             return row.wallet.toLowerCase();
           case 'amount':
             return parseAmount(row.amount);
+          case 'fee':
+            return parseAmount(row.fee ?? '');
           case 'remarks':
             return row.remarks.toLowerCase();
           case 'date':
@@ -1290,6 +1302,7 @@ export default function SendMoneySettlementPage() {
       agentName: values.agentName,
       wallet: values.wallet,
       amount: values.amount,
+      fee: values.fee ?? '',
       remarks: values.remarks ?? '',
       date: parseDisplayDateToStorage(values.date),
     });
@@ -1304,6 +1317,7 @@ export default function SendMoneySettlementPage() {
         agentName: values.agentName,
         wallet: values.wallet,
         amount: values.amount,
+        fee: values.fee ?? '',
         remarks: values.remarks ?? '',
         date: parseDisplayDateToStorage(values.date),
       }),
@@ -1361,6 +1375,7 @@ export default function SendMoneySettlementPage() {
     { key: 'agentName', label: 'Agent Name', kind: 'combobox', options: openingAgentNames, required: true },
     { key: 'wallet', label: 'Wallet', kind: 'combobox', options: SENDMONEY_WALLET_OPTIONS, required: true },
     { key: 'amount', label: 'Amount', kind: 'amount', required: true },
+    { key: 'fee', label: 'Fee', kind: 'amount', placeholder: 'Optional' },
     { key: 'remarks', label: 'Type', kind: 'combobox', options: SETTLEMENT_REMARKS_SUGGESTIONS, allowCustom: true },
     { key: 'date', label: 'Date', kind: 'date', required: true },
   ], [openingAgentNames]);
@@ -1381,6 +1396,8 @@ export default function SendMoneySettlementPage() {
           return row.wallet;
         case 'amount':
           return exportNum(row.amount);
+        case 'fee':
+          return row.fee == null ? '' : exportNum(row.fee);
         case 'remarks':
           return row.remarks;
         case 'date':
@@ -1451,6 +1468,8 @@ export default function SendMoneySettlementPage() {
     bigValue: fmtAbbrev(filteredTotal),
     subtitle: fmt(filteredTotal),
   }), [filteredTotal]);
+  // Settlement Fee — its own total, never part of Total Amount above.
+  const filteredFeeTotal = useMemo(() => filteredRows.reduce((sum, r) => sum + parseAmount(r.fee ?? ''), 0), [filteredRows]);
   const todayCountKpi = useMemo(() => ({
     label: isTodayRange ? "Today's Count" : 'Count',
     bigValue: filteredRows.length.toLocaleString('en-US'),
@@ -1525,6 +1544,10 @@ export default function SendMoneySettlementPage() {
                     <div className="h-4 w-24 dt-skeleton rounded-md" />
                   </div>
                   <div className="flex items-center gap-2 border-l border-border pl-6">
+                    <div className="h-2.5 w-14 dt-skeleton rounded-md" />
+                    <div className="h-4 w-12 dt-skeleton rounded-md" />
+                  </div>
+                  <div className="flex items-center gap-2 border-l border-border pl-6">
                     <div className="h-2.5 w-16 dt-skeleton rounded-md" />
                     <div className="h-4 w-8 dt-skeleton rounded-md" />
                   </div>
@@ -1550,6 +1573,10 @@ export default function SendMoneySettlementPage() {
                         {amountTrend === 'up' ? '▲' : '▼'} {fmt(Math.abs(amountChange))} {dateRange && today ? deltaVsLabel(dateRange, today) : 'vs yesterday'}
                       </span>
                     )}
+                  </div>
+                  <div className="flex shrink-0 items-baseline gap-2 border-l border-border pl-6">
+                    <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Total Fee</span>
+                    <FadeValue value={fmt(filteredFeeTotal)} className="text-[14px] font-semibold tabular-nums text-foreground" />
                   </div>
                   <div className="flex shrink-0 items-baseline gap-2 border-l border-border pl-6">
                     <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{todayCountKpi.label}</span>
@@ -1925,7 +1952,10 @@ export default function SendMoneySettlementPage() {
 
                       <div className="mt-2.5 flex items-baseline justify-between border-t border-border pt-2.5">
                         <span className="text-[10px] font-medium text-muted-foreground">{row.remarks}</span>
-                        <span className="text-lg font-bold tabular-nums text-foreground">{displayNum(row.amount)}</span>
+                        <span className="text-right">
+                          <span className="block text-lg font-bold tabular-nums text-foreground">{displayNum(row.amount)}</span>
+                          {row.fee != null && <span className="block text-[11px] font-normal tabular-nums text-muted-foreground">Fee {displayNum(row.fee)}</span>}
+                        </span>
                       </div>
                     </div>
                   ))
@@ -1971,6 +2001,7 @@ export default function SendMoneySettlementPage() {
           agentName: editingRow.agentName.toUpperCase(),
           wallet: matchOptionCaseInsensitive(editingRow.wallet, SENDMONEY_WALLET_OPTIONS),
           amount: String(parseAmount(editingRow.amount)),
+          fee: editingRow.fee == null ? '' : String(parseAmount(editingRow.fee)),
           remarks: editingRow.remarks,
           date: formatDateDisplay(editingRow.date),
         } : {}}

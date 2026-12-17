@@ -44,6 +44,8 @@ export const PAGES = {
   transferQueue: { label: 'Transfer Queue', paths: [{ path: '/transfer-queue' }, { path: '/sendmoney/transfer-queue' }], editable: false, actions: [] },
   walletStatus: { label: 'Wallet Status', paths: [{ path: '/wallet-status' }, { path: '/sendmoney/wallet-status' }], editable: true, actions: ['bulkEdit'] },
   pendingBalance: { label: 'Pending Balance', paths: [{ path: '/monitoring/pending-balance' }], editable: false, actions: ['telegram'] },
+  // Every Missing / Video case received from the sender system (all leaders), read-only.
+  missing: { label: 'Missing', paths: [{ path: '/missing' }], editable: false, actions: [] },
 } satisfies Record<string, PageDef>;
 export type PageId = keyof typeof PAGES;
 export const PAGE_IDS = Object.keys(PAGES) as PageId[];
@@ -63,6 +65,7 @@ export const SECTIONS: { id: string; label: string; pages: PageId[] }[] = [
   { id: 'overview', label: 'Overview', pages: ['dashboard'] },
   { id: 'operations', label: 'Operations', pages: ['balance', 'opening', 'settlement', 'topup', 'dailyEntry'] },
   { id: 'monitoring', label: 'Monitoring', pages: ['transferQueue', 'walletStatus', 'pendingBalance'] },
+  { id: 'support', label: 'Support', pages: ['missing'] },
 ];
 
 // The role editor's Settings section — grantable to any role (Admin always
@@ -73,6 +76,7 @@ export const SETTINGS_PERMISSIONS = {
   'users.manage': 'Users',
   'roles.manage': 'Roles & permissions',
   'tickets.leaderView': 'Open the leader ticket pages (support view)',
+  'announcements.send': 'Send announcements to leaders (agent app bell)',
   'sandbox.view': 'Demo / sandbox pages',
 } as const;
 export type SettingsKey = keyof typeof SETTINGS_PERMISSIONS;
@@ -125,6 +129,11 @@ export const ADMIN_ROLE = 'admin';
 // The scheduler's service-account role — hidden from Users/Roles, never
 // editable there, and its only possible permission is system.sync.
 export const SYSTEM_ROLE = 'system';
+// Sub agent role (Users & Roles → "Agent"): pinned to the agent app only —
+// whatever role_permissions holds, it gets tickets.raise and nothing else, so
+// no staff page, Settings, Adjustments or Commission Rates endpoint (all
+// permission-guarded) can ever answer it. Its data scope: agentScope.ts.
+export const AGENT_ROLE_KEY = 'agent';
 // Legacy users.role values mapped to a real role key instead of rewriting rows.
 export const ROLE_ALIASES: Record<string, string> = { staff: 'ops' };
 
@@ -144,6 +153,7 @@ const ADMIN_PERMISSIONS: Permission[] = ALL_PERMISSIONS.filter((p) => p !== 'tic
 export function effectivePermissions(roleKey: string, stored: readonly string[]): Permission[] {
   if (roleKey === ADMIN_ROLE) return ADMIN_PERMISSIONS;
   if (roleKey === SYSTEM_ROLE) return stored.includes('system.sync') ? ['system.sync'] : [];
+  if (roleKey === AGENT_ROLE_KEY) return ['tickets.raise'];
   const set = new Set(stored.filter(isGrantable));
   for (const id of PAGE_IDS) if (set.has(editPerm(id))) set.add(viewPerm(id));
   for (const t of TICKET_TITLES) if (set.has(ticketSettlePerm(t))) set.add(ticketViewPerm(t));
@@ -236,6 +246,8 @@ function recordPage(prefix: string, id: 'opening' | 'settlement' | 'topup', also
 const QUEUE_READERS: Permission[] = [v('transferQueue'), v('balance'), v('walletStatus'), v('dashboard')];
 
 export const API_RULES: ApiRule[] = [
+  // Staff → Missing (read-only list of the sender system's cases).
+  { prefix: '/api/missing-cases', read: [v('missing')], write: [ADMIN_UNLISTED] },
   // Record pages. Bulk edit (PATCH with several ids) is additionally
   // checked inside the handler — see requireBulkEdit in guard.ts.
   recordPage('/api/v2/opening', 'opening', ['settlement', 'topup', 'walletStatus']),
@@ -250,8 +262,8 @@ export const API_RULES: ApiRule[] = [
   { prefix: '/api/opening/estimated-balance', read: [v('balance')] },
   { prefix: '/api/sendmoney/opening/estimated-balance', read: [v('balance')] },
   // Uploads / imports
-  { prefix: '/api/opening/upload-estimated-balance', read: [act('opening', 'upload')], write: [act('opening', 'upload')] },
-  { prefix: '/api/sendmoney/opening/upload-estimated-balance', read: [act('opening', 'upload')], write: [act('opening', 'upload')] },
+  { prefix: '/api/opening/upload-estimated-balance', read: [act('balance', 'upload')], write: [act('balance', 'upload')] },
+  { prefix: '/api/sendmoney/opening/upload-estimated-balance', read: [act('balance', 'upload')], write: [act('balance', 'upload')] },
   { prefix: '/api/v2/import/opening', read: [act('opening', 'upload')], write: [act('opening', 'upload')] },
   { prefix: '/api/v2/import/settlement', read: [act('settlement', 'upload')], write: [act('settlement', 'upload')] },
   { prefix: '/api/v2/import/topup', read: [act('topup', 'upload')], write: [act('topup', 'upload')] },
@@ -305,6 +317,7 @@ export const API_RULES: ApiRule[] = [
   // Users & roles
   { prefix: '/api/admin/users', read: ['users.manage'], write: ['users.manage'] },
   { prefix: '/api/admin/roles', read: ['roles.manage'], write: ['roles.manage'] },
+  { prefix: '/api/admin/announcements', read: ['announcements.send'], write: ['announcements.send'] },
   // Scheduler (session path; the Bearer-secret path is handled in proxy.ts)
   { prefix: '/api/admin/sync-postgres', read: ['system.sync'], write: ['system.sync'] },
   { prefix: '/api/admin/daily-txn-rollover', read: ['system.sync'], write: ['system.sync'] },
@@ -324,7 +337,8 @@ const DEFAULT_API_READ: Permission[] = ANY_DATA_VIEW;
 const DEFAULT_API_WRITE: Permission[] = [ADMIN_UNLISTED];
 
 // Routes that check a shared secret themselves (VPS cron) — no session.
-export const SECRET_API_PREFIXES = ['/api/cron/', '/api/admin/sync-postgres', '/api/admin/daily-txn-rollover'];
+// /api/integrations/* = inbound posts from other systems (Missing cases); each checks its own key.
+export const SECRET_API_PREFIXES = ['/api/cron/', '/api/admin/sync-postgres', '/api/admin/daily-txn-rollover', '/api/integrations/'];
 // Available to any signed-in user, even while a password change is pending.
 export const ACCOUNT_API_PATHS = ['/api/auth/me', '/api/auth/logout', '/api/auth/change-password'];
 // Any signed-in user, acting only on their own account (the handler scopes

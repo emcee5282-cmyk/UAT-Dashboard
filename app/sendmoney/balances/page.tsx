@@ -21,23 +21,27 @@ import BalanceLimitUploadModal from '@/app/components/BalanceLimitUploadModal';
 import BulkImportModal from '@/app/components/BulkImportModal';
 import { extractSendMoneyShopName } from '@/app/lib/realShopName';
 import { classifyFetchError, type ClassifiedError, assertAllOk } from '@/app/lib/errors';
-import { rawVal, fmt, fmtAbbrev, exportNum } from '@/app/lib/format';
-import { parseCsvLines } from '@/app/lib/csv';
-import { BRAND_CODES as CASHOUT_BRAND_CODES } from '@/app/lib/transferQueueCount';
-import { getBusinessToday, toBusinessDate, parseCardCutoffDate } from '@/app/lib/businessDate';
-import {
-  WALLET_STATUS_OPTIONS,
-  computeCompanyBalance,
-  computeAgentWithdrawal,
-  computeSdpVsBalance,
-  resolveBrand,
-  computeSendMoneyWalletStatus,
-  SENDMONEY_REACH_LIMIT_STATUSES,
-  isLockedStatus,
-} from '@/app/lib/balanceEngine';
+import { fmt, fmtAbbrev, exportNum } from '@/app/lib/format';
 import { getPreference, setPreference } from '@/app/lib/preferences';
-import type { BalanceLimitWalletRow } from '@/app/lib/db/read/balanceLimit';
-import type { AgentBalanceRow as PgAgentBalanceRow } from '@/app/lib/services/balanceService';
+import {
+  SM_COLUMN_IDS,
+  displayBrand,
+  displayCount,
+  displayMinDp,
+  displayNum,
+  getColumnDisplayText,
+  parseNumber,
+  sdpDisplay,
+  smQueryToParams,
+  toProperCase,
+  SENDMONEY_WALLET_STATUS_OPTIONS,
+  WALLET_TYPE_FILTER_LABELS,
+  type SmBalanceQuery,
+  type SmBalanceRow,
+  type SmBalanceTableResponse,
+  type SmColumnKey,
+  type SmKpis,
+} from '@/app/lib/sendMoneyBalanceTable';
 import { useCan } from '@/app/lib/auth/useSession';
 
 // Page-scoped font override (Manrope for body/labels, Space Grotesk for
@@ -48,191 +52,21 @@ import { useCan } from '@/app/lib/auth/useSession';
 const manrope = Manrope({ subsets: ['latin'], variable: '--font-manrope', display: 'swap' });
 const spaceGrotesk = Space_Grotesk({ subsets: ['latin'], variable: '--font-space-grotesk', display: 'swap' });
 
-// LOCALHOST-ONLY, page-scoped data-source override — deliberately isolated
-// from app/lib/dataSource.ts's global DATA_SOURCE (that switch is not wired
-// into anything yet and stays that way; this is separate and affects only
-// this page). Explicit opt-in only: any value other than the literal
-// 'postgres' keeps this page on Google Sheets, its always-safe default. Not
-// a secret — just a mode flag, so NEXT_PUBLIC_ exposure is fine — the
-// browser still only ever calls this existing server-side API route
-// (/api/v2/sendmoney/balances), never Postgres directly, and never sees
-// SYNC_SECRET or a database connection string.
-function isPostgresSourceEnabled(): boolean {
-  return process.env.NEXT_PUBLIC_SENDMONEY_BALANCES_SOURCE === 'postgres';
-}
+// One table row — shape + helpers shared with the server (app/lib/sendMoneyBalanceTable.ts).
+type MergedRow = SmBalanceRow;
 
-// "Opening AG" sheet col I — Send Money's own "UPDATED TIME" card (Cashout's
-// equivalent card lives in col G instead — the two products' cards sit
-// side by side on the same sheet, confirmed by the user, not shared).
-function parseSendMoneyReportCutoffDate(openingRawRows: string[][]): Date | null {
-  for (const row of openingRawRows) {
-    const parsed = parseCardCutoffDate(row[8] ?? '');
-    if (parsed) return parsed;
-  }
-  return null;
-}
-
-type OpeningRow = {
-  agentName: string;
-  openingBal: string;
-  sdp: string;
-  leader: string;
+const EMPTY_ROWS: MergedRow[] = [];
+const EMPTY_ROSTER: string[] = [];
+const EMPTY_KPIS: SmKpis = {
+  totalDP: 0, totalWD: 0, totalSdp: 0, totalTopUp: 0, totalSettlement: 0,
+  totalBalanceInside: 0, totalRunningBalance: 0, totalOpening: 0, totalAgentWithdrawal: 0,
 };
 
-type MergedRow = OpeningRow & {
-  agentTotalDP: number;
-  agentTotalWD: number;
-  // Successful transactions behind Total DP / Total WD (Deposit / Payout
-  // uploads, app/lib/services/balanceTxnService.ts).
-  agentDpCount: number;
-  agentWdCount: number;
-  // Min DP from Upload > Manage Accounts (Account-Ebanking export; blank/N/A
-  // there = 300). null = shop not in the last uploaded file.
-  minDp: number | null;
-  totalTopUp: number;
-  totalStlm: number;
-  balanceInside: number;
-  runningBalance: number;
-  agentWithdrawal: number;
-  sdpVsBalance: number;
-  walletStatus: string;
-  brand: string;
-  walletType: string;
-};
-
-// Transaction count — whole number with thousands separators, "−" for 0.
-function displayCount(val: number): string {
-  return val > 0 ? val.toLocaleString('en-US') : '−';
-}
-
-// Min DP: whole amount as uploaded ("5,000"); "−" when the shop isn't in the
-// last Manage Accounts file.
-function displayMinDp(val: number | null): string {
-  return val === null ? '−' : val.toLocaleString('en-US', { maximumFractionDigits: 2 });
-}
-
-function displayNum(val: string | number | null | undefined): string {
-  if (val === null || val === undefined) return '−';
-
-  let num: number;
-  if (typeof val === 'number') {
-    num = val;
-  } else {
-    const cleaned = val.replace(/"/g, '').replace(/,/g, '').trim();
-    if (cleaned === '-' || cleaned === '') return '−';
-    num = parseFloat(cleaned);
-  }
-
-  if (isNaN(num) || Math.abs(num) < 0.01) return '−';
-
-  const formatted = Math.abs(num).toLocaleString('en-PH', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return num < 0 ? `-${formatted}` : formatted;
-}
-
-function numOrBlank(num: number): number | undefined {
-  return Math.abs(num) < 0.01 ? undefined : num;
-}
-
-function parseNumber(val: string): number {
-  const cleaned = (val ?? '').replace(/"/g, '').replace(/,/g, '').trim();
-  if (cleaned === '-' || cleaned === '') return 0;
-  const num = parseFloat(cleaned);
-  return isNaN(num) ? 0 : num;
-}
-
-// A shop auto-created by the Balance Limit upload (unmatched shop code with
-// real DP/WD activity — see balanceLimitService.ts) has no real SDP to show
-// (the column is numeric, so it can't literally store "NEW SHOP" — leader
-// is the one field that actually carries that text, via a real "NEW SHOP"
-// leader record). Displaying the raw 0 here would misleadingly read as "a
-// real shop with zero SDP" instead of "no SDP data exists yet" — this
-// keys off the same signal every other page would use to spot one of these
-// rows: its Leader is literally "NEW SHOP".
-function sdpDisplay(row: MergedRow): string {
-  return row.leader === 'NEW SHOP' ? 'NEW SHOP' : displayNum(row.sdp);
-}
-
-// Type comes straight from the wallet name's own suffix, not the Balance
-// Limit sheet's Bank field — every Send Money shop is solo (one wallet per
-// network, at most 2 wallets total per shop), so each row's own name already
-// carries its type, e.g. "N-T1PS2-NAVY040-NG" -> "NG". Confirmed by sampling
-// every suffix in the roster: only NG/RK/UP/BK ever appear.
-const WALLET_TYPE_SUFFIXES = ['NG', 'RK', 'UP', 'BK'];
-
-function computeWalletType(agentName: string): string {
-  const segments = agentName.trim().toUpperCase().split('-');
-  const suffix = segments[segments.length - 1];
-  return WALLET_TYPE_SUFFIXES.includes(suffix) ? suffix : '−';
-}
-
-const WALLET_TYPE_FILTER_OPTIONS = [
-  { label: 'Bkash', abbreviation: 'BK' },
-  { label: 'Nagad', abbreviation: 'NG' },
-  { label: 'Rocket', abbreviation: 'RK' },
-  { label: 'UPay', abbreviation: 'UP' },
-];
-
-const WALLET_TYPE_FILTER_LABELS = [...WALLET_TYPE_FILTER_OPTIONS.map((opt) => opt.label), '—'];
-
-// No Send Money leaders are excluded from SDP VS Balance yet — Cashout's
-// exclusion list is Cashout-specific (different leader roster) and doesn't
-// carry over. Add names here if/when a Send Money exclusion policy exists.
-const EXCLUDED_SDP_LEADERS: string[] = [];
-
-// Send Money has its own brand ("SH") not present in Cashout's roster — see
-// app/lib/sendMoneyOpening.ts for the same pattern used on the Opening page.
-const BRAND_PRIORITY = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1', 'F1', 'SH'];
-const BRAND_CODES = [...CASHOUT_BRAND_CODES, 'SH'];
-
-// Human-readable overrides for brand codes whose 2-letter form isn't a
-// meaningful label on its own — shown wherever the brand is displayed, but
-// the underlying code stays the value used for filtering/sorting. 'SH'
-// shows as-is (no override) per explicit instruction, matching the Wallet
-// Status page's own Brand column.
-const BRAND_DISPLAY_LABELS: Record<string, string> = {};
-
-function displayBrand(code: string): string {
-  return BRAND_DISPLAY_LABELS[code] ?? code;
-}
-
-// Leader names come from the sheet in ALL CAPS — same helper as Cashout
-// Balance's own toProperCase (app/agentbal/page.tsx), display-only
-// (sorting/filtering/export all still key off the raw value).
-function toProperCase(str: string): string {
-  return str
-    .toLowerCase()
-    .split(/([\s-]+)/)
-    .map((part) => (/^[\s-]+$/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
-    .join('');
-}
 
 // Permanent column identifiers — same Enterprise Table V2 pattern as
 // app/agentbal/page.tsx (the canonical reference for this whole page).
-const COLUMN_IDS = {
-  BRAND: 'brand',
-  LEADER: 'leader',
-  WALLET_NAME: 'walletName',
-  MIN_DP: 'minDp',
-  WALLET_TYPE: 'walletType',
-  SDP: 'sdp',
-  OPENING: 'opening',
-  TOTAL_DP: 'totalDP',
-  DP_COUNT: 'dpCount',
-  TOTAL_WD: 'totalWD',
-  WD_COUNT: 'wdCount',
-  TOP_UP: 'topUp',
-  SETTLEMENT: 'settlement',
-  COMPANY_BALANCE: 'companyBalance',
-  BALANCE_INSIDE: 'balanceInside',
-  AGENT_WITHDRAWAL: 'agentWithdrawal',
-  SDP_VS_BALANCE: 'sdpVsBalance',
-  WALLET_STATUS: 'walletStatus',
-} as const;
-
-type ColumnKey = typeof COLUMN_IDS[keyof typeof COLUMN_IDS];
+const COLUMN_IDS = SM_COLUMN_IDS;
+type ColumnKey = SmColumnKey;
 
 type ColumnDef = {
   key: ColumnKey;
@@ -321,29 +155,6 @@ const HEADER_SORT_ICON_RESERVE_PX = 19;
 const WALLET_STATUS_BADGE_CHROME_PX = 30;
 const EXTRA_BREATHING_ROOM_PX = 8;
 
-function getColumnDisplayText(row: MergedRow, key: ColumnKey): string {
-  switch (key) {
-    case 'brand': return displayBrand(row.brand);
-    case 'leader': return toProperCase(row.leader);
-    case 'walletName': return row.agentName;
-    case 'minDp': return displayMinDp(row.minDp);
-    case 'walletType': return row.walletType;
-    case 'sdp': return sdpDisplay(row);
-    case 'opening': return displayNum(row.openingBal);
-    case 'totalDP': return displayNum(row.agentTotalDP);
-    case 'totalWD': return displayNum(row.agentTotalWD);
-    case 'dpCount': return displayCount(row.agentDpCount);
-    case 'wdCount': return displayCount(row.agentWdCount);
-    case 'topUp': return displayNum(row.totalTopUp);
-    case 'settlement': return displayNum(row.totalStlm);
-    case 'balanceInside': return displayNum(String(row.balanceInside ?? 0));
-    case 'agentWithdrawal': return displayNum(String(row.agentWithdrawal));
-    case 'sdpVsBalance': return row.sdpVsBalance > 0 ? displayNum(String(Math.abs(row.sdpVsBalance))) : '−';
-    case 'walletStatus': return row.walletStatus;
-    case 'companyBalance':
-    default: return displayNum(row.runningBalance);
-  }
-}
 
 function computeColumnWidthsPx(rows: MergedRow[], columns: ColumnDef[]): Partial<Record<ColumnKey, number>> {
   const result: Partial<Record<ColumnKey, number>> = {};
@@ -572,37 +383,6 @@ function ResetFiltersButton({ anyFilterActive, onClick }: { anyFilterActive: boo
   );
 }
 
-// Send Money's own "BD" shop-naming convention — the shop code's 2nd
-// dash-segment is <letter><digit>BD (e.g. "M1BD", "B5BD"), always in that
-// exact position — confirmed against all 472 real BD-coded shops in the
-// live roster, zero exceptions. Payment's own raw Group text for these
-// shops already spells out "Bundle" whenever the wallet is actually
-// DP/WD-capable (e.g. "SH- Day Bundle DP Only") — confirmed 1:1 correlated
-// with BD-coded shops in real data (241/241 "Bundle" Group rows are on a
-// BD-coded shop, and 0 non-BD-coded shops ever have "Bundle" in Group).
-// This only ever RELABELS an already-correctly-computed DP Only/WD Only
-// result — normalizeWalletStatus already resolves "...Bundle DP Only"/
-// "...Bundle WD Only" Group text to plain 'DP Only'/'WD Only' via its
-// existing substring checks, no changes needed there. A BD-coded shop with
-// any other computed status (Wallet With Issue, Disconnected, etc.)
-// displays that status normally, unlabeled — confirmed against real data
-// this is exactly what Payment's own Group text already does (BD-coded
-// shops with a Wallet-with-Issue/DC-Account Group never say "Bundle"
-// either, so there's nothing to relabel for those).
-const SENDMONEY_BD_SHOP_PATTERN = /^[A-Za-z]-[A-Za-z]\d+BD-/;
-
-function applyBundleAccLabel(agentCode: string, status: string): string {
-  if (!SENDMONEY_BD_SHOP_PATTERN.test(agentCode)) return status;
-  if (status === 'DP Only') return 'DP Bundle Acc.';
-  if (status === 'WD Only') return 'WD Bundle Acc.';
-  return status;
-}
-
-// Extends the shared, cross-product WALLET_STATUS_OPTIONS (balanceEngine.ts)
-// with the two Bundle Acc. labels and the two Reach Limit labels — kept
-// local to this page rather than added to the shared constant, since both
-// conventions are Send Money-only and Cashout never produces these values.
-const SENDMONEY_WALLET_STATUS_OPTIONS = [...WALLET_STATUS_OPTIONS, 'DP Bundle Acc.', 'WD Bundle Acc.', ...SENDMONEY_REACH_LIMIT_STATUSES];
 
 function walletStatusBadgeClasses(status: string): string {
   switch (status) {
@@ -817,9 +597,13 @@ function renderCell(row: MergedRow, key: ColumnKey, colWidthsPx?: Partial<Record
 export default function SendMoneyAgentBalance() {
   // UI-only (the import API enforces data.upload server-side).
   const canUpload = useCan('page.balance.upload');
-  const [rows, setRows] = useState<MergedRow[]>([]);
-
-  const colWidthsPx = useMemo(() => computeColumnWidthsPx(rows, DEFAULT_COLUMNS), [rows]);
+  // One server page at a time (/api/v2/sendmoney/balances/table): the 50ish
+  // rows on screen + KPI totals + filter counts over EVERY matching shop.
+  const [data, setData] = useState<SmBalanceTableResponse | null>(null);
+  // A widest-few sample over all shops keeps column widths fixed to the full
+  // dataset, not just the page on screen.
+  const widthSamples = data?.widthSamples;
+  const colWidthsPx = useMemo(() => computeColumnWidthsPx(widthSamples ?? [], DEFAULT_COLUMNS), [widthSamples]);
 
   const [loading, setLoading] = useState(true);
   const [rowsPhase, setRowsPhase] = useState<'skeleton' | 'fadingOut' | 'table'>('skeleton');
@@ -840,7 +624,8 @@ export default function SendMoneyAgentBalance() {
   // Opening's own timestamp instead (borrowed from a different upload) —
   // corrected per explicit instruction: each page shows only its own
   // source's timestamp, never another page's.
-  const [lastBalanceLimitUpload, setLastBalanceLimitUpload] = useState<Date | null>(null);
+  const lastBalanceLimitUploadIso = data?.lastBalanceLimitUpload ?? null;
+  const lastBalanceLimitUpload = useMemo(() => (lastBalanceLimitUploadIso ? new Date(lastBalanceLimitUploadIso) : null), [lastBalanceLimitUploadIso]);
   const [searchTerm, setSearchTerm] = useState('');
   const [leaderFilter, setLeaderFilter] = useState<Record<string, boolean>>({});
   const [brandFilter, setBrandFilter] = useState<Record<string, boolean>>({});
@@ -874,6 +659,9 @@ export default function SendMoneyAgentBalance() {
   // Accounts <-> DP / WD): both skip their open/close animation so the swap
   // looks like one dialog. Reset on a normal open (Upload button) or close.
   const [uploadSwapping, setUploadSwapping] = useState(false);
+  // "Estimate Opening Balance" ticked in the upload dialog (moved here from
+  // the Opening page) — swaps to the Opening estimate wizard.
+  const [estimateOpeningOpen, setEstimateOpeningOpen] = useState(false);
 
   const [walletStatusFilter, setWalletStatusFilter] = useState<Record<string, boolean>>(
     () => Object.fromEntries(SENDMONEY_WALLET_STATUS_OPTIONS.map((status) => [status, true]))
@@ -884,7 +672,6 @@ export default function SendMoneyAgentBalance() {
   const leaderButtonRef = useRef<HTMLButtonElement>(null);
   const walletTypeButtonRef = useRef<HTMLButtonElement>(null);
   const walletStatusButtonRef = useRef<HTMLButtonElement>(null);
-  const scrollRef = useRef<number>(0);
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isHScrolled, setIsHScrolled] = useState(false);
@@ -930,273 +717,163 @@ export default function SendMoneyAgentBalance() {
     setWalletStatusMenuOpen(false);
   }, []);
 
-  const fetchData = useCallback(async () => {
-    scrollRef.current = window.scrollY;
-    try {
-      setSpinning(true);
-      setLoading(true);
-      setError(null);
+  // ---- Server paging ----
+  // Pages are cached by their query string; after a page shows, the NEXT page
+  // is fetched in the background so "Next" opens instantly. Refresh and
+  // uploads clear the cache (generation bump) and recompute (fresh=1).
+  const pageCacheRef = useRef(new Map<string, SmBalanceTableResponse>());
+  const inflightRef = useRef(new Map<string, Promise<SmBalanceTableResponse>>());
+  const genRef = useRef(0);
+  const freshRef = useRef(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [pageLoading, setPageLoading] = useState(false);
 
-      let merged: MergedRow[];
-
-      if (isPostgresSourceEnabled()) {
-        // Postgres path — /api/v2/sendmoney/balances already computes every
-        // financial field server-side (balanceService.ts, same balanceEngine.ts
-        // formulas the Sheets path below calls directly), so this only maps
-        // field names onto MergedRow — no calculation is duplicated here.
-        // walletType is the one exception: a trivial suffix parse off the
-        // wallet's own code string (same computeWalletType() helper this file
-        // already uses for the Sheets path), not a financial calculation.
-        //
-        // Known, documented differences from Sheets mode (not bugs, not
-        // fixed here — out of scope for this localhost data-source test):
-        // (1) no Estimated Opening override — Postgres mode always uses the
-        // raw synced Opening Balance; (2) Total Top Up/Settlement here are
-        // strictly "today" (no cutoff-widening for a stale Opening card);
-        // (3) an agent with zero wallet rows reads as "Disconnected" here
-        // instead of Sheets mode's "No Record" (the API doesn't expose
-        // wallet count to distinguish the two cases).
-        const [res, lastBalanceLimitUploadRes] = await Promise.all([
-          fetch(`/api/v2/sendmoney/balances?t=${Date.now()}`),
-          // Balance Limit's own last-upload timestamp — this page's own
-          // data source, same generic route Cashout's own /agentbal Sheets
-          // path already reads (getBalanceLimitLastImport, product-scoped).
-          fetch(`/api/v2/balance-limit?product=sendmoney&t=${Date.now()}`),
-        ]);
-        await assertAllOk([res]);
-        if (lastBalanceLimitUploadRes.ok) {
-          const { lastImport }: { lastImport: { fileName: string; uploadedBy: string; completedAt: string } | null } = await lastBalanceLimitUploadRes.json();
-          setLastBalanceLimitUpload(lastImport?.completedAt ? new Date(lastImport.completedAt) : null);
-        }
-        const pgRows: PgAgentBalanceRow[] = await res.json();
-        merged = pgRows.map((row) => ({
-          agentName: row.agentCode,
-          openingBal: String(row.openingBalance),
-          sdp: String(row.sdp),
-          leader: row.leader,
-          agentTotalDP: row.totalDp,
-          agentTotalWD: row.totalWd,
-          agentDpCount: row.totalDpCount ?? 0,
-          agentWdCount: row.totalWdCount ?? 0,
-          minDp: row.minDp ?? null,
-          totalTopUp: row.totalTopUp,
-          totalStlm: row.totalSettlement,
-          balanceInside: row.balanceInside,
-          runningBalance: row.companyBalance,
-          agentWithdrawal: row.agentWithdrawal,
-          sdpVsBalance: row.sdpVsBalance,
-          walletStatus: row.walletStatus,
-          brand: row.brand,
-          walletType: computeWalletType(row.agentCode),
-        }));
-
-        setRows(merged);
-        setTimeout(() => {
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              window.scrollTo({ top: scrollRef.current, behavior: 'instant' });
-            });
-          });
-        }, 50);
-        return;
-      }
-
-      // Sheets path (default, unchanged) — reuses Cashout's own /api/opening (fetches the whole "Opening AG"
-      // sheet) as-is for the roster, plus /api/sendmoney/balances
-      // ("SSP PS BalanceLimit") — plus the Send Money Estimated Opening
-      // upload, same Assumed Balance substitution app/agentbal/page.tsx
-      // already does for Cashout.
-      const [openingRes, balRes, stlmRes, estimatedRes] = await Promise.all([
-        fetch(`/api/opening?t=${Date.now()}`),
-        // Phase 8B — Balance Limit's own display now reads PostgreSQL
-        // (written by the validated Phase 8/8A upload pipeline), not
-        // Google Sheets. Opening/Estimated Opening below are unrelated to
-        // Balance Limit and stay on Sheets, unchanged.
-        fetch(`/api/v2/balance-limit?product=sendmoney&t=${Date.now()}`),
-        // Settlement/Top Up migration — reads PostgreSQL (wallet_transactions,
-        // via the Settlement/Top Up bulk-import wizards) instead of the raw
-        // "PS BD STLM + TOPUP" sheet. Server-side already applies the same
-        // topUpSettlementCutoff widening this file computes below for the
-        // Assumed Balance check, so no client-side date filtering is needed
-        // here anymore — see app/lib/services/balanceService.ts's
-        // getTopUpSettlementTotals().
-        fetch(`/api/v2/stlmtopup?product=sendmoney&t=${Date.now()}`),
-        fetch(`/api/sendmoney/opening/estimated-balance?t=${Date.now()}`),
-      ]);
-
-      await assertAllOk([openingRes, balRes, stlmRes, estimatedRes]);
-
-      const openingText = await openingRes.text();
-      const balJson: { rows: BalanceLimitWalletRow[]; lastImport: { fileName: string; uploadedBy: string; completedAt: string } | null } = await balRes.json();
-      setLastBalanceLimitUpload(balJson.lastImport?.completedAt ? new Date(balJson.lastImport.completedAt) : null);
-      const stlmJson: { totals: Record<string, { totalTopUp: number; totalSettlement: number }> } = await stlmRes.json();
-      const estimatedData: { balances: Record<string, number>; uploadedAt: string | null } = await estimatedRes.json();
-
-      const openingRawRows = parseCsvLines(openingText);
-      const reportCutoffDate = parseSendMoneyReportCutoffDate(openingRawRows);
-
-      // Estimated Balance validity is gated on BOTH conditions again,
-      // matching Cashout's exact dual-condition rule (app/agentbal/
-      // page.tsx): (1) Opening's own "Updated Time" card is still showing
-      // the PREVIOUS business day, AND (2) the upload's own "Last Updated"
-      // timestamp is itself from TODAY's business day. Once Opening's card
-      // refreshes for today, this must turn off even if a same-day
-      // Estimated upload still exists — confirmed live on 2026-08-02: a
-      // stale 3:26 AM upload kept overriding Opening PS's own
-      // genuinely-refreshed 9:20 AM figure under the single-condition rule,
-      // an ~18.14M mismatch (see app/page.tsx's own comment for the exact
-      // numbers).
-      const estimatedUploadedAt = estimatedData.uploadedAt ? new Date(estimatedData.uploadedAt) : null;
-      const estimatedOpeningValid =
-        reportCutoffDate !== null &&
-        reportCutoffDate.getTime() < getBusinessToday().getTime() &&
-        estimatedUploadedAt !== null &&
-        toBusinessDate(estimatedUploadedAt).getTime() === getBusinessToday().getTime();
-      const estimatedBalances = new Map(Object.entries(estimatedData.balances ?? {}));
-
-      // Top Up/Settlement's own date-window widening (matching this exact
-      // rule) now happens server-side in getTopUpSettlementTotals() — see
-      // the /api/v2/stlmtopup fetch above. No client-side cutoff needed here
-      // anymore.
-
-      // Send Money's own roster lives in cols L-O (indices 11-14) of the same
-      // "Opening AG" sheet Cashout uses for cols A-D — a separate ~9,983-row
-      // list, not related row-by-row to Cashout's own agents.
-      const openingRows = openingRawRows
-        .slice(1)
-        .filter((row) => row.some((cell) => cell.trim() !== ''))
-        .map((row) => ({
-          agentName: rawVal(row[11]),
-          openingBal: rawVal(row[12]),
-          sdp: rawVal(row[13]),
-          leader: rawVal(row[14]),
-        }))
-        .filter((row) => row.agentName && row.agentName !== '-' && row.agentName !== 'OLD')
-        .map((row) => {
-          if (!estimatedOpeningValid) return row;
-          const assumedBalance = estimatedBalances.get(row.agentName);
-          return assumedBalance === undefined ? row : { ...row, openingBal: String(assumedBalance) };
-        });
-
-      // "SSP PS BalanceLimit" lines up column-for-column with Cashout's own
-      // "SSP AG BalanceLimit" from index 4 onward; it just lacks Cashout's
-      // leading "Reference" column, so Wallet Name/Account Status shift down
-      // by 1 (confirmed by sampling both sheets directly, not assumed).
-      // Already clean, typed JSON objects (one row per agent/wallet-type,
-      // same shape the sheet-based parsing above used to build by hand) —
-      // no CSV header row to skip, no blank-row filtering needed.
-      const balRows = balJson.rows.filter((row) => row.agentCode && row.agentCode !== '-');
-
-      const balWalletNames = new Set(balRows.map((bal) => bal.agentCode));
-      const balanceTotals = new Map<string, { dp: number; wd: number }>();
-      const balanceInsideTotals = new Map<string, number>();
-      const walletStatusValues = new Map<string, string[]>();
-      const brandGroups = new Map<string, string[]>();
-      balRows.forEach((bal) => {
-        const name = bal.agentCode;
-        // A wallet that's Disconnected (Login=No) or Disable no longer
-        // contributes its DP/WD to the shop's Total DP/WD — per explicit
-        // instruction, its own historical figures are stale/frozen and
-        // must not inflate the live-looking total (same fix as
-        // app/agentbal/page.tsx, confirmed live there via FADE050).
-        const excludedFromDpWd = !bal.isLoggedIn || bal.accountStatus === 'Disable';
-        if (!excludedFromDpWd) {
-          const existing = balanceTotals.get(name) ?? { dp: 0, wd: 0 };
-          balanceTotals.set(name, {
-            dp: existing.dp + bal.totalDP,
-            wd: existing.wd + bal.totalWD,
-          });
-        }
-
-        if (bal.group && bal.group !== '-') {
-          const groups = brandGroups.get(name) ?? [];
-          groups.push(bal.group);
-          brandGroups.set(name, groups);
-        }
-
-        if (bal.accountStatus && bal.accountStatus !== '-') {
-          const statuses = walletStatusValues.get(name) ?? [];
-          // A wallet that isn't logged in reads as Disconnected regardless
-          // of what its Group would otherwise resolve to.
-          statuses.push(bal.isLoggedIn ? bal.accountStatus : 'Disconnected');
-          walletStatusValues.set(name, statuses);
-        }
-
-        // Login=Yes alone isn't enough — a wallet whose own Account Status
-        // reads exactly "Locked" is excluded from Balance Inside regardless
-        // (same gate as balanceService.ts's own server-side version).
-        if (bal.isLoggedIn && !isLockedStatus(bal.accountStatus)) {
-          balanceInsideTotals.set(name, (balanceInsideTotals.get(name) ?? 0) + bal.balance);
-        }
-      });
-
-      // Top Up/Settlement keys are normalized (uppercased, all whitespace
-      // stripped) before every set/get on this map — /api/v2/stlmtopup keys
-      // by agents.agent_code exactly, but the roster's own agentName text
-      // isn't always cased/spaced the same, which previously (Sheets-sourced)
-      // silently dropped that agent's Top Up/Settlement from its sum since
-      // the Map key never matched — same fix applied to app/agentbal/page.tsx.
-      const normalizeAgentKey = (name: string): string => name.toUpperCase().replace(/\s+/g, '');
-
-      const stlmTopUpTotals = new Map<string, { totalTopUp: number; totalSettlement: number }>();
-      for (const [agentCode, totals] of Object.entries(stlmJson.totals ?? {})) {
-        stlmTopUpTotals.set(normalizeAgentKey(agentCode), totals);
-      }
-
-      merged = openingRows.map((opening) => {
-        const totals = balanceTotals.get(opening.agentName) ?? { dp: 0, wd: 0 };
-        const stlmTopUp = stlmTopUpTotals.get(normalizeAgentKey(opening.agentName));
-        const totalTopUp = stlmTopUp?.totalTopUp ?? 0;
-        const totalStlm = stlmTopUp?.totalSettlement ?? 0;
-        const balanceInside = balanceInsideTotals.get(opening.agentName) ?? 0;
-        const runningBalance = computeCompanyBalance(parseNumber(opening.openingBal), totals.dp, totalTopUp, totals.wd, totalStlm);
-        const sdpNum = parseNumber(opening.sdp);
-        const walletStatus = balWalletNames.has(opening.agentName)
-          ? applyBundleAccLabel(opening.agentName, computeSendMoneyWalletStatus(walletStatusValues.get(opening.agentName) ?? []))
-          : 'No Record';
-        return {
-          ...opening,
-          agentTotalDP: totals.dp,
-          agentTotalWD: totals.wd,
-          // Sheets path (not the live Postgres path) has no count source.
-          agentDpCount: 0,
-          agentWdCount: 0,
-          minDp: null,
-          totalTopUp,
-          totalStlm,
-          balanceInside,
-          runningBalance,
-          agentWithdrawal: computeAgentWithdrawal(runningBalance, balanceInside),
-          sdpVsBalance: computeSdpVsBalance(opening.leader, opening.sdp, sdpNum, runningBalance, EXCLUDED_SDP_LEADERS),
-          walletStatus,
-          brand: resolveBrand(brandGroups.get(opening.agentName) ?? [], opening.agentName, { brandPriority: BRAND_PRIORITY, brandCodes: BRAND_CODES, validateComputedBrand: true }),
-          walletType: computeWalletType(opening.agentName),
-        };
-      });
-
-      setRows(merged);
-      setTimeout(() => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            window.scrollTo({ top: scrollRef.current, behavior: 'instant' });
-          });
-        });
-      }, 50);
-    } catch (err) {
-      setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setLoading(false);
-      setSpinning(false);
+  const getPage = useCallback((key: string, fresh = false): Promise<SmBalanceTableResponse> => {
+    if (!fresh) {
+      const hit = pageCacheRef.current.get(key);
+      if (hit) return Promise.resolve(hit);
+      const pending = inflightRef.current.get(key);
+      if (pending) return pending;
     }
+    const gen = genRef.current;
+    const request = (async () => {
+      const res = await fetch(`/api/v2/sendmoney/balances/table?${key}${fresh ? '&fresh=1' : ''}`);
+      await assertAllOk([res]);
+      const body: SmBalanceTableResponse = await res.json();
+      if (gen === genRef.current) {
+        const cache = pageCacheRef.current;
+        if (cache.size >= 40) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(key, body);
+      }
+      return body;
+    })();
+    inflightRef.current.set(key, request);
+    request
+      .finally(() => {
+        if (inflightRef.current.get(key) === request) inflightRef.current.delete(key);
+      })
+      .catch(() => {});
+    return request;
   }, []);
 
+  // Search waits 300ms after the last keystroke before asking the server.
+  const [searchQuery, setSearchQuery] = useState('');
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const timer = setTimeout(() => setSearchQuery(searchTerm), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Any search / filter / sort change goes back to page 1 — done during
+  // render (not in an effect) so a request for the old page number is never sent.
+  const filtersKey = JSON.stringify([searchQuery, leaderFilter, brandFilter, walletStatusFilter, walletTypeFilter, sortColumn, sortDirection]);
+  const [pageFiltersKey, setPageFiltersKey] = useState(filtersKey);
+  if (pageFiltersKey !== filtersKey) {
+    setPageFiltersKey(filtersKey);
+    setPage(1);
+  }
+
+  const presentWalletStatuses = data?.options.walletStatuses;
+  const queryKey = useMemo(() => {
+    const unchecked = (record: Record<string, boolean>) =>
+      Object.keys(record).filter((key) => record[key] === false).sort();
+    const statuses = presentWalletStatuses ?? SENDMONEY_WALLET_STATUS_OPTIONS;
+    const query: SmBalanceQuery = {
+      search: searchQuery,
+      exLeaders: unchecked(leaderFilter),
+      exBrands: unchecked(brandFilter),
+      exWalletTypes: unchecked(walletTypeFilter),
+      walletStatuses: statuses.some((status) => !walletStatusFilter[status])
+        ? statuses.filter((status) => walletStatusFilter[status])
+        : null,
+      sort: sortColumn,
+      dir: sortDirection,
+      page,
+      size: rowsPerPage,
+    };
+    return smQueryToParams(query).toString();
+  }, [searchQuery, leaderFilter, brandFilter, walletTypeFilter, walletStatusFilter, presentWalletStatuses, sortColumn, sortDirection, page, rowsPerPage]);
 
   useEffect(() => {
-    setPage(1);
-  }, [searchTerm, leaderFilter, brandFilter, walletStatusFilter, walletTypeFilter, sortColumn, sortDirection]);
+    let cancelled = false;
+    const requested = new URLSearchParams(queryKey);
+    const show = (result: SmBalanceTableResponse) => {
+      setData(result);
+      setError(null);
+      // Server clamps a page past the end (e.g. after a filter shrank the list).
+      if (String(result.page) !== requested.get('page')) setPage(result.page);
+      if (result.page * Number(requested.get('size')) < result.total) {
+        const next = new URLSearchParams(queryKey);
+        next.set('page', String(result.page + 1));
+        getPage(next.toString()).catch(() => {});
+      }
+    };
+    const cached = freshRef.current ? undefined : pageCacheRef.current.get(queryKey);
+    if (cached) {
+      show(cached);
+      setLoading(false);
+      setPageLoading(false);
+      return;
+    }
+    // Next tick: a filter change also resets the page to 1 in the same
+    // commit, so the stale-page request is dropped before it is sent.
+    const timer = setTimeout(() => {
+      setPageLoading(true);
+      const fresh = freshRef.current;
+      freshRef.current = false;
+      getPage(queryKey, fresh)
+        .then((result) => {
+          if (!cancelled) show(result);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
+        })
+        .finally(() => {
+          if (cancelled) return;
+          setLoading(false);
+          setPageLoading(false);
+          setSpinning(false);
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [queryKey, reloadTick, getPage]);
+
+  // Every shop code, only for the Balance Limit upload's roster check —
+  // fetched when that wizard opens.
+  const [roster, setRoster] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!balanceLimitModalOpen || roster !== null) return;
+    let cancelled = false;
+    fetch('/api/v2/sendmoney/balances/table?roster=1')
+      .then(async (res) => {
+        await assertAllOk([res]);
+        const body: { roster: string[] } = await res.json();
+        if (!cancelled) setRoster(body.roster);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [balanceLimitModalOpen, roster]);
+
+  // Refresh button, error Retry, and after every upload: drop cached pages
+  // and recompute on the server.
+  const refreshData = useCallback(() => {
+    genRef.current += 1;
+    pageCacheRef.current.clear();
+    inflightRef.current.clear();
+    freshRef.current = true;
+    setRoster(null);
+    setSpinning(true);
+    setLoading(true);
+    setReloadTick((tick) => tick + 1);
+  }, []);
+
 
   useEffect(() => {
     setMounted(true);
@@ -1222,27 +899,20 @@ export default function SendMoneyAgentBalance() {
     [columnDefs]
   );
 
-  const walletStatusOptions = useMemo(() => {
-    const present = new Set(rows.map((row) => row.walletStatus));
-    return SENDMONEY_WALLET_STATUS_OPTIONS.filter((status) => present.has(status));
-  }, [rows]);
+  // Option lists come from the server (over ALL shops); counts are faceted
+  // there (search + the other filters), same rules as before.
+  const walletStatusOptions = useMemo(() => data?.options.walletStatuses ?? [], [data]);
 
   const anyWalletStatusUnchecked = walletStatusOptions.some((status) => !walletStatusFilter[status]);
   const selectedWalletStatusCount = walletStatusOptions.filter((status) => walletStatusFilter[status]).length;
 
-  const leaderOptions = useMemo(() => {
-    const leaders = Array.from(new Set(rows.map((row) => row.leader).filter(Boolean))).sort((a, b) => a.localeCompare(b));
-    return leaders;
-  }, [rows]);
+  const leaderOptions = useMemo(() => data?.options.leaders ?? [], [data]);
 
   const isLeaderChecked = (name: string) => leaderFilter[name] !== false;
   const anyLeaderUnchecked = leaderOptions.some((name) => !isLeaderChecked(name));
   const selectedLeaderCount = leaderOptions.filter((name) => isLeaderChecked(name)).length;
 
-  const brandOptions = useMemo(() => {
-    const brands = Array.from(new Set(rows.map((row) => row.brand).filter(Boolean))).sort((a, b) => a.localeCompare(b));
-    return brands;
-  }, [rows]);
+  const brandOptions = useMemo(() => data?.options.brands ?? [], [data]);
 
   const isBrandChecked = (name: string) => brandFilter[name] !== false;
   const anyBrandUnchecked = brandOptions.some((name) => !isBrandChecked(name));
@@ -1256,261 +926,55 @@ export default function SendMoneyAgentBalance() {
 
   const anyFilterActive = anyBrandUnchecked || anyLeaderUnchecked || anyWalletTypeUnchecked || anyWalletStatusUnchecked;
 
-  const searchedRows = useMemo(() => {
-    const query = searchTerm.toLowerCase();
-    if (!query) return rows;
+  const facets = data?.facets;
+  const leaderFilterOptions = useMemo(
+    () => leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: facets?.leader[name] ?? 0 })),
+    [leaderOptions, facets]
+  );
+  const brandFilterOptions = useMemo(
+    () => brandOptions.map((name) => ({ value: name, label: displayBrand(name), count: facets?.brand[name] ?? 0 })),
+    [brandOptions, facets]
+  );
+  const walletStatusFilterOptions = useMemo(
+    () => walletStatusOptions.map((status) => ({ value: status, label: status, count: facets?.walletStatus[status] ?? 0 })),
+    [walletStatusOptions, facets]
+  );
+  const walletTypeFilterOptions = useMemo(
+    () => walletTypeOptions.map((name) => ({ value: name, label: name, count: facets?.walletType[name] ?? 0 })),
+    [walletTypeOptions, facets]
+  );
 
-    return rows.filter((row) => {
-      const haystack = `${row.leader} ${row.agentName} ${row.openingBal} ${row.sdp}`.toLowerCase();
-      return haystack.includes(query);
-    });
-  }, [rows, searchTerm]);
+  // Hero + grid KPI cards (Running Balance hero with vs-Opening delta +
+  // Discrepancy; Total DP, SDP, Total WD, Actual Balance, Top Up, Settlement)
+  // — totals computed on the server over EVERY matching shop, not the page.
+  const kpis: SmKpis = data?.kpis ?? EMPTY_KPIS;
 
-  const filteredRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (walletStatusOptions.some((status) => !walletStatusFilter[status])) {
-      list = list.filter((row) => walletStatusFilter[row.walletStatus]);
-    }
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) {
-      list = list.filter((row) => {
-        if (row.walletType === '−') return isWalletTypeChecked('—');
-        const opt = WALLET_TYPE_FILTER_OPTIONS.find((o) => o.abbreviation === row.walletType);
-        return opt ? isWalletTypeChecked(opt.label) : isWalletTypeChecked('—');
-      });
-    }
-    return list;
-  }, [leaderFilter, leaderOptions, brandFilter, brandOptions, walletStatusFilter, walletTypeFilter, walletTypeOptions, searchedRows]);
-
-  // Faceted option counts for the 4 filter dropdowns — same "other filters +
-  // search" composition as filteredRows above, each omitting its own facet's
-  // clause so unchecking an option doesn't shrink its own list toward zero.
-  const leaderFacetRows = useMemo(() => {
-    let list = searchedRows;
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (walletStatusOptions.some((status) => !walletStatusFilter[status])) {
-      list = list.filter((row) => walletStatusFilter[row.walletStatus]);
-    }
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) {
-      list = list.filter((row) => {
-        if (row.walletType === '−') return isWalletTypeChecked('—');
-        const opt = WALLET_TYPE_FILTER_OPTIONS.find((o) => o.abbreviation === row.walletType);
-        return opt ? isWalletTypeChecked(opt.label) : isWalletTypeChecked('—');
-      });
-    }
-    return list;
-  }, [searchedRows, brandFilter, brandOptions, walletStatusFilter, walletStatusOptions, walletTypeFilter, walletTypeOptions]);
-
-  const leaderFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of leaderFacetRows) {
-      counts.set(row.leader, (counts.get(row.leader) ?? 0) + 1);
-    }
-    return leaderOptions.map((name) => ({ value: name, label: toProperCase(name), count: counts.get(name) ?? 0 }));
-  }, [leaderFacetRows, leaderOptions]);
-
-  const brandFacetRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    if (walletStatusOptions.some((status) => !walletStatusFilter[status])) {
-      list = list.filter((row) => walletStatusFilter[row.walletStatus]);
-    }
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) {
-      list = list.filter((row) => {
-        if (row.walletType === '−') return isWalletTypeChecked('—');
-        const opt = WALLET_TYPE_FILTER_OPTIONS.find((o) => o.abbreviation === row.walletType);
-        return opt ? isWalletTypeChecked(opt.label) : isWalletTypeChecked('—');
-      });
-    }
-    return list;
-  }, [searchedRows, leaderFilter, leaderOptions, walletStatusFilter, walletStatusOptions, walletTypeFilter, walletTypeOptions]);
-
-  const brandFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of brandFacetRows) {
-      counts.set(row.brand, (counts.get(row.brand) ?? 0) + 1);
-    }
-    return brandOptions.map((name) => ({ value: name, label: displayBrand(name), count: counts.get(name) ?? 0 }));
-  }, [brandFacetRows, brandOptions]);
-
-  const walletStatusFacetRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (walletTypeOptions.some((name) => walletTypeFilter[name] === false)) {
-      list = list.filter((row) => {
-        if (row.walletType === '−') return isWalletTypeChecked('—');
-        const opt = WALLET_TYPE_FILTER_OPTIONS.find((o) => o.abbreviation === row.walletType);
-        return opt ? isWalletTypeChecked(opt.label) : isWalletTypeChecked('—');
-      });
-    }
-    return list;
-  }, [searchedRows, leaderFilter, leaderOptions, brandFilter, brandOptions, walletTypeFilter, walletTypeOptions]);
-
-  const walletStatusFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of walletStatusFacetRows) {
-      counts.set(row.walletStatus, (counts.get(row.walletStatus) ?? 0) + 1);
-    }
-    return walletStatusOptions.map((status) => ({ value: status, label: status, count: counts.get(status) ?? 0 }));
-  }, [walletStatusFacetRows, walletStatusOptions]);
-
-  const walletTypeFacetRows = useMemo(() => {
-    let list = searchedRows;
-    if (leaderOptions.some((name) => leaderFilter[name] === false)) {
-      list = list.filter((row) => leaderFilter[row.leader] !== false);
-    }
-    if (brandOptions.some((name) => brandFilter[name] === false)) {
-      list = list.filter((row) => brandFilter[row.brand] !== false);
-    }
-    if (walletStatusOptions.some((status) => !walletStatusFilter[status])) {
-      list = list.filter((row) => walletStatusFilter[row.walletStatus]);
-    }
-    return list;
-  }, [searchedRows, leaderFilter, leaderOptions, brandFilter, brandOptions, walletStatusFilter, walletStatusOptions]);
-
-  const walletTypeFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of walletTypeFacetRows) {
-      if (row.walletType === '−') {
-        counts.set('—', (counts.get('—') ?? 0) + 1);
-        continue;
-      }
-      const opt = WALLET_TYPE_FILTER_OPTIONS.find((o) => o.abbreviation === row.walletType);
-      if (opt) counts.set(opt.label, (counts.get(opt.label) ?? 0) + 1);
-    }
-    return walletTypeOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [walletTypeFacetRows, walletTypeOptions]);
-
-  // Hero + grid KPI card layout — ported from Daily Txn Entry's own
-  // PgBalanceCard (hero) + StatCard (grid) components exactly
-  // (app/daily-txn-entry/page.tsx), per explicit instruction/reference
-  // screenshot, mirroring Cashout Balance's own port
-  // (app/agentbal/page.tsx). Running Balance is the hero (biggest figure,
-  // with a tinted ▲/▼ delta pill vs Opening); Total DP, SDP, Total WD,
-  // Actual Balance, Top Up, and Settlement fill the 3 stacked-pair columns
-  // alongside it. Colors mirror this same table's own established
-  // per-column convention (case 'totalDP'/'totalWD'/'settlement' in
-  // renderCell below): Total DP green when nonzero, Total WD/Settlement
-  // red (stored as positive magnitudes but read as deductions), everything
-  // else neutral.
-  const kpis = useMemo(() => {
-    const totalDP = filteredRows.reduce((sum, row) => sum + row.agentTotalDP, 0);
-    const totalWD = filteredRows.reduce((sum, row) => sum + row.agentTotalWD, 0);
-    const totalSdp = filteredRows.reduce((sum, row) => sum + parseNumber(row.sdp), 0);
-    const totalTopUp = filteredRows.reduce((sum, row) => sum + row.totalTopUp, 0);
-    const totalSettlement = filteredRows.reduce((sum, row) => sum + row.totalStlm, 0);
-    // Disconnected/No Record wallets never really "hold" a balance worth
-    // counting toward the KPI, per explicit instruction — excluded here
-    // even though balanceInside is already 0 for most of them in practice
-    // (it's only summed from logged-in wallets), since a wallet can be
-    // logged in with unrecognized/blank status text and still resolve to
-    // "Disconnected" — this guards that edge case too.
-    const totalBalanceInside = filteredRows
-      .filter((row) => row.walletStatus !== 'Disconnected' && row.walletStatus !== 'No Record')
-      .reduce((sum, row) => sum + row.balanceInside, 0);
-    const totalRunningBalance = filteredRows.reduce((sum, row) => sum + row.runningBalance, 0);
-    const totalOpening = filteredRows.reduce((sum, row) => sum + parseNumber(row.openingBal), 0);
-    // Sum of each row's own Agent Withdrawal (Company Balance − Balance
-    // Inside, already computed per row via computeAgentWithdrawal) — shown
-    // as the Running Balance hero card's "Discrepancy" figure, per explicit
-    // instruction, alongside (not replacing) the existing "vs Opening" delta.
-    const totalAgentWithdrawal = filteredRows.reduce((sum, row) => sum + row.agentWithdrawal, 0);
-
-    return { totalDP, totalWD, totalSdp, totalTopUp, totalSettlement, totalBalanceInside, totalRunningBalance, totalOpening, totalAgentWithdrawal };
-  }, [filteredRows]);
-
-  const sortedRows = useMemo(() => {
-    const list = [...filteredRows];
-    list.sort((a, b) => {
-      // "No Record" (zero agent_wallets rows for this shop) always sinks to
-      // the bottom, regardless of which column is sorted or asc/desc — per
-      // explicit instruction, same rule as Cashout's own Balance page
-      // (app/agentbal/page.tsx). Checked before any column-specific
-      // comparison so it overrides every other sort key; unaffected by
-      // sortDirection on purpose. Rows within each group (No Record vs.
-      // everything else) still sort normally against each other below.
-      const aNoRecord = a.walletStatus === 'No Record';
-      const bNoRecord = b.walletStatus === 'No Record';
-      if (aNoRecord !== bNoRecord) return aNoRecord ? 1 : -1;
-
-      const getValue = (row: typeof a, column: ColumnKey) => {
-        switch (column) {
-          case 'brand':
-            return displayBrand(row.brand).toLowerCase();
-          case 'leader':
-            return row.leader.toLowerCase();
-          case 'walletName':
-            return row.agentName.toLowerCase();
-          case 'walletType':
-            return row.walletType.toLowerCase();
-          case 'sdp':
-            return parseNumber(row.sdp);
-          case 'opening':
-            return parseNumber(row.openingBal);
-          case 'totalDP':
-            return row.agentTotalDP;
-          case 'totalWD':
-            return row.agentTotalWD;
-          case 'minDp':
-            return row.minDp ?? -1;
-          case 'dpCount':
-            return row.agentDpCount;
-          case 'wdCount':
-            return row.agentWdCount;
-          case 'topUp':
-            return row.totalTopUp;
-          case 'settlement':
-            return row.totalStlm;
-          case 'balanceInside':
-            return row.balanceInside;
-          case 'agentWithdrawal':
-            return row.agentWithdrawal;
-          case 'sdpVsBalance':
-            return row.sdpVsBalance;
-          case 'walletStatus':
-            return row.walletStatus.toLowerCase();
-          case 'companyBalance':
-          default:
-            return row.runningBalance;
-        }
-      };
-
-      const valueA = getValue(a, sortColumn);
-      const valueB = getValue(b, sortColumn);
-
-      if (sortColumn === 'walletName' || sortColumn === 'walletType' || sortColumn === 'leader' || sortColumn === 'walletStatus' || sortColumn === 'brand') {
-        const comparison = String(valueA).localeCompare(String(valueB), undefined, { sensitivity: 'base' });
-        return sortDirection === 'asc' ? comparison : -comparison;
-      }
-
-      const comparison = Number(valueA) - Number(valueB);
-      return sortDirection === 'asc' ? comparison : -comparison;
-    });
-
-    return list;
-  }, [filteredRows, sortColumn, sortDirection]);
-
-  const totalPages = Math.max(1, Math.ceil(sortedRows.length / rowsPerPage));
-  const currentPage = Math.min(page, totalPages);
+  const totalRows = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalRows / rowsPerPage));
+  const currentPage = Math.min(data?.page ?? page, totalPages);
   const startIndex = (currentPage - 1) * rowsPerPage;
   const endIndex = startIndex + rowsPerPage;
-  const pagedRows = sortedRows.slice(startIndex, endIndex);
+  const pagedRows = data?.rows ?? EMPTY_ROWS;
 
-  const handleExport = useCallback(() => {
+  const [exporting, setExporting] = useState(false);
+  const handleExport = useCallback(async () => {
+    if (exporting) return;
+    // Every matching shop in the current sort, fetched only when Export is
+    // pressed (the page itself only holds one page of rows).
+    let exportRows: MergedRow[];
+    setExporting(true);
+    try {
+      const params = new URLSearchParams(queryKey);
+      params.set('export', '1');
+      const res = await fetch(`/api/v2/sendmoney/balances/table?${params.toString()}`);
+      await assertAllOk([res]);
+      exportRows = ((await res.json()) as { rows: MergedRow[] }).rows;
+    } catch {
+      window.alert('Export failed. Please try again.');
+      return;
+    } finally {
+      setExporting(false);
+    }
     const getExportValue = (row: MergedRow, key: ColumnKey) => {
       switch (key) {
         case 'brand':
@@ -1553,9 +1017,9 @@ export default function SendMoneyAgentBalance() {
     };
 
     const headers = visibleColumns.map((col) => col.label);
-    const data = sortedRows.map((row) => visibleColumns.map((col) => getExportValue(row, col.key)));
+    const sheetRows = exportRows.map((row) => visibleColumns.map((col) => getExportValue(row, col.key)));
 
-    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...sheetRows]);
     worksheet['!cols'] = headers.map(() => ({ wch: 16 }));
 
     const workbook = XLSX.utils.book_new();
@@ -1565,13 +1029,7 @@ export default function SendMoneyAgentBalance() {
     const datePart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const timePart = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
     XLSX.writeFile(workbook, `SENDMONEY_BALANCES_SUMMARY_${datePart}_${timePart}.xlsx`);
-  }, [sortedRows, visibleColumns]);
-
-  useEffect(() => {
-    if (page !== currentPage) {
-      setPage(currentPage);
-    }
-  }, [page, currentPage]);
+  }, [exporting, queryKey, visibleColumns]);
 
   return (
     <div className={`balance-page h-screen w-full flex flex-col overflow-hidden bg-background text-foreground transition-colors duration-300 dark:bg-[#0A0C11] ${manrope.variable} ${spaceGrotesk.variable}`}>
@@ -1592,7 +1050,7 @@ export default function SendMoneyAgentBalance() {
         icon={Wallet}
         title="Balance"
         isRefreshing={spinning}
-        onRefresh={fetchData}
+        onRefresh={refreshData}
         titleExtra={
           lastBalanceLimitUpload && (
             <span className="hidden text-[10.5px] text-muted-foreground sm:inline">
@@ -1612,7 +1070,7 @@ export default function SendMoneyAgentBalance() {
       <main className="flex-1 flex flex-col overflow-hidden px-4 pb-6 md:px-[28px] md:pb-8">
         <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col min-h-0">
 
-        {error && <ConnectionErrorState error={error} onRetry={fetchData} />}
+        {error && <ConnectionErrorState error={error} onRetry={refreshData} />}
 
         {!error && (
           <DataTable>
@@ -1838,7 +1296,7 @@ export default function SendMoneyAgentBalance() {
               {/* Overlay, not in-flow — centers on this outer (bounded,
                   non-scrolling) container instead of the table's own
                   horizontally-scrollable content width. */}
-              {loading && <TableLoadingSpinner overlay />}
+              {(loading || pageLoading) && <TableLoadingSpinner overlay />}
               <div
                 ref={tableScrollRef}
                 className={`dt-scroll h-full ${
@@ -2032,9 +1490,9 @@ export default function SendMoneyAgentBalance() {
             {!loading && (
               <CompactTableFooter
                 recordCountText={
-                  sortedRows.length === 0
+                  totalRows === 0
                     ? 'Showing 0 of 0 Accounts'
-                    : `Showing ${startIndex + 1}–${Math.min(endIndex, sortedRows.length)} of ${sortedRows.length} Accounts`
+                    : `Showing ${startIndex + 1}–${Math.min(endIndex, totalRows)} of ${totalRows} Accounts`
                 }
                 currentPage={currentPage}
                 totalPages={totalPages}
@@ -2042,7 +1500,7 @@ export default function SendMoneyAgentBalance() {
                 pageSize={rowsPerPage}
                 pageSizeOptions={PAGE_SIZE_OPTIONS}
                 onPageSizeChange={handlePageSizeChange}
-                totalRecords={sortedRows.length}
+                totalRecords={totalRows}
                 variant="premium"
               />
             )}
@@ -2057,11 +1515,31 @@ export default function SendMoneyAgentBalance() {
         instant={uploadSwapping}
         product="sendmoney"
         dataProduct="sendmoney"
-        agentRoster={rows.map((row) => row.agentName)}
+        agentRoster={roster ?? EMPTY_ROSTER}
         accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
-        onImported={fetchData}
+        onImported={refreshData}
         preselectKind={balanceLimitPreselected}
         onPickTxnKind={(kind) => { setUploadSwapping(true); setBalanceLimitModalOpen(false); setTxnUploadKind(kind); }}
+        onTickEstimate={() => { setUploadSwapping(true); setBalanceLimitModalOpen(false); setEstimateOpeningOpen(true); }}
+      />
+
+      <BulkImportModal
+        isOpen={estimateOpeningOpen}
+        onClose={() => { setUploadSwapping(false); setEstimateOpeningOpen(false); }}
+        instant={uploadSwapping}
+        moduleLabel="Opening Balance"
+        templateModule="openingSendMoney"
+        moduleKind="opening"
+        accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
+        dataProduct="sendmoney"
+        brandOptions={[]}
+        walletOptions={[]}
+        agentRoster={[]}
+        allowEstimateMode
+        estimateApiBasePath="/api/sendmoney/opening"
+        estimateExtractShopName={extractSendMoneyShopName}
+        onImported={refreshData}
+        onUntickEstimate={() => { setUploadSwapping(true); setEstimateOpeningOpen(false); setBalanceLimitPreselected(null); setBalanceLimitModalOpen(true); }}
       />
 
       <BulkImportModal
@@ -2082,7 +1560,7 @@ export default function SendMoneyAgentBalance() {
         estimateApiBasePath="/api/v2/sendmoney/balance-txn"
         estimateExtractShopName={extractSendMoneyShopName}
         product="sendmoney"
-        onImported={fetchData}
+        onImported={refreshData}
         onPickBalanceLimit={(kind) => { setUploadSwapping(true); setTxnUploadKind(null); setBalanceLimitPreselected(kind); setBalanceLimitModalOpen(true); }}
       />
     </div>

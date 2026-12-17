@@ -28,3 +28,10 @@ function getPool(): Pool {
 export function getDb() {
   return drizzle(getPool(), { schema });
 }
+
+// For scripts/tests only: closes the pool so the process can exit.
+export async function closeDb(): Promise<void> {
+  const pool = _pool;
+  _pool = null;
+  if (pool) await pool.end();
+}

@@ -20,6 +20,7 @@
 import { and, eq, gte } from 'drizzle-orm';
 import { getDb } from '../client';
 import * as schema from '../schema';
+import { txEffectiveAmount } from '../txAmount';
 
 export type Product = 'cashout' | 'sendmoney';
 
@@ -36,7 +37,7 @@ export async function getSendMoneyTransactionsSince(product: Product, sinceDate:
   const rows = await db
     .select({
       transactionType: schema.walletTransactions.transactionType,
-      amount: schema.walletTransactions.amount,
+      amount: txEffectiveAmount, // settlement = amount + fee (txAmount.ts)
       wallet: schema.walletTransactions.wallet,
       occurredOn: schema.walletTransactions.occurredOn,
       agentCode: schema.agents.agentCode,

@@ -133,7 +133,7 @@ export async function updateRole(id: number, input: { name: unknown; description
   const db = getDb();
   const [row] = await db.select().from(roles).where(eq(roles.id, id)).limit(1);
   if (!row || row.hidden || row.key === SYSTEM_ROLE) throw new RoleError('Role not found.', 404);
-  if (row.locked || row.key === ADMIN_ROLE) throw new RoleError('The Admin role is locked and cannot be edited.', 403);
+  if (row.locked || row.key === ADMIN_ROLE) throw new RoleError(`The ${row.name} role is locked and cannot be edited.`, 403);
 
   const name = cleanName(input.name);
   const description = cleanDescription(input.description);
@@ -157,7 +157,7 @@ export async function deleteRole(id: number) {
   const db = getDb();
   const [row] = await db.select().from(roles).where(eq(roles.id, id)).limit(1);
   if (!row || row.hidden || row.key === SYSTEM_ROLE) throw new RoleError('Role not found.', 404);
-  if (row.locked || row.key === ADMIN_ROLE) throw new RoleError('The Admin role is locked and cannot be deleted.', 403);
+  if (row.locked || row.key === ADMIN_ROLE) throw new RoleError(`The ${row.name} role is locked and cannot be deleted.`, 403);
   const [{ n }] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(users)

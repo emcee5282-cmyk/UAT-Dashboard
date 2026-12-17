@@ -15,11 +15,16 @@ import type { AdminUserRow } from '@/app/lib/auth/userAdmin';
 import { useSession } from '@/app/lib/auth/useSession';
 import { TEAMS, isKnownTeam } from '@/app/lib/auth/teams';
 import { FormField, Modal, ModalActions, TempPasswordModal, formatDateTime, inputClass } from './dialogs';
+import FamilyPicker from './FamilyPicker';
+
+// Role "Agent" = sub agent: Parent leader + one or more of that leader's
+// families (only those shops). Rules + scope: app/lib/auth/agentScope.ts.
+const AGENT_ROLE_KEY = 'agent';
 
 type RoleOption = { key: string; name: string; needsLeader: boolean };
 type Leader = { id: number; name: string };
-type FormState = { username: string; name: string; role: string; team: string; leaderName: string };
-type ConfirmAction = 'reset_password' | 'deactivate' | 'reactivate' | 'unlock';
+type FormState = { username: string; name: string; role: string; team: string; leaderName: string; agentFamilies: string[] };
+type ConfirmAction = 'reset_password' | 'deactivate' | 'reactivate' | 'unlock' | 'reset_missing_pin';
 
 type StatusFilter = 'all' | 'active' | 'deactivated';
 
@@ -60,6 +65,11 @@ const CONFIRM_COPY: Record<ConfirmAction, { title: string; body: string; cta: st
   },
   reactivate: { title: 'Reactivate user', body: 'The user will be able to log in again.', cta: 'Reactivate' },
   unlock: { title: 'Unlock user', body: 'Clears the failed-login lock so the user can try again right away.', cta: 'Unlock' },
+  reset_missing_pin: {
+    title: 'Reset Missing PIN',
+    body: "Clears this leader account's Missing PIN, its wrong tries and lock. They create a new PIN the next time they open Missing.",
+    cta: 'Reset Missing PIN',
+  },
 };
 
 // `tabs` is the page's Users | Roles switcher — rendered here so Export and
@@ -84,7 +94,7 @@ export default function UsersTab({ refreshKey, initialRole, tabs }: { refreshKey
 
   const [formMode, setFormMode] = useState<'create' | 'edit' | null>(null);
   const [editing, setEditing] = useState<AdminUserRow | null>(null);
-  const [form, setForm] = useState<FormState>({ username: '', name: '', role: '', team: '', leaderName: '' });
+  const [form, setForm] = useState<FormState>({ username: '', name: '', role: '', team: '', leaderName: '', agentFamilies: [] });
   const [formError, setFormError] = useState<{ field?: string; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState<{ user: AdminUserRow; action: ConfirmAction } | null>(null);
@@ -148,14 +158,14 @@ export default function UsersTab({ refreshKey, initialRole, tabs }: { refreshKey
   const roleNeedsLeader = (key: string) => roles.find((r) => r.key === key)?.needsLeader ?? false;
 
   const openCreate = () => {
-    setForm({ username: '', name: '', role: roles.find((r) => r.key === 'viewer')?.key ?? roles[0]?.key ?? '', team: '', leaderName: '' });
+    setForm({ username: '', name: '', role: roles.find((r) => r.key === 'viewer')?.key ?? roles[0]?.key ?? '', team: '', leaderName: '', agentFamilies: [] });
     setEditing(null);
     setFormError(null);
     setFormMode('create');
   };
 
   const openEdit = (user: AdminUserRow) => {
-    setForm({ username: user.username, name: user.name ?? '', role: user.role, team: user.team ?? '', leaderName: user.leaderName ?? '' });
+    setForm({ username: user.username, name: user.name ?? '', role: user.role, team: user.team ?? '', leaderName: user.leaderName ?? '', agentFamilies: user.agentFamilies ?? [] });
     setEditing(user);
     setFormError(null);
     setFormMode('edit');
@@ -165,14 +175,19 @@ export default function UsersTab({ refreshKey, initialRole, tabs }: { refreshKey
     if (saving) return;
     const needsLeader = roleNeedsLeader(form.role);
     const leaderId = needsLeader ? (leaders.find((l) => l.name === form.leaderName)?.id ?? null) : null;
+    const isAgent = form.role === AGENT_ROLE_KEY;
     if (needsLeader && !leaderId) {
-      setFormError({ field: 'leaderId', message: 'Pick the leader name this account belongs to.' });
+      setFormError({ field: 'leaderId', message: isAgent ? 'Pick the parent leader.' : 'Pick the leader name this account belongs to.' });
+      return;
+    }
+    if (isAgent && form.agentFamilies.length === 0) {
+      setFormError({ field: 'agentFamilies', message: 'Pick at least one family for this sub agent.' });
       return;
     }
     setSaving(true);
     setFormError(null);
     try {
-      const payload = { name: form.name, role: form.role, team: form.team, leaderId };
+      const payload = { name: form.name, role: form.role, team: form.team, leaderId, agentFamilies: isAgent ? form.agentFamilies : [] };
       const res =
         formMode === 'create'
           ? await fetch('/api/admin/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, username: form.username }) })
@@ -220,6 +235,7 @@ export default function UsersTab({ refreshKey, initialRole, tabs }: { refreshKey
         'Display name': u.name ?? '',
         Role: u.roleLabel,
         'Leader name': u.leaderName ?? '',
+        Families: (u.agentFamilies ?? []).join(', '),
         Team: u.team ?? '',
         Status: u.status,
         'Last login': u.lastLoginAt ? formatDateTime(u.lastLoginAt) : '',
@@ -404,6 +420,7 @@ export default function UsersTab({ refreshKey, initialRole, tabs }: { refreshKey
                                   : [
                                       ...(u.status === 'Locked' ? [{ label: 'Unlock', onSelect: () => setConfirm({ user: u, action: 'unlock' }) }] : []),
                                       { label: 'Reset password', onSelect: () => setConfirm({ user: u, action: 'reset_password' }) },
+                                      ...(u.leaderName ? [{ label: 'Reset Missing PIN', onSelect: () => setConfirm({ user: u, action: 'reset_missing_pin' as const }) }] : []),
                                       'divider' as const,
                                       { label: 'Deactivate', danger: true, onSelect: () => setConfirm({ user: u, action: 'deactivate' }) },
                                     ]
@@ -458,18 +475,43 @@ export default function UsersTab({ refreshKey, initialRole, tabs }: { refreshKey
                 ))}
               </select>
             </FormField>
+            {form.role === AGENT_ROLE_KEY && (
+              <label className="flex items-center gap-2 text-[12.5px] font-medium text-foreground">
+                <input type="checkbox" checked disabled className="h-3.5 w-3.5 accent-[var(--product-accent)]" />
+                Sub agent
+                <span className="text-[11px] font-normal text-muted-foreground">— sees only the families picked below</span>
+              </label>
+            )}
             {roleNeedsLeader(form.role) && (
               <FormField
-                label="Leader name"
+                label={form.role === AGENT_ROLE_KEY ? 'Parent leader *' : 'Leader name'}
                 error={formError?.field === 'leaderId' ? formError.message : undefined}
-                hint="This role raises tickets — it only sees this leader's own shops/agents."
+                hint={form.role === AGENT_ROLE_KEY ? 'The leader whose shops this sub agent works on.' : "This role raises tickets — it only sees this leader's own shops/agents."}
               >
                 <SearchableCombobox
                   value={form.leaderName}
-                  onChange={(v) => setForm((f) => ({ ...f, leaderName: v }))}
+                  // a different leader = different families: start the pick again
+                  onChange={(v) => setForm((f) => ({ ...f, leaderName: v, agentFamilies: v === f.leaderName ? f.agentFamilies : [] }))}
                   options={leaders.map((l) => l.name)}
                   placeholder="Search leader"
                   error={formError?.field === 'leaderId'}
+                />
+              </FormField>
+            )}
+            {form.role === AGENT_ROLE_KEY && (
+              <FormField
+                label="Family name *"
+                error={formError?.field === 'agentFamilies' ? formError.message : undefined}
+                hint="One or more. Only shops of these families (under the parent leader) are visible to this account."
+              >
+                <FamilyPicker
+                  leaderId={leaders.find((l) => l.name === form.leaderName)?.id ?? null}
+                  value={form.agentFamilies}
+                  onChange={(v) => {
+                    setForm((f) => ({ ...f, agentFamilies: v }));
+                    if (formError?.field === 'agentFamilies') setFormError(null);
+                  }}
+                  error={formError?.field === 'agentFamilies'}
                 />
               </FormField>
             )}

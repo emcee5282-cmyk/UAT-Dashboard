@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { tickets } from '@/app/lib/db/schema';
 import { AUTO_CLOSED_TEXT, AUTO_WAITING_TEXT, CLOSE_WARNING_TEXT } from '@/app/lib/ticketKinds';
+import { wipeClosedTicketFiles } from '@/app/lib/services/ticketFilesService';
 
 // Automatic Waiting on leader → warning → Closed – No response.
 //
@@ -87,6 +88,8 @@ export async function runTicketAutoStatus(): Promise<SweepResult> {
       SET status = 'closed_no_response',
         waiting_accum_seconds = t.waiting_accum_seconds + greatest(0, extract(epoch FROM now() - t.waiting_since))::int,
         waiting_since = NULL,
+        reply_urgent_at = NULL,
+        reply_urgent_by = NULL,
         updated_at = now()
       WHERE t.status = 'waiting_on_leader'
         AND t.waiting_since IS NOT NULL AND t.waiting_since <= now() - interval '30 minutes'
@@ -96,6 +99,10 @@ export async function runTicketAutoStatus(): Promise<SweepResult> {
     SELECT id, actor, 'system', 'auto_closed', ${AUTO_CLOSED_TEXT} FROM c
     RETURNING ticket_id
   `);
+
+  // Catch-all: wipe the 6+ shops template (account numbers + PINs) of any
+  // ticket that is closed by now, whichever path closed it (migration 0059).
+  await wipeClosedTicketFiles();
 
   return { waiting: waiting.rows.length, warned: warned.rows.length, closed: closed.rows.length };
 }

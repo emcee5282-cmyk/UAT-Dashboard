@@ -12,43 +12,8 @@ import CompactTableFooter from '../components/CompactTableFooter';
 import EmptyState from '../components/EmptyState';
 import TableLoadingSpinner from '../components/TableLoadingSpinner';
 import { classifyFetchError, type ClassifiedError, assertAllOk } from '../lib/errors';
-import { rawVal } from '@/app/lib/format';
-import { parseCsvLines } from '../lib/csv';
-import { getBusinessToday } from '../lib/businessDate';
 import { getPreference, setPreference } from '../lib/preferences';
-import { resolveCashoutCorrectGroup, normalizeGroup, type RuleRow } from '../lib/transferQueueRules';
-
-async function fetchEffectiveTransferQueueRules(): Promise<RuleRow[]> {
-  const res = await fetch(`/api/configurations/transfer-queue-settings/effective?t=${Date.now()}`);
-  if (!res.ok) throw new Error('Failed to fetch Transfer Queue configuration');
-  const data: { rules: RuleRow[] } = await res.json();
-  return data.rules;
-}
-
-// LOCALHOST-ONLY, page-scoped data-source override — same pattern as
-// app/sendmoney/balances/page.tsx's own isPostgresSourceEnabled(). Explicit
-// opt-in only: any value other than the literal 'postgres' keeps this page
-// on Google Sheets, its always-safe default.
-function isPostgresSourceEnabled(): boolean {
-  return process.env.NEXT_PUBLIC_TRANSFER_QUEUE_SOURCE === 'postgres';
-}
-
-// Matches app/lib/services/transferQueueService.ts's TransferQueueRow shape.
-type PgTransferQueueRow = {
-  agentId: number;
-  walletId: number;
-  agentCode: string;
-  account: string;
-  brand: string;
-  currentGroup: string;
-  correctGroup: string;
-  companyBalance: number;
-  discrepancy: number;
-  sdpVsBalance: number;
-  balanceInside: number;
-  remarks: string;
-  walletStatus: string;
-};
+import { displayNum, tqQueryToParams, type QueueRow, type TqQuery, type TqTableResponse } from '@/app/lib/transferQueueTable';
 
 // Responsive toolbar buttons, matching Agent Balance's own convention
 // exactly (app/agentbal/page.tsx's ICON_BUTTON/ICON_ONLY_BUTTON) — icon-only
@@ -70,154 +35,8 @@ const ICON_ONLY_BUTTON =
 // width (and therefore how much it overflows/scrolls) shrank.
 const TABLE_MIN_WIDTH_PX = 1360;
 const PAGE_SIZE_OPTIONS = [50, 100, 250, 500];
-
-function displayNum(num: number): string {
-  if (Math.abs(num) < 0.01) return '−';
-  const formatted = Math.abs(num).toLocaleString('en-PH', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return num < 0 ? `-${formatted}` : formatted;
-}
-
-function parseNumber(val: string): number {
-  const cleaned = (val ?? '').replace(/"/g, '').replace(/,/g, '').trim();
-  if (cleaned === '-' || cleaned === '') return 0;
-  const num = parseFloat(cleaned);
-  return isNaN(num) ? 0 : num;
-}
-
-// Stlm Top Up sheet dates are formatted "M/D/YYYY".
-function parseSheetDate(dateStr: string): Date | null {
-  const parts = (dateStr ?? '').trim().split('/');
-  if (parts.length !== 3) return null;
-  const [m, d, y] = parts.map(Number);
-  if (!m || !d || !y) return null;
-  return new Date(y, m - 1, d);
-}
-
-function normalizeWalletStatus(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed === '') return null;
-
-  const lower = trimmed.toLowerCase();
-  const noSpaces = trimmed.replace(/\s+/g, '').toLowerCase();
-  if (noSpaces.includes('dp+wd')) return 'DP+WD';
-  if (lower.includes('dp only')) return 'DP Only';
-  if (lower.includes('wd only')) return 'WD Only';
-  if (lower.includes('top up')) return 'Top Up Acc.';
-  if (lower.includes('wallet with issue')) return 'Wallet With Issue';
-  if (lower.includes('x group') || lower.includes('disconnected')) return 'Disconnected';
-  if (lower.includes('check account problem')) return 'Account Problem';
-  return 'Disconnected';
-}
-
-function computeWalletStatus(statuses: string[]): string {
-  const normalized = statuses
-    .map((s) => normalizeWalletStatus(s))
-    .filter((s): s is string => s !== null);
-
-  if (normalized.length === 0) return 'Disconnected';
-
-  const has = (label: string) => normalized.includes(label);
-
-  if (has('DP+WD')) return 'DP + WD';
-  if (has('DP Only') && has('WD Only')) return 'DP + WD';
-  if (has('DP Only')) return 'DP Only';
-  if (has('WD Only')) return 'WD Only';
-  if (has('Top Up Acc.')) return 'Top Up Acc.';
-  if (has('Wallet With Issue')) return 'Wallet With Issue';
-  if (has('Account Problem')) return 'Account Problem';
-
-  return 'Disconnected';
-}
-
-// No leaders are exempted from SDP VS Balance, per explicit instruction —
-// matches Send Money's own Transfer Queue (app/sendmoney/transfer-queue/
-// page.tsx), which never had a leader exclusion list to begin with.
-const EXCLUDED_SDP_LEADERS: string[] = [];
-
-function computeSdpVsBalance(leader: string, sdpRaw: string, sdpNum: number, companyBalance: number): number {
-  const normalizedLeader = leader.trim().toUpperCase();
-  if (EXCLUDED_SDP_LEADERS.includes(normalizedLeader)) return 0;
-
-  const sdpTrimmed = sdpRaw.trim().toUpperCase();
-  const value = sdpTrimmed === 'NO SDP' || sdpNum === 0 ? companyBalance : companyBalance - sdpNum;
-
-  if (value < 30000) return 0;
-  if (companyBalance <= 0) return 0;
-
-  return value;
-}
-
-const EXCLUDED_WALLET_STATUSES = ['Wallet With Issue', 'Disconnected', 'No Record'];
-
-const BRAND_CODES = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1', 'F1'];
-const BRAND_PRIORITY = ['M1', 'M2', 'B1', 'B2', 'B3', 'B4', 'B5', 'K1', 'J1', 'T1', 'F1'];
-const SKIP_GROUPS = ['wallet with issue', 'disconnected', 'dc account'];
-
-function computeBrand(groups: string[]): string {
-  const counts = new Map<string, number>();
-  groups.forEach((group) => {
-    const trimmed = (group ?? '').trim();
-    if (!trimmed || trimmed === '-') return;
-    if (SKIP_GROUPS.some((skip) => trimmed.toLowerCase().includes(skip))) return;
-    const code = trimmed.slice(0, 2).toUpperCase();
-    counts.set(code, (counts.get(code) ?? 0) + 1);
-  });
-
-  if (counts.size === 0) return '−';
-
-  const maxCount = Math.max(...counts.values());
-  const tied = Array.from(counts.keys()).filter((code) => counts.get(code) === maxCount);
-  const priorityTied = tied.filter((code) => BRAND_PRIORITY.includes(code));
-
-  if (priorityTied.length > 0) {
-    priorityTied.sort((a, b) => BRAND_PRIORITY.indexOf(a) - BRAND_PRIORITY.indexOf(b));
-    return priorityTied[0];
-  }
-
-  tied.sort((a, b) => a.localeCompare(b));
-  return tied[0];
-}
-
-function resolveBrand(groups: string[], agentName: string): string {
-  const brand = computeBrand(groups);
-  if (brand !== '−') return brand;
-  return BRAND_CODES.find((code) => agentName.toUpperCase().includes(code)) ?? '−';
-}
-
-// "To Agent" values on "AG BD STLM + TOPUP" sometimes carry a trailing
-// "-<brand>" suffix (e.g. "KONAN001-M1"), sometimes not (e.g. "YUJI024") —
-// strip it so the bare code matches Opening AG's own (always-bare) agent names.
-function stripBrandSuffix(name: string): string {
-  const parts = name.split('-');
-  if (parts.length >= 2 && BRAND_CODES.includes(parts[parts.length - 1].toUpperCase())) {
-    return parts.slice(0, -1).join('-');
-  }
-  return name;
-}
-
-function stripAccountPrefix(raw: string): string {
-  const trimmed = raw.trim();
-  const idx = trimmed.indexOf(' - ');
-  if (idx === -1) return trimmed;
-  return trimmed.slice(idx + 3).trim();
-}
-
-type QueueRow = {
-  key: string;
-  shopName: string;
-  account: string;
-  brand: string;
-  currentGroup: string;
-  correctGroup: string;
-  companyBalance: number;
-  discrepancy: number;
-  sdpVsBalance: number;
-  balanceInside: number;
-  remarks: string;
-};
+const EMPTY_ROWS: QueueRow[] = [];
+const EMPTY_GROUP_OPTIONS: TqTableResponse['groupOptions'] = [];
 
 // Permanent column identifiers — same Enterprise Table V2 pattern as
 // app/stlm/page.tsx (the canonical reference); this page gets its own
@@ -356,31 +175,6 @@ function highlightMatch(text: string, query: string): React.ReactNode {
 // for what "global search across every visible column" actually searches,
 // so a match always corresponds to text the user can literally see on
 // screen (and highlightMatch above can always find it to underline).
-function searchableCellText(row: QueueRow, key: ColumnKey): string {
-  switch (key) {
-    case 'brand':
-      return row.brand;
-    case 'shopName':
-      return row.account;
-    case 'companyBalance':
-      return displayNum(row.companyBalance);
-    case 'balanceInside':
-      return displayNum(row.balanceInside);
-    case 'discrepancy':
-      return displayNum(row.discrepancy);
-    case 'sdpVsBalance':
-      return row.sdpVsBalance > 0 ? displayNum(Math.abs(row.sdpVsBalance)) : '';
-    case 'currentGroup':
-      return row.currentGroup;
-    case 'correctGroup':
-      return row.correctGroup;
-    case 'remarks':
-      return row.remarks;
-    default:
-      return '';
-  }
-}
-
 function mobileNumericField(row: QueueRow, key: ColumnKey): { value: string; className: string } {
   switch (key) {
     case 'balanceInside':
@@ -466,7 +260,7 @@ function renderCell(row: QueueRow, key: ColumnKey, searchTerm: string) {
 }
 
 export default function TransferQueue() {
-  const [queueRows, setQueueRows] = useState<QueueRow[]>([]);
+  const [data, setData] = useState<TqTableResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ClassifiedError | null>(null);
   const [spinning, setSpinning] = useState(false);
@@ -514,217 +308,138 @@ export default function TransferQueue() {
     };
   }, []);
 
-  const fetchData = useCallback(async () => {
-    try {
-      setSpinning(true);
-      setLoading(true);
-      setError(null);
+  // ---- Server paging ----
+  // Pages are cached by their query string; after a page shows, the NEXT page
+  // is fetched in the background so "Next" opens instantly. Refresh clears
+  // the cache (generation bump) and rebuilds the queue on the server (fresh=1).
+  const pageCacheRef = useRef(new Map<string, TqTableResponse>());
+  const inflightRef = useRef(new Map<string, Promise<TqTableResponse>>());
+  const genRef = useRef(0);
+  const freshRef = useRef(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [pageLoading, setPageLoading] = useState(false);
 
-      if (isPostgresSourceEnabled()) {
-        // Postgres path — /api/v2/transfer-queue already computes every
-        // field server-side (transferQueueService.ts, reusing
-        // balanceService.ts's getAgentBalances() for Company Balance/
-        // Balance Inside/Discrepancy — the exact same figures the Balance
-        // page shows — and the unchanged transferQueueRules.ts resolvers
-        // for Correct Group/Remarks), so this only maps field names onto
-        // QueueRow — no calculation is duplicated here.
-        const res = await fetch(`/api/v2/transfer-queue?product=cashout&t=${Date.now()}`);
-        await assertAllOk([res]);
-        const data: { rows: PgTransferQueueRow[] } = await res.json();
-        const queue: QueueRow[] = data.rows.map((row) => ({
-          key: `${row.agentCode}-${row.walletId}`,
-          shopName: row.agentCode,
-          account: row.account,
-          brand: row.brand,
-          currentGroup: row.currentGroup,
-          correctGroup: row.correctGroup,
-          companyBalance: row.companyBalance,
-          discrepancy: row.discrepancy,
-          sdpVsBalance: row.sdpVsBalance,
-          balanceInside: row.balanceInside,
-          remarks: row.remarks,
-        }));
-        setQueueRows(queue);
-        return;
-      }
-
-      const [openingRes, balRes, stlmRes, rules] = await Promise.all([
-        fetch(`/api/opening?t=${Date.now()}`),
-        fetch(`/api/agentbal?t=${Date.now()}`),
-        fetch(`/api/agstlmtopup?t=${Date.now()}`),
-        fetchEffectiveTransferQueueRules(),
-      ]);
-
-      await assertAllOk([openingRes, balRes, stlmRes]);
-
-      const openingText = await openingRes.text();
-      const balText = await balRes.text();
-      const stlmText = await stlmRes.text();
-
-      const openingRawRows = parseCsvLines(openingText);
-      // Top Up/Settlement totals reset at the 2AM business-day rollover
-      // (see app/lib/businessDate.ts) — clock-based, not gated on whether
-      // Opening's own "Updated Time" card has been manually refreshed yet.
-      const reportCutoffDate = getBusinessToday();
-
-      const openingRows = openingRawRows
-        .slice(1)
-        .filter((row) => row.some((cell) => cell.trim() !== ''))
-        .map((row) => ({
-          agentName: rawVal(row[0]),
-          openingBal: rawVal(row[1]),
-          sdp: rawVal(row[2]),
-          leader: rawVal(row[3]),
-        }))
-        .filter((row) => row.agentName && row.agentName !== '-' && row.agentName !== 'OLD');
-
-      const balRows = parseCsvLines(balText)
-        .slice(1)
-        .filter((row) => row.some((cell) => cell.trim() !== ''))
-        .map((row) => ({
-          walletName: rawVal(row[1]),
-          account: rawVal(row[7]),
-          totalDP: rawVal(row[11]),
-          totalWD: rawVal(row[13]),
-          balance: rawVal(row[8]),
-          login: rawVal(row[15]),
-          accountStatus: rawVal(row[2]),
-          group: rawVal(row[6]),
-        }))
-        .filter((row) => row.walletName && row.walletName !== '-');
-
-      const balWalletNames = new Set(balRows.map((bal) => bal.walletName));
-      const balanceTotals = new Map<string, { dp: number; wd: number }>();
-      const balanceInsideTotals = new Map<string, number>();
-      const walletStatusValues = new Map<string, string[]>();
-      const brandGroups = new Map<string, string[]>();
-      balRows.forEach((bal) => {
-        const name = bal.walletName;
-        const dp = parseFloat(bal.totalDP.replace(/,/g, '')) || 0;
-        const wd = parseFloat(bal.totalWD.replace(/,/g, '')) || 0;
-        const existing = balanceTotals.get(name) ?? { dp: 0, wd: 0 };
-        balanceTotals.set(name, { dp: existing.dp + dp, wd: existing.wd + wd });
-
-        if (bal.group && bal.group !== '-') {
-          const groups = brandGroups.get(name) ?? [];
-          groups.push(bal.group);
-          brandGroups.set(name, groups);
-        }
-
-        if (bal.accountStatus && bal.accountStatus !== '-') {
-          const statuses = walletStatusValues.get(name) ?? [];
-          statuses.push(bal.accountStatus);
-          walletStatusValues.set(name, statuses);
-        }
-
-        if (bal.login.trim().toLowerCase() === 'yes') {
-          const balance = parseFloat(bal.balance.replace(/,/g, '')) || 0;
-          balanceInsideTotals.set(name, (balanceInsideTotals.get(name) ?? 0) + balance);
-        }
-      });
-
-      // "AG BD STLM + TOPUP" is Cashout's own dedicated Settlement + Top Up
-      // sheet (replaces the old shared "Stlm Top Up" source). Top Up lives
-      // in cols B-F (indices 1-5): To Agent/Amount/Date/Wallet/Type (the
-      // sheet's own header row mislabels cols D/E as "Wallet"/"Date" — the
-      // actual data order matches this, confirmed by sampling), amounts
-      // stored positive. Settlement lives in cols H-L (indices 7-11), same
-      // field order, amounts stored negative (money leaving) so they're
-      // abs()'d. Cols Q-AA are a last-month archive and are not read.
-      const topUpTotals = new Map<string, number>();
-      const stlmTotals = new Map<string, number>();
-      parseCsvLines(stlmText)
-        .slice(1)
-        .filter((row) => row.some((cell) => cell.trim() !== ''))
-        .forEach((row) => {
-          const topUpAgent = stripBrandSuffix(rawVal(row[1]));
-          const topUpAmount = rawVal(row[2]);
-          const topUpDate = reportCutoffDate ? parseSheetDate(rawVal(row[3])) : null;
-          if (
-            topUpAgent && topUpAgent !== '-' && topUpAmount && topUpAmount !== '-' &&
-            (!reportCutoffDate || (topUpDate && topUpDate >= reportCutoffDate))
-          ) {
-            const amount = Math.abs(parseFloat(topUpAmount.replace(/,/g, '')) || 0);
-            topUpTotals.set(topUpAgent, (topUpTotals.get(topUpAgent) ?? 0) + amount);
-          }
-
-          const stlmAgent = stripBrandSuffix(rawVal(row[7]));
-          const stlmAmount = rawVal(row[8]);
-          const stlmDate = reportCutoffDate ? parseSheetDate(rawVal(row[9])) : null;
-          if (
-            stlmAgent && stlmAgent !== '-' && stlmAmount && stlmAmount !== '-' &&
-            (!reportCutoffDate || (stlmDate && stlmDate >= reportCutoffDate))
-          ) {
-            const amount = Math.abs(parseFloat(stlmAmount.replace(/,/g, '')) || 0);
-            stlmTotals.set(stlmAgent, (stlmTotals.get(stlmAgent) ?? 0) + amount);
-          }
-        });
-
-      const agentInfo = new Map<string, { companyBalance: number; sdpVsBalance: number; discrepancy: number; balanceInside: number; walletStatus: string; brand: string }>();
-      openingRows.forEach((opening) => {
-        const totals = balanceTotals.get(opening.agentName) ?? { dp: 0, wd: 0 };
-        const totalTopUp = topUpTotals.get(opening.agentName) ?? 0;
-        const totalStlm = stlmTotals.get(opening.agentName) ?? 0;
-        const balanceInside = balanceInsideTotals.get(opening.agentName) ?? 0;
-        const companyBalance = parseNumber(opening.openingBal) + totals.dp + totalTopUp - totals.wd - totalStlm;
-        const sdpNum = parseNumber(opening.sdp);
-        const walletStatus = balWalletNames.has(opening.agentName)
-          ? computeWalletStatus(walletStatusValues.get(opening.agentName) ?? [])
-          : 'No Record';
-
-        agentInfo.set(opening.agentName, {
-          companyBalance,
-          sdpVsBalance: computeSdpVsBalance(opening.leader, opening.sdp, sdpNum, companyBalance),
-          discrepancy: companyBalance - balanceInside,
-          balanceInside,
-          walletStatus,
-          brand: resolveBrand(brandGroups.get(opening.agentName) ?? [], opening.agentName),
-        });
-      });
-
-      const queue: QueueRow[] = [];
-      balRows.forEach((bal, index) => {
-        const info = agentInfo.get(bal.walletName);
-        if (!info) return;
-        if (EXCLUDED_WALLET_STATUSES.includes(info.walletStatus)) return;
-
-        const currentGroup = bal.group.trim();
-        if (currentGroup.toLowerCase().includes('top up')) return;
-        const resolved = resolveCashoutCorrectGroup(currentGroup, info.companyBalance, info.sdpVsBalance, info.discrepancy, rules);
-        if (!resolved) return;
-        if (normalizeGroup(currentGroup) === normalizeGroup(resolved.groupName)) return;
-
-        queue.push({
-          key: `${bal.walletName}-${index}`,
-          shopName: bal.walletName,
-          account: stripAccountPrefix(bal.account),
-          brand: info.brand,
-          currentGroup,
-          correctGroup: resolved.groupName,
-          companyBalance: info.companyBalance,
-          discrepancy: info.discrepancy,
-          sdpVsBalance: info.sdpVsBalance,
-          balanceInside: info.balanceInside,
-          remarks: resolved.remarks,
-        });
-      });
-
-      setQueueRows(queue);
-    } catch (err) {
-      setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setLoading(false);
-      setSpinning(false);
+  const getPage = useCallback((key: string, fresh = false): Promise<TqTableResponse> => {
+    if (!fresh) {
+      const hit = pageCacheRef.current.get(key);
+      if (hit) return Promise.resolve(hit);
+      const pending = inflightRef.current.get(key);
+      if (pending) return pending;
     }
+    const gen = genRef.current;
+    const request = (async () => {
+      const res = await fetch(`/api/v2/transfer-queue/table?product=cashout&${key}${fresh ? '&fresh=1' : ''}`);
+      await assertAllOk([res]);
+      const body: TqTableResponse = await res.json();
+      if (gen === genRef.current) {
+        const cache = pageCacheRef.current;
+        if (cache.size >= 40) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(key, body);
+      }
+      return body;
+    })();
+    inflightRef.current.set(key, request);
+    request
+      .finally(() => {
+        if (inflightRef.current.get(key) === request) inflightRef.current.delete(key);
+      })
+      .catch(() => {});
+    return request;
   }, []);
 
+  // Search waits 300ms after the last keystroke before asking the server.
+  const [searchQuery, setSearchQuery] = useState('');
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const timer = setTimeout(() => setSearchQuery(searchTerm), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Any search / filter / sort / page-size change goes back to page 1 — done
+  // during render (not in an effect) so a request for the old page number is
+  // never sent.
+  const filtersKey = JSON.stringify([searchQuery, correctGroupFilter, sortColumn, sortDirection, rowsPerPage]);
+  const [pageFiltersKey, setPageFiltersKey] = useState(filtersKey);
+  if (pageFiltersKey !== filtersKey) {
+    setPageFiltersKey(filtersKey);
+    setPage(1);
+  }
+
+  // Search only looks at the columns currently toggled visible.
+  const visibleKeys = useMemo(() => columnDefs.filter((c) => c.visible).map((c) => c.key), [columnDefs]);
+  const queryKey = useMemo(() => {
+    const query: TqQuery = {
+      search: searchQuery,
+      visible: visibleKeys,
+      exGroups: Object.keys(correctGroupFilter).filter((key) => correctGroupFilter[key] === false).sort(),
+      sort: sortColumn,
+      dir: sortDirection,
+      page,
+      size: rowsPerPage,
+    };
+    return tqQueryToParams(query).toString();
+  }, [searchQuery, visibleKeys, correctGroupFilter, sortColumn, sortDirection, page, rowsPerPage]);
 
   useEffect(() => {
-    setPage(1);
-  }, [searchTerm, correctGroupFilter, sortColumn, sortDirection, rowsPerPage]);
+    let cancelled = false;
+    const requested = new URLSearchParams(queryKey);
+    const show = (result: TqTableResponse) => {
+      setData(result);
+      setError(null);
+      // Server clamps a page past the end (e.g. after a filter shrank the list).
+      if (String(result.page) !== requested.get('page')) setPage(result.page);
+      if (result.page * Number(requested.get('size')) < result.total) {
+        const next = new URLSearchParams(queryKey);
+        next.set('page', String(result.page + 1));
+        getPage(next.toString()).catch(() => {});
+      }
+    };
+    const cached = freshRef.current ? undefined : pageCacheRef.current.get(queryKey);
+    if (cached) {
+      show(cached);
+      setLoading(false);
+      setPageLoading(false);
+      return;
+    }
+    // Next tick: a filter change also resets the page to 1 in the same
+    // commit, so the stale-page request is dropped before it is sent.
+    const timer = setTimeout(() => {
+      setPageLoading(true);
+      const fresh = freshRef.current;
+      freshRef.current = false;
+      getPage(queryKey, fresh)
+        .then((result) => {
+          if (!cancelled) show(result);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
+        })
+        .finally(() => {
+          if (cancelled) return;
+          setLoading(false);
+          setPageLoading(false);
+          setSpinning(false);
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [queryKey, reloadTick, getPage]);
+
+  // Refresh button and error Retry: drop cached pages and rebuild the queue.
+  const fetchData = useCallback(() => {
+    genRef.current += 1;
+    pageCacheRef.current.clear();
+    inflightRef.current.clear();
+    freshRef.current = true;
+    setSpinning(true);
+    setLoading(true);
+    setError(null);
+    setReloadTick((tick) => tick + 1);
+  }, []);
 
   const handlePageSizeChange = useCallback((size: number) => {
     setRowsPerPage(size);
@@ -745,93 +460,19 @@ export default function TransferQueue() {
     setPreference(COLUMN_VISIBILITY_STORAGE_KEY, visibility);
   }, [columnDefs, mounted]);
 
-  // Global search: scoped to whichever columns are currently toggled visible
-  // (via the Columns dropdown), not a fixed subset — hide a column and it
-  // drops out of search scope too, so a match always traces back to
-  // something the user can actually see highlighted in the table.
-  const searchedRows = useMemo(() => {
-    const query = searchTerm.toLowerCase();
-    if (!query) return queueRows;
-    const visibleKeys = columnDefs.filter((c) => c.visible).map((c) => c.key);
-    return queueRows.filter((row) => {
-      const haystack = visibleKeys.map((key) => searchableCellText(row, key)).join(' ').toLowerCase();
-      return haystack.includes(query);
-    });
-  }, [queueRows, searchTerm, columnDefs]);
-
-  const correctGroupOptions = useMemo(() => {
-    return Array.from(new Set(searchedRows.map((row) => row.correctGroup).filter(Boolean))).sort((a, b) => a.localeCompare(b));
-  }, [searchedRows]);
+  // Correct Group options + counts come from the server, over the SEARCHED
+  // rows (same rule as before).
+  const correctGroupFilterOptions = data?.groupOptions ?? EMPTY_GROUP_OPTIONS;
+  const correctGroupOptions = useMemo(() => correctGroupFilterOptions.map((option) => option.value), [correctGroupFilterOptions]);
   const isCorrectGroupChecked = (name: string) => correctGroupFilter[name] !== false;
   const anyCorrectGroupUnchecked = correctGroupOptions.some((name) => !isCorrectGroupChecked(name));
   const selectedCorrectGroupCount = correctGroupOptions.filter((name) => isCorrectGroupChecked(name)).length;
 
-  // Toolbar filter panel (shared FilterDropdown component) needs per-option
-  // row counts, unlike the old header-embedded checkbox list which showed
-  // bare names only.
-  const correctGroupFilterOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of searchedRows) {
-      if (!row.correctGroup) continue;
-      counts.set(row.correctGroup, (counts.get(row.correctGroup) ?? 0) + 1);
-    }
-    return correctGroupOptions.map((name) => ({ value: name, label: name, count: counts.get(name) ?? 0 }));
-  }, [searchedRows, correctGroupOptions]);
-
-  const filteredRows = useMemo(() => {
-    if (correctGroupOptions.some((name) => correctGroupFilter[name] === false)) {
-      return searchedRows.filter((row) => correctGroupFilter[row.correctGroup] !== false);
-    }
-    return searchedRows;
-  }, [searchedRows, correctGroupFilter, correctGroupOptions]);
-
-  const sortedRows = useMemo(() => {
-    const list = [...filteredRows];
-    list.sort((a, b) => {
-      const getValue = (row: QueueRow, column: ColumnKey) => {
-        switch (column) {
-          case 'brand':
-            return row.brand.toLowerCase();
-          case 'shopName':
-            return row.account.toLowerCase();
-          case 'companyBalance':
-            return row.companyBalance;
-          case 'balanceInside':
-            return row.balanceInside;
-          case 'discrepancy':
-            return row.discrepancy;
-          case 'sdpVsBalance':
-            return row.sdpVsBalance;
-          case 'currentGroup':
-            return row.currentGroup.toLowerCase();
-          case 'correctGroup':
-            return row.correctGroup.toLowerCase();
-          case 'remarks':
-            return row.remarks.toLowerCase();
-          default:
-            return row.companyBalance;
-        }
-      };
-
-      const valueA = getValue(a, sortColumn);
-      const valueB = getValue(b, sortColumn);
-
-      if (typeof valueA === 'string' || typeof valueB === 'string') {
-        const comparison = String(valueA).localeCompare(String(valueB), undefined, { sensitivity: 'base' });
-        return sortDirection === 'asc' ? comparison : -comparison;
-      }
-
-      const comparison = Number(valueA) - Number(valueB);
-      return sortDirection === 'asc' ? comparison : -comparison;
-    });
-
-    return list;
-  }, [filteredRows, sortColumn, sortDirection]);
-
-  const totalPages = Math.max(1, Math.ceil(sortedRows.length / rowsPerPage));
-  const currentPage = Math.min(page, totalPages);
+  const totalRecords = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalRecords / rowsPerPage));
+  const currentPage = Math.min(data?.page ?? page, totalPages);
   const startIndex = (currentPage - 1) * rowsPerPage;
-  const pagedRows = sortedRows.slice(startIndex, startIndex + rowsPerPage);
+  const pagedRows = data?.rows ?? EMPTY_ROWS;
 
   const visibleColumns = useMemo(
     () => (mounted ? columnDefs : []).filter((col) => col.visible),
@@ -842,7 +483,25 @@ export default function TransferQueue() {
     [columnDefs]
   );
 
-  const handleExport = useCallback(() => {
+  const [exporting, setExporting] = useState(false);
+  const handleExport = useCallback(async () => {
+    if (exporting) return;
+    // Every matching row in the current sort, fetched only when Export is
+    // pressed (the page itself only holds one page of rows).
+    let exportRows: QueueRow[];
+    setExporting(true);
+    try {
+      const params = new URLSearchParams(queryKey);
+      params.set('export', '1');
+      const res = await fetch(`/api/v2/transfer-queue/table?product=cashout&${params.toString()}`);
+      await assertAllOk([res]);
+      exportRows = ((await res.json()) as { rows: QueueRow[] }).rows;
+    } catch {
+      window.alert('Export failed. Please try again.');
+      return;
+    } finally {
+      setExporting(false);
+    }
     const getExportValue = (row: QueueRow, key: ColumnKey) => {
       switch (key) {
         case 'brand':
@@ -867,9 +526,9 @@ export default function TransferQueue() {
     };
 
     const headers = visibleColumns.map((col) => col.label);
-    const data = sortedRows.map((row) => visibleColumns.map((col) => getExportValue(row, col.key)));
+    const sheetRows = exportRows.map((row) => visibleColumns.map((col) => getExportValue(row, col.key)));
 
-    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...sheetRows]);
     worksheet['!cols'] = headers.map(() => ({ wch: 18 }));
 
     const workbook = XLSX.utils.book_new();
@@ -879,11 +538,7 @@ export default function TransferQueue() {
     const datePart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const timePart = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
     XLSX.writeFile(workbook, `SSP1_TRANSFER_QUEUE_${datePart}_${timePart}.xlsx`);
-  }, [sortedRows, visibleColumns]);
-
-  useEffect(() => {
-    if (page !== currentPage) setPage(currentPage);
-  }, [page, currentPage]);
+  }, [exporting, queryKey, visibleColumns]);
 
   return (
     <div className="h-screen w-full flex flex-col overflow-hidden bg-background font-[Inter,sans-serif] text-foreground transition-colors duration-300 dark:bg-[#0A0C11]">
@@ -1012,7 +667,7 @@ export default function TransferQueue() {
               {/* Overlay, not in-flow — centers on this outer (bounded,
                   non-scrolling) container instead of the table's own
                   horizontally-scrollable content width. */}
-              {loading && <TableLoadingSpinner overlay />}
+              {(loading || pageLoading) && <TableLoadingSpinner overlay />}
               <div ref={tableScrollRef} className="dt-scroll h-full overflow-y-auto overflow-x-auto">
               <table className="w-full table-fixed text-xs" style={{ minWidth: TABLE_MIN_WIDTH_PX }}>
                 <colgroup>
@@ -1199,9 +854,9 @@ export default function TransferQueue() {
             {!loading && (
               <CompactTableFooter
                 recordCountText={
-                  sortedRows.length === 0
+                  totalRecords === 0
                     ? 'Showing 0 of 0 Accounts'
-                    : `Showing ${startIndex + 1}–${Math.min(startIndex + rowsPerPage, sortedRows.length)} of ${sortedRows.length} Accounts`
+                    : `Showing ${startIndex + 1}–${Math.min(startIndex + rowsPerPage, totalRecords)} of ${totalRecords} Accounts`
                 }
                 currentPage={currentPage}
                 totalPages={totalPages}
@@ -1209,7 +864,7 @@ export default function TransferQueue() {
                 pageSize={rowsPerPage}
                 pageSizeOptions={PAGE_SIZE_OPTIONS}
                 onPageSizeChange={handlePageSizeChange}
-                totalRecords={sortedRows.length}
+                totalRecords={totalRecords}
                 variant="premium"
               />
             )}
