@@ -5,7 +5,9 @@
 //   ?tab=     all | missing | vdo   open cases (unanswered, inside their countdown — or paused)
 //             nr                    No Response (unanswered, countdown over)
 //             hist                  History = answered + No Response
-//   ?f=       open tabs / nr: cashout | send     hist: received | not | nr
+//   ?f=       hist: received | not | nr   (open tabs / nr: cashout | send — old pages)
+//   ?method=  cashout | send  (every tab)
+//   ?wallet=  nagad | bkash | rocket | upay
 //   ?q=       shop, reference or wallet (Nagad / bKash / Rocket / Upay)
 //   ?cursor=  nextCursor of the previous page (keyset, so new cases arriving
 //             in between never duplicate or skip a card)
@@ -117,9 +119,14 @@ export async function GET(request: NextRequest) {
     if (f === 'received') where.push(sql`m.answer_status = 'received'`);
     else if (f === 'not') where.push(sql`m.answer_status = 'not_received'`);
     else if (f === 'nr') where.push(isNr);
-  } else if (f === 'cashout' || f === 'send') {
-    where.push(sql`m.method = ${f === 'cashout' ? 'cashout' : 'sendmoney'}`);
   }
+  // Method on every tab (?method=); older pages sent it as ?f= on open tabs.
+  const method = p.get('method') ?? (tab === 'hist' ? 'all' : f);
+  if (method === 'cashout' || method === 'send') {
+    where.push(sql`m.method = ${method === 'cashout' ? 'cashout' : 'sendmoney'}`);
+  }
+  const wallet = parseMissingWalletType(p.get('wallet') ?? '');
+  if (wallet) where.push(sql`m.wallet_type = ${wallet}`);
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
     where.push(sql`(m.shop_name ilike ${like} or m.reference ilike ${like} or m.wallet_type ilike ${like})`);

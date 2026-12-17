@@ -162,10 +162,20 @@
 .agent-app .bal-sr .tk-search input{width:0;min-width:0}
 .agent-app .bal-tools{display:flex;gap:6px;flex:none}
 .agent-app .bal-tools .dd-btn{height:42px;padding:0 12px;gap:4px;border-radius:10px;border-color:var(--line);color:var(--muted);font-size:13.5px}
-.agent-app .bal-tools .dd.open .dd-btn{border-color:var(--ink);color:var(--ink)}
-.agent-app .bal-tools .dd-btn.on{background:var(--brand-soft);border-color:transparent;color:var(--brand);font-weight:600}
+.agent-app .bal-tools .dd.open .dd-btn{border-color:var(--line);color:var(--muted)}
+.agent-app .bal-tools .dd-btn.on,.agent-app .bal-tools .dd.open .dd-btn.on{background:var(--surface);border-color:var(--brand);color:var(--brand);font-weight:500}
+.agent-app .bal-tools .dd-btn.on svg{color:var(--brand)}
 .agent-app .bal-tools .exp-btn{width:42px;padding:0}
 .agent-app .chip-row .chips{margin-top:0;flex:1;min-width:0}
+/* Balance + Missing: "Provider" row under the search bar — label + outlined pill dropdowns (Wallet, Status) */
+.agent-app .prov-row{display:flex;align-items:center;gap:8px;margin-top:10px;min-width:0}
+.agent-app .prov-lbl{font:500 14px var(--ag-ff);color:var(--muted);flex:none}
+.agent-app .prov-row .dd-btn{height:32px;padding:0 10px 0 14px;border-radius:999px;border:1px solid var(--line);color:var(--ink);font-size:13px}
+.agent-app .prov-row .dd-btn svg{color:var(--muted)}
+.agent-app .prov-row .dd.open .dd-btn{border-color:var(--line)}
+.agent-app .prov-row .dd-btn.on,.agent-app .prov-row .dd.open .dd-btn.on{background:var(--surface);border-color:var(--brand);color:var(--brand)}
+.agent-app .prov-row .dd-btn.on svg{color:var(--brand)}
+.agent-app .prov-row .dd-menu{left:0;right:auto}
 .agent-app .pill.dis{background:var(--fill-2);color:#5F6672}
 .agent-app .dd{position:relative;flex:none}
 .agent-app .dd-btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px 0 12px;border-radius:9px;

@@ -243,6 +243,9 @@ export type AgentBalanceRow = {
   sdpVsBalance: number;
   walletStatus: string;
   walletType: string[];
+  // Every wallet's type code (logged in or not), deduped — the agent app
+  // Balance tab's Wallet filter, so a disconnected shop still has its wallets.
+  walletTypeAll?: string[];
 };
 
 // Cache for getAgentBalances()/getAgentBalancesForBalancePage() — profiled
@@ -421,6 +424,7 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
     const walletType = Array.from(new Set(
       wallets.filter((w) => w.isLoggedIn && w.walletTypeCode).map((w) => w.walletTypeCode as string)
     ));
+    const walletTypeAll = Array.from(new Set(wallets.filter((w) => w.walletTypeCode).map((w) => w.walletTypeCode as string)));
 
     return {
       agentId: agent.id,
@@ -445,6 +449,7 @@ async function getAgentBalancesUncached(product: Product): Promise<AgentBalanceR
       sdpVsBalance,
       walletStatus,
       walletType,
+      walletTypeAll,
     };
   });
 }

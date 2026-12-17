@@ -8,27 +8,9 @@
 .agent-app .ms-sr{min-width:0}
 .agent-app .ms-sr .ms-search{flex:1 1 0;min-width:0;margin-top:0;border-radius:999px}
 .agent-app .ms-sr .ms-search input{width:0;min-width:0}
-.agent-app .ms-dd span{white-space:nowrap}
 .agent-app .ms-tools{display:flex;gap:6px;position:relative;flex:none}
-.agent-app .ms-dd{display:inline-flex;align-items:center;gap:4px;height:42px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);font-size:13.5px;font-weight:500;cursor:pointer;color:var(--muted)}
-.agent-app .ms-dd[aria-expanded=true]{border-color:var(--ink);color:var(--ink)}
-.agent-app .ms-dd.on{background:var(--brand-soft);border-color:transparent;color:var(--brand);font-weight:600}
-.agent-app .ms-dd svg{transition:transform .15s}
-.agent-app .ms-dd[aria-expanded=true] svg{transform:rotate(180deg)}
 .agent-app .ms-ex{width:42px;height:42px;border-radius:10px;border:1px solid var(--line);background:var(--surface);display:grid;place-items:center;cursor:pointer;color:var(--muted)}
-.agent-app .ms-menu{position:absolute;top:48px;right:0;min-width:170px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 30px rgb(0 0 0/.12);padding:4px;margin:0;list-style:none;z-index:60}
-[data-theme="dark"] .agent-app .ms-menu{background:#171A21}
-.agent-app .ms-menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 12px;border-radius:8px;font-size:14px;cursor:pointer;min-height:40px;color:var(--ink)}
-.agent-app .ms-menu button[aria-checked=true]{background:var(--brand);color:#fff;font-weight:600}
-.agent-app .ms-menu button:hover:not([aria-checked=true]){background:var(--fill)}
 
-/* space-between (not space-evenly): if the tabs don't fit (narrow phone / big system font) the row scrolls
-   sideways from the first tab instead of pushing History off both edges */
-.agent-app .ms-tabs{display:flex;justify-content:space-between;gap:2px;margin:10px -6px 0;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
-.agent-app .ms-tabs::-webkit-scrollbar{display:none}
-.agent-app .ms-tab{flex:none;border:0;background:none;padding:7px;border-radius:999px;font-size:13px;font-weight:500;color:var(--muted);cursor:pointer;white-space:nowrap;min-height:36px}
-.agent-app .ms-tab[aria-selected=true]{background:var(--brand-soft);color:var(--brand);font-weight:600}
-@media(max-width:370px){.agent-app .ms-tab{font-size:12.5px;padding:7px 5px}}
 
 .agent-app .ms{padding:0 16px}
 .agent-app .ms-sum{display:grid;grid-template-columns:1.4fr 1fr;gap:6px;border:1px solid var(--line);border-radius:16px;padding:6px;margin-top:8px}

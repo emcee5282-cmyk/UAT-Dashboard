@@ -14,6 +14,7 @@ import { toAgentShopStatus, type AgentShopStatus } from '@/app/lib/agentShopStat
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { filterByScope, getAgentScope } from '@/app/lib/auth/agentScope';
 import { getAgentBalances, type Product } from '@/app/lib/services/balanceService';
+import { MISSING_WALLET_TYPES } from '@/app/lib/missingCases';
 
 type LeaderBalanceRow = {
   agentId: number;
@@ -34,6 +35,9 @@ type LeaderBalanceRow = {
   // Stagnant tracking (latest Estimated Balance upload − no-WD streak).
   // null = no record. Same source as the Discrepancy TG image's "Last active".
   lastActive?: string | null;
+  // Additive: the shop's wallet types (nagad / bkash / rocket / upay), every
+  // wallet logged in or not — the agent app's Wallet filter.
+  wallets: string[];
 };
 
 const FIELDS = ['companyBalance', 'openingBalance', 'totalDp', 'totalWd', 'totalTopUp', 'totalSettlement'] as const;
@@ -71,6 +75,7 @@ export async function GET(request: NextRequest) {
         inside: a.balanceInside,
         agentWd: a.agentWithdrawal,
         status: toAgentShopStatus(a.walletStatus),
+        wallets: (a.walletTypeAll ?? a.walletType).map((t) => t.toLowerCase()).filter((t) => (MISSING_WALLET_TYPES as readonly string[]).includes(t)),
       });
     }
   });

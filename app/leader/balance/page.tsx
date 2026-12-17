@@ -17,7 +17,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AgentShell, { useAgent } from '@/app/components/agent/AgentShell';
 import { I, Svg } from '@/app/components/agent/icons';
 import { useI18n } from '@/app/components/agent/i18n';
-import { popLayer, pushLayer } from '@/app/components/agent/backStack';
+import FilterDropdown from '@/app/components/agent/FilterDropdown';
+import { MISSING_WALLET_LABEL, MISSING_WALLET_TYPES } from '@/app/lib/missingCases';
 import type { AgentShopStatus } from '@/app/lib/agentShopStatus';
 import { bdTodayYmd, formatLastActiveLabel } from '@/app/lib/lastActiveLabel';
 
@@ -30,6 +31,7 @@ type Row = {
   agentWd: number;
   status: AgentShopStatus;
   lastActive?: string | null; // Disconnected only
+  wallets?: string[]; // nagad / bkash / rocket / upay (every wallet of the shop)
 };
 type Data = { rows: Row[]; total: { companyBalance: number }; shopCount: number; lastUpdate: string | null };
 type Line = 'all' | 'cashout' | 'send';
@@ -85,7 +87,7 @@ export default function LeaderBalancePage() {
   const [status, setStatus] = useState<St>('all');
   const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
-  const [ddOpen, setDdOpen] = useState(false);
+  const [wallet, setWallet] = useState('all');
 
   // Fetch on open (with a cache this is a background refresh) and on
   // pull-to-refresh. A failed refresh keeps the list already shown.
@@ -118,100 +120,79 @@ export default function LeaderBalancePage() {
     return () => clearTimeout(t);
   }, [qInput]);
 
-  const closeDd = () => {
-    setDdOpen(false);
-    popLayer('dd');
-  };
-  useEffect(() => {
-    if (!ddOpen) return;
-    const h = () => closeDd();
-    document.addEventListener('click', h);
-    return () => document.removeEventListener('click', h);
-  }, [ddOpen]);
-
-  // Status + search over the full list (already sorted, so no re-sort).
+  // Status + Wallet + search over the full list (already sorted, so no
+  // re-sort). Wallet: a shop with several wallets shows if ANY matches.
+  const hasWallet = useCallback((it: Item) => wallet === 'all' || (it.row.wallets ?? []).includes(wallet), [wallet]);
   const matched = useMemo(() => {
     if (!data) return [];
-    if (status === 'all' && !q) return data.items;
-    return data.items.filter((it) => (status === 'all' || it.row.status === status) && (!q || it.key.includes(q)));
-  }, [data, status, q]);
+    if (status === 'all' && wallet === 'all' && !q) return data.items;
+    return data.items.filter((it) => (status === 'all' || it.row.status === status) && hasWallet(it) && (!q || it.key.includes(q)));
+  }, [data, status, wallet, hasWallet, q]);
   const list = useMemo(() => (line === 'all' ? matched : matched.filter((it) => it.line === line)), [matched, line]);
 
   // Back to the first 30 whenever the result set's filters change (not on
   // a background refresh, which keeps the user's place).
-  const filterKey = `${line}|${status}|${q}`;
+  const filterKey = `${line}|${status}|${wallet}|${q}`;
   const [shown, setShown] = useState({ key: filterKey, n: PAGE });
   if (shown.key !== filterKey) setShown({ key: filterKey, n: PAGE });
   const n = shown.key === filterKey ? shown.n : PAGE;
   const visible = useMemo(() => list.slice(0, n), [list, n]);
   const more = list.length > n;
 
+  // Summary tiles: Status × Method are precomputed; with a Wallet filter they
+  // are summed here (search never changes the tiles, as before).
+  const tiles = useMemo((): Summary | null => {
+    if (!data) return null;
+    if (wallet === 'all') return data.summary[status][line];
+    const t = { disc: 0, company: 0, shops: 0 };
+    for (const it of data.items) {
+      if ((status !== 'all' && it.row.status !== status) || (line !== 'all' && it.line !== line) || !hasWallet(it)) continue;
+      t.disc += it.row.agentWd;
+      t.company += it.row.companyBalance;
+      t.shops++;
+    }
+    return t;
+  }, [data, status, line, wallet, hasWallet]);
+
   const header = (
     <>
-      {/* Same placement as Missing: Status + Export beside the search bar. */}
+      {/* Same placement as Missing: Method + Export beside the search bar; Wallet + Status in the Provider row. */}
       <div className="bal-sr">
         <label className="tk-search">
           <Svg inner={I.search} sw={2.2} />
           <input type="search" autoComplete="off" placeholder={g('search')} value={qInput} onChange={(e) => setQInput(e.target.value)} />
         </label>
         <div className="bal-tools">
-          <div className={`dd${ddOpen ? ' open' : ''}`}>
-            <button
-              className={`dd-btn${status !== 'all' ? ' on' : ''}`}
-              aria-haspopup="listbox"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (ddOpen) return closeDd();
-                setDdOpen(true);
-                pushLayer('dd', () => {
-                  setDdOpen(false);
-                  return true;
-                });
-              }}
-            >
-              <span>{status === 'all' ? g('status') : g(status)}</span>
-              <Svg inner={I.chevDown} size={12} sw={2.4} />
-            </button>
-            <div className="dd-menu" role="listbox">
-              {STATUSES.map((s) => (
-                <button
-                  key={s}
-                  className={`dd-opt${status === s ? ' active' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setStatus(s);
-                    closeDd();
-                  }}
-                >
-                  {g(s)}
-                </button>
-              ))}
-            </div>
-          </div>
+          <FilterDropdown
+            id="dd-method"
+            value={line}
+            placeholder={g('method')}
+            options={[
+              ['all', g('all')],
+              ['cashout', g('cashout')],
+              ['send', g('sendMoney')],
+            ]}
+            onChange={(v) => setLine(v as Line)}
+          />
           <ExportButton items={matched} line={line} disabled={!data} />
         </div>
       </div>
-      <div className="chip-row">
-        <div className="chips">
-          {(
-            [
-              ['all', 'all'],
-              ['cashout', 'cashout'],
-              ['send', 'sendMoney'],
-            ] as const
-          ).map(([k, key]) => (
-            <button
-              key={k}
-              className={`chip${line === k ? ' active' : ''}`}
-              onClick={(e) => {
-                setLine(k);
-                e.currentTarget.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-              }}
-            >
-              <span>{g(key)}</span>
-            </button>
-          ))}
-        </div>
+      <div className="prov-row">
+        <span className="prov-lbl">{g('provider')}</span>
+        <FilterDropdown
+          id="dd-wallet"
+          value={wallet}
+          placeholder={g('allWallet')}
+          options={[['all', g('allWallet')], ...MISSING_WALLET_TYPES.map((w) => [w, MISSING_WALLET_LABEL[w]] as const)]}
+          onChange={setWallet}
+        />
+        <FilterDropdown
+          id="dd-status"
+          value={status}
+          placeholder={g('allStatus')}
+          options={STATUSES.map((st) => [st, st === 'all' ? g('allStatus') : g(st)] as const)}
+          onChange={(v) => setStatus(v as St)}
+        />
       </div>
     </>
   );
@@ -222,11 +203,11 @@ export default function LeaderBalancePage() {
         <div className="tiles">
           <div className="tile red">
             <span>{g('totalDisc')}</span>
-            <b>{data ? fmt(data.summary[status][line].disc) : '–'}</b>
+            <b>{tiles ? fmt(tiles.disc) : '–'}</b>
           </div>
           <div className="tile">
             <span>{g('companyBal')}</span>
-            <b>{data ? fmt(data.summary[status][line].company) : '–'}</b>
+            <b>{tiles ? fmt(tiles.company) : '–'}</b>
           </div>
           <div className="tile">
             <span>{g('shops')}</span>

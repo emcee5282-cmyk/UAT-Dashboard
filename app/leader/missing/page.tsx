@@ -20,7 +20,8 @@ import { popLayer, pushLayer } from '@/app/components/agent/backStack';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { redirectIfSessionExpired } from '@/app/lib/notesApp';
-import { MISSING_REASONS, MISSING_TEXT_MAX, MISSING_WALLET_LABEL, type MissingCaseDto, type MissingListResponse, type MissingWalletType } from '@/app/lib/missingCases';
+import FilterDropdown from '@/app/components/agent/FilterDropdown';
+import { MISSING_REASONS, MISSING_TEXT_MAX, MISSING_WALLET_LABEL, MISSING_WALLET_TYPES, type MissingCaseDto, type MissingListResponse, type MissingWalletType } from '@/app/lib/missingCases';
 import type { MissingPinStatus } from '@/app/lib/missingPin';
 import MissingPin from './MissingPin';
 import SlipViewer from './SlipViewer';
@@ -189,9 +190,11 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
   const { g } = useI18n();
   const { m } = useMissingT();
   const [tab, setTab] = useState<Tab>('all');
-  const [f, setF] = useState('all');
+  // hs = History's own status (Received / Not Received); method + wallet apply to every status.
+  const [hs, setHs] = useState<'all' | 'received' | 'not'>('all');
+  const [method, setMethod] = useState('all');
+  const [wallet, setWallet] = useState('all');
   const [q, setQ] = useState('');
-  const [menuOpen, setMenuOpen] = useState(false);
   const [load, setLoad] = useState<Load>(null);
   const [error, setError] = useState(false);
   const [newCount, setNewCount] = useState(0);
@@ -205,10 +208,11 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
     const t = setTimeout(() => setQDeb(q.trim()), 300);
     return () => clearTimeout(t);
   }, [q]);
-  const listKey = `${tab}|${f}|${qDeb}`;
+  const listKey = `${tab}|${hs}|${method}|${wallet}|${qDeb}`;
   const listUrl = useCallback(
-    (extra: Record<string, string>) => `/api/leader/missing?${new URLSearchParams({ tab, f, ...(qDeb ? { q: qDeb } : {}), ...extra })}`,
-    [tab, f, qDeb]
+    (extra: Record<string, string>) =>
+      `/api/leader/missing?${new URLSearchParams({ tab, f: tab === 'hist' ? hs : 'all', method, wallet, ...(qDeb ? { q: qDeb } : {}), ...extra })}`,
+    [tab, hs, method, wallet, qDeb]
   );
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -316,20 +320,6 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
     setLoad((l) => (l ? { ...l, cases: l.cases.map((c) => (c.id === id ? { ...c, answer } : c)) } : l));
   }, []);
 
-  const opts: [string, string][] =
-    tab === 'hist'
-      ? [
-          ['all', m('fAll')],
-          ['received', m('received')],
-          ['not', m('notReceived')],
-          ['nr', m('tNr')],
-        ]
-      : [
-          ['all', m('fAll')],
-          ['cashout', m('cashout')],
-          ['send', m('send')],
-        ];
-
   // Server already filtered + sorted (shop / reference / wallet search,
   // method or status filter). Here only cards that left this tab since they
   // loaded (answered, or their 2 hours ran out) drop out — and the totals
@@ -350,18 +340,14 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
     return { rows: keep, count: Math.max(0, fresh.count - goneN), total: Math.max(0, fresh.total - goneAmt) };
   }, [fresh, tab, now]);
 
-  const closeMenu = useCallback(() => {
-    setMenuOpen(false);
-    popLayer('ms-dd');
-  }, []);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDoc = () => closeMenu();
-    document.addEventListener('click', onDoc);
-    return () => document.removeEventListener('click', onDoc);
-  }, [menuOpen, closeMenu]);
-
-  const sel = opts.find((o) => o[0] === f);
+  // Status dropdown (was the tab row): the open lists, No Response, History,
+  // and History narrowed to Received / Not Received.
+  const stValue = tab === 'hist' && hs !== 'all' ? hs : tab;
+  const stOpts = [
+    ...TABS.map(([k, l]) => [k, k === 'all' ? m('allStatus') : m(l)] as const),
+    ['received', m('received')] as const,
+    ['not', m('notReceived')] as const,
+  ];
   const header = (
     <>
       <div className="ms-sr">
@@ -369,66 +355,45 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
           <Svg inner={I.search} sw={2.2} />
           <input type="search" autoComplete="off" placeholder={g('search')} aria-label={m('searchAria')} value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
-        <div className="ms-tools">
-          <button
-            type="button"
-            className={`ms-dd${f !== 'all' ? ' on' : ''}`}
-            aria-haspopup="true"
-            aria-expanded={menuOpen}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (menuOpen) return closeMenu();
-              setMenuOpen(true);
-              pushLayer('ms-dd', () => {
-                setMenuOpen(false);
-                return true;
-              });
-            }}
-          >
-            <span>{f === 'all' ? (tab === 'hist' ? m('status') : m('method')) : sel?.[1]}</span>
-            <Svg inner={I.chevDown} size={14} sw={2.4} />
-          </button>
-          {menuOpen && (
-            <ul className="ms-menu" role="menu">
-              {opts.map(([k, l]) => (
-                <li key={k}>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={f === k}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setF(k);
-                      closeMenu();
-                    }}
-                  >
-                    {l}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <ExportBtn url={listUrl({ export: '1' })} tab={tab} f={f} />
+        <div className="ms-tools bal-tools">
+          <FilterDropdown
+            id="ms-method"
+            value={method}
+            placeholder={m('method')}
+            options={[
+              ['all', m('fAll')],
+              ['cashout', m('cashout')],
+              ['send', m('send')],
+            ]}
+            onChange={setMethod}
+          />
+          <ExportBtn url={listUrl({ export: '1' })} tab={tab} method={method} />
         </div>
       </div>
-      <div className="ms-tabs" role="tablist">
-        {TABS.map(([k, l]) => (
-          <button
-            key={k}
-            type="button"
-            role="tab"
-            className="ms-tab"
-            aria-selected={tab === k}
-            onClick={(e) => {
-              setTab(k);
-              setF('all');
-              // tabs scroll sideways when they don't fit: keep the chosen one fully in view
-              e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            }}
-          >
-            {m(l)}
-          </button>
-        ))}
+      <div className="prov-row">
+        <span className="prov-lbl">{m('provider')}</span>
+        <FilterDropdown
+          id="ms-wallet"
+          value={wallet}
+          placeholder={m('allWallet')}
+          options={[['all', m('allWallet')], ...MISSING_WALLET_TYPES.map((w) => [w, MISSING_WALLET_LABEL[w]] as const)]}
+          onChange={setWallet}
+        />
+        <FilterDropdown
+          id="ms-status"
+          value={stValue}
+          placeholder={m('allStatus')}
+          options={stOpts}
+          onChange={(v) => {
+            if (v === 'received' || v === 'not') {
+              setTab('hist');
+              setHs(v);
+            } else {
+              setTab(v as Tab);
+              setHs('all');
+            }
+          }}
+        />
       </div>
       {/* In the sticky header so it's seen wherever the leader has scrolled. */}
       {newCount > 0 && (
@@ -483,7 +448,7 @@ function MissingMain({ onPinRequired, notice }: { onPinRequired: () => void; not
 // Balance-tab export template (app/lib/missingExport.ts): Cashout / Send Money
 // sheets, every case matching the tab + filter + search (not only the loaded
 // 30s) — fetched from the server only when Export is tapped.
-function ExportBtn({ url, tab, f }: { url: string; tab: Tab; f: string }) {
+function ExportBtn({ url, tab, method }: { url: string; tab: Tab; method: string }) {
   const { toast } = useAgent();
   const { m } = useMissingT();
   const [busy, setBusy] = useState(false);
@@ -499,7 +464,7 @@ function ExportBtn({ url, tab, f }: { url: string; tab: Tab; f: string }) {
       if (!rows.length) return toast(m('nothingExport'));
       const at = Date.now();
       const { downloadMissingExport } = await import('@/app/lib/missingExport');
-      const lines: ('cashout' | 'sendmoney')[] = tab !== 'hist' && f === 'cashout' ? ['cashout'] : tab !== 'hist' && f === 'send' ? ['sendmoney'] : ['cashout', 'sendmoney'];
+      const lines: ('cashout' | 'sendmoney')[] = method === 'cashout' ? ['cashout'] : method === 'send' ? ['sendmoney'] : ['cashout', 'sendmoney'];
       await downloadMissingExport(
         rows.map((d) => {
           const s = stateOf(d, at);
