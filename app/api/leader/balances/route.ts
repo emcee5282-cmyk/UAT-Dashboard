@@ -8,7 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq, inArray, max } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
-import { agents, importBatches, stagnantBalanceTracking } from '@/app/lib/db/schema';
+import { agents, importBatches, openingWalletLines, stagnantBalanceTracking } from '@/app/lib/db/schema';
 import { deriveLastActiveDate } from '@/app/lib/lastActiveLabel';
 import { toAgentShopStatus, type AgentShopStatus } from '@/app/lib/agentShopStatus';
 import { authorizeApi } from '@/app/lib/auth/guard';
@@ -40,6 +40,15 @@ type LeaderBalanceRow = {
   wallets: string[];
 };
 
+// Wallet from a name's suffix: "N-M1PS1-CASIO012-RK", "DIAMOND006RK" → rocket.
+// The suffix must follow a hyphen or a digit, so a name that merely ends in
+// those letters doesn't count.
+const SUFFIX_WALLET: Record<string, string> = { NG: 'nagad', BK: 'bkash', RK: 'rocket', UP: 'upay' };
+function walletFromName(name: string): string | null {
+  const m = /(?:-|\d)(NG|BK|RK|UP)$/i.exec(name.trim());
+  return m ? SUFFIX_WALLET[m[1].toUpperCase()] : null;
+}
+
 const FIELDS = ['companyBalance', 'openingBalance', 'totalDp', 'totalWd', 'totalTopUp', 'totalSettlement'] as const;
 
 export async function GET(request: NextRequest) {
@@ -58,6 +67,28 @@ export async function GET(request: NextRequest) {
   const products: Product[] = ['cashout', 'sendmoney'];
   const perProduct = await Promise.all(products.map((p) => getAgentBalances(p)));
 
+  // A shop's wallets (agent app Wallet filter) = its Balance Limit wallets
+  // (logged in or not) + the wallet in its name: Send Money = the shop
+  // code's suffix; Cashout = the wallet names on its Opening lines. A shop
+  // with none anywhere ("No Record", not in either upload) shows under All
+  // Wallet only.
+  const lineNames = new Map<number, string[]>();
+  if (ownIds.size > 0) {
+    const lines = await getDb()
+      .select({ agentId: openingWalletLines.agentId, name: openingWalletLines.rawAgentName })
+      .from(openingWalletLines)
+      .where(inArray(openingWalletLines.agentId, [...ownIds]));
+    for (const l of lines) lineNames.set(l.agentId, [...(lineNames.get(l.agentId) ?? []), l.name]);
+  }
+  const walletsOf = (a: { agentId: number; agentCode: string; walletType: string[]; walletTypeAll?: string[] }) => {
+    const set = new Set((a.walletTypeAll ?? a.walletType).map((t) => t.toLowerCase()));
+    for (const n of [a.agentCode, ...(lineNames.get(a.agentId) ?? [])]) {
+      const w = walletFromName(n);
+      if (w) set.add(w);
+    }
+    return [...set].filter((t) => (MISSING_WALLET_TYPES as readonly string[]).includes(t));
+  };
+
   const rows: LeaderBalanceRow[] = [];
   perProduct.forEach((list, i) => {
     for (const a of list) {
@@ -75,7 +106,7 @@ export async function GET(request: NextRequest) {
         inside: a.balanceInside,
         agentWd: a.agentWithdrawal,
         status: toAgentShopStatus(a.walletStatus),
-        wallets: (a.walletTypeAll ?? a.walletType).map((t) => t.toLowerCase()).filter((t) => (MISSING_WALLET_TYPES as readonly string[]).includes(t)),
+        wallets: walletsOf(a),
       });
     }
   });
