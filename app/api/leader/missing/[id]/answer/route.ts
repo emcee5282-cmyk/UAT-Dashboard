@@ -5,7 +5,8 @@
 //
 // Body: { status: 'received', remark? }
 //     | { status: 'not_received', reason, correctReference? (Incorrect Reference), remark? (Others) }
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
+import { sendMissingWebhook } from '@/app/lib/services/missingWebhookService';
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { missingCases } from '@/app/lib/db/schema';
@@ -76,7 +77,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .where(and(eq(missingCases.id, id), eq(missingCases.leaderId, scope.leaderId), sql`${missingOpenSql(now.toISOString(), '"missing_cases"')}`))
     .returning({ id: missingCases.id, answeredAt: missingCases.answeredAt });
 
-  if (updated.length) return NextResponse.json({ ok: true, answeredAt: updated[0].answeredAt?.toISOString(), answeredBy: session.username });
+  if (updated.length) {
+    // Response webhook to the sender system, after the reply is sent (a
+    // failure is retried by the every-minute cron).
+    after(() => sendMissingWebhook(id).catch((err) => console.error('[MISSING_WEBHOOK_FAIL]', err)));
+    return NextResponse.json({ ok: true, answeredAt: updated[0].answeredAt?.toISOString(), answeredBy: session.username });
+  }
 
   // Why not: say exactly, so the page can move the card to the right tab.
   const [row] = await db

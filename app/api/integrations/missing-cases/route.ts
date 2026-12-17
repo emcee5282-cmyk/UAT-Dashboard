@@ -3,11 +3,14 @@
 //   POST /api/integrations/missing-cases
 //   Authorization: Bearer <MISSING_API_KEY>
 //   Content-Type: application/json
-//   { "leader": "JAVED", "shopName": "FADE014", "reference": "7777777",
+//   { "leader": "JAVED", "brand": "M1", "shopName": "FADE014", "reference": "7777777",
 //     "amount": 1000, "link": "https://…/slip.jpg",
 //     "method": "cashout" | "sendmoney", "type": "missing" | "video",
 //     "walletType": "nagad" | "bkash" | "rocket" | "upay" }   (required, any letter case)
 //
+// brand (required since migration 0071, max 20) is stored and echoed in the
+// response webhook (app/lib/services/missingWebhookService.ts) — never shown
+// in the app.
 // Also accepts an array of up to 100 such objects (one result per item).
 // The 2-hour timer starts at the moment the case is stored. A Reference is
 // unique per type (migration 0069): the same reference may come once as
@@ -39,7 +42,7 @@ function checkAuth(request: Request): NextResponse | null {
   return null;
 }
 
-type Parsed = { leader: string; shopName: string; reference: string; amount: number; link: string; method: MissingMethod; kind: MissingKind; walletType: MissingWalletType };
+type Parsed = { leader: string; brand: string; shopName: string; reference: string; amount: number; link: string; method: MissingMethod; kind: MissingKind; walletType: MissingWalletType };
 type Fail = { error: string; field: string };
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
@@ -54,6 +57,9 @@ function parseItem(raw: unknown): Parsed | Fail {
 
   const leader = str(pick(o, 'leader', 'Leader'));
   if (!leader) return { error: 'leader is required', field: 'leader' };
+
+  const brand = str(pick(o, 'brand', 'Brand'));
+  if (!brand || brand.length > 20) return { error: 'brand is required (max 20 characters)', field: 'brand' };
 
   const shopName = str(pick(o, 'shopName', 'shop_name', 'Shop Name'));
   if (!shopName || shopName.length > 120) return { error: 'shopName is required (max 120 characters)', field: 'shopName' };
@@ -85,7 +91,7 @@ function parseItem(raw: unknown): Parsed | Fail {
   const walletType = parseMissingWalletType(str(pick(o, 'walletType', 'wallet_type', 'Wallet Type', 'wallet', 'Wallet')));
   if (!walletType) return { error: 'walletType must be "nagad", "bkash", "rocket" or "upay"', field: 'walletType' };
 
-  return { leader, shopName, reference, amount, link, method, kind, walletType };
+  return { leader, brand, shopName, reference, amount, link, method, kind, walletType };
 }
 
 type Result = { reference: string; status: 'created' | 'duplicate'; id: number } | ({ reference: string; status: 'rejected' } & Fail);
@@ -133,6 +139,7 @@ export async function POST(request: Request) {
       .insert(missingCases)
       .values({
         leaderId: lid,
+        brand: p.brand,
         shopName: p.shopName,
         reference: p.reference,
         amount: p.amount.toFixed(2),

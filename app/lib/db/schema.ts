@@ -1635,6 +1635,14 @@ export const missingCases = pgTable(
     windowMs: integer('window_ms'), // NULL = old case, 2 h
     pausedMs: bigint('paused_ms', { mode: 'number' }).notNull().default(0),
     pausedSince: timestamp('paused_since', { withTimezone: true }), // set while its wallet is under maintenance
+    // Migration 0071 — brand from the sender API (echoed in the webhook,
+    // never shown in the app; NULL on older cases) + response webhook
+    // delivery state (app/lib/services/missingWebhookService.ts).
+    brand: text('brand'),
+    webhookSentAt: timestamp('webhook_sent_at', { withTimezone: true }),
+    webhookAttempts: integer('webhook_attempts').notNull().default(0),
+    webhookClaimedAt: timestamp('webhook_claimed_at', { withTimezone: true }),
+    webhookLastError: text('webhook_last_error'),
   },
   (t) => [uniqueIndex('missing_cases_reference_kind_uq').on(t.reference, t.kind), index('missing_cases_leader_id_idx').on(t.leaderId, t.id)]
 );
