@@ -23,7 +23,6 @@ import BulkEditModal, { type BulkEditUpdates } from '@/app/components/BulkEditMo
 import { deleteJson, deleteRowsOneByOne } from '@/app/lib/bulkDelete';
 import ConfirmDeleteModal from '@/app/components/ConfirmDeleteModal';
 import { classifyFetchError, type ClassifiedError } from '@/app/lib/errors';
-import { extractSendMoneyShopName } from '@/app/lib/realShopName';
 import { getPreference, setPreference } from '@/app/lib/preferences';
 import { SETTLEMENT_BRAND_OPTIONS } from '@/app/lib/topupOptions';
 import { fmtAbbrev, exportNum } from '@/app/lib/format';
@@ -1759,9 +1758,6 @@ export default function SendMoneyOpeningPage() {
         brandOptions={[...SETTLEMENT_BRAND_OPTIONS, 'SH']}
         walletOptions={[]}
         agentRoster={roster ?? EMPTY_STRINGS}
-        allowEstimateMode
-        estimateApiBasePath="/api/sendmoney/opening"
-        estimateExtractShopName={extractSendMoneyShopName}
         onImported={fetchData}
       />
 

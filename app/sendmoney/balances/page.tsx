@@ -659,6 +659,9 @@ export default function SendMoneyAgentBalance() {
   // Accounts <-> DP / WD): both skip their open/close animation so the swap
   // looks like one dialog. Reset on a normal open (Upload button) or close.
   const [uploadSwapping, setUploadSwapping] = useState(false);
+  // "Estimate Opening Balance" ticked in the upload dialog (moved here from
+  // the Opening page) — swaps to the Opening estimate wizard.
+  const [estimateOpeningOpen, setEstimateOpeningOpen] = useState(false);
 
   const [walletStatusFilter, setWalletStatusFilter] = useState<Record<string, boolean>>(
     () => Object.fromEntries(SENDMONEY_WALLET_STATUS_OPTIONS.map((status) => [status, true]))
@@ -1517,6 +1520,26 @@ export default function SendMoneyAgentBalance() {
         onImported={refreshData}
         preselectKind={balanceLimitPreselected}
         onPickTxnKind={(kind) => { setUploadSwapping(true); setBalanceLimitModalOpen(false); setTxnUploadKind(kind); }}
+        onTickEstimate={() => { setUploadSwapping(true); setBalanceLimitModalOpen(false); setEstimateOpeningOpen(true); }}
+      />
+
+      <BulkImportModal
+        isOpen={estimateOpeningOpen}
+        onClose={() => { setUploadSwapping(false); setEstimateOpeningOpen(false); }}
+        instant={uploadSwapping}
+        moduleLabel="Opening Balance"
+        templateModule="openingSendMoney"
+        moduleKind="opening"
+        accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
+        dataProduct="sendmoney"
+        brandOptions={[]}
+        walletOptions={[]}
+        agentRoster={[]}
+        allowEstimateMode
+        estimateApiBasePath="/api/sendmoney/opening"
+        estimateExtractShopName={extractSendMoneyShopName}
+        onImported={refreshData}
+        onUntickEstimate={() => { setUploadSwapping(true); setEstimateOpeningOpen(false); setBalanceLimitPreselected(null); setBalanceLimitModalOpen(true); }}
       />
 
       <BulkImportModal

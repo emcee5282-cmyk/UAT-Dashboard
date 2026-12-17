@@ -23,7 +23,6 @@ import BulkEditModal, { type BulkEditUpdates } from '../components/BulkEditModal
 import { deleteJson, deleteRowsOneByOne } from '@/app/lib/bulkDelete';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 import { classifyFetchError, type ClassifiedError } from '../lib/errors';
-import { extractRealShopName } from '../lib/realShopName';
 import { isLoggedIn } from '../lib/balanceEngine';
 import { getPreference, setPreference } from '../lib/preferences';
 import { SETTLEMENT_BRAND_OPTIONS } from '../lib/topupOptions';
@@ -1850,9 +1849,6 @@ export default function Summary() {
         brandOptions={SETTLEMENT_BRAND_OPTIONS}
         walletOptions={[]}
         agentRoster={roster ?? EMPTY_STRINGS}
-        allowEstimateMode
-        estimateApiBasePath="/api/opening"
-        estimateExtractShopName={extractRealShopName}
         onImported={fetchData}
       />
 

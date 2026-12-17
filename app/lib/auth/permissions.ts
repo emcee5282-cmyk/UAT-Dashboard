@@ -262,8 +262,8 @@ export const API_RULES: ApiRule[] = [
   { prefix: '/api/opening/estimated-balance', read: [v('balance')] },
   { prefix: '/api/sendmoney/opening/estimated-balance', read: [v('balance')] },
   // Uploads / imports
-  { prefix: '/api/opening/upload-estimated-balance', read: [act('opening', 'upload')], write: [act('opening', 'upload')] },
-  { prefix: '/api/sendmoney/opening/upload-estimated-balance', read: [act('opening', 'upload')], write: [act('opening', 'upload')] },
+  { prefix: '/api/opening/upload-estimated-balance', read: [act('balance', 'upload')], write: [act('balance', 'upload')] },
+  { prefix: '/api/sendmoney/opening/upload-estimated-balance', read: [act('balance', 'upload')], write: [act('balance', 'upload')] },
   { prefix: '/api/v2/import/opening', read: [act('opening', 'upload')], write: [act('opening', 'upload')] },
   { prefix: '/api/v2/import/settlement', read: [act('settlement', 'upload')], write: [act('settlement', 'upload')] },
   { prefix: '/api/v2/import/topup', read: [act('topup', 'upload')], write: [act('topup', 'upload')] },

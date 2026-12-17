@@ -18,6 +18,8 @@ import TableLoadingSpinner from '../components/TableLoadingSpinner';
 import FilterDropdown from '../components/FilterDropdown';
 import ColumnsDropdown from '../components/ColumnsDropdown';
 import BalanceLimitUploadModal from '../components/BalanceLimitUploadModal';
+import BulkImportModal from '../components/BulkImportModal';
+import { extractRealShopName } from '../lib/realShopName';
 import { classifyFetchError, type ClassifiedError, assertAllOk } from '../lib/errors';
 import { fmt, fmtAbbrev, exportNum } from '@/app/lib/format';
 import { getPreference, setPreference } from '../lib/preferences';
@@ -725,6 +727,11 @@ export default function AgentBalance() {
   // the modal's client-side preview can flag an unmatched shop before the
   // real upload without a second fetch.
   const [balanceLimitModalOpen, setBalanceLimitModalOpen] = useState(false);
+  // "Estimate Opening Balance" ticked in the upload dialog (moved here from
+  // the Opening page) — swaps to the Opening estimate wizard. uploadSwapping
+  // skips both dialogs' open/close animation so the swap looks like one dialog.
+  const [estimateOpeningOpen, setEstimateOpeningOpen] = useState(false);
+  const [uploadSwapping, setUploadSwapping] = useState(false);
 
   const [walletStatusFilter, setWalletStatusFilter] = useState<Record<string, boolean>>(
     () => Object.fromEntries(WALLET_STATUS_OPTIONS.map((status) => [status, true]))
@@ -1316,7 +1323,7 @@ export default function AgentBalance() {
                 <div className="ml-[10px] flex shrink-0 items-center gap-[10px]">
                   {canUpload && (
                     <div className="relative">
-                      <button type="button" ref={uploadButtonRef} onClick={() => setBalanceLimitModalOpen(true)} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
+                      <button type="button" ref={uploadButtonRef} onClick={() => { setUploadSwapping(false); setBalanceLimitModalOpen(true); }} aria-label="Upload Balance Limit" {...uploadTooltip.handlers} className={ICON_BUTTON}>
                         <Upload size={13} />
                         <span className="hidden xl:inline">Upload</span>
                       </button>
@@ -1593,11 +1600,31 @@ export default function AgentBalance() {
 
       <BalanceLimitUploadModal
         isOpen={balanceLimitModalOpen}
-        onClose={() => setBalanceLimitModalOpen(false)}
+        onClose={() => { setUploadSwapping(false); setBalanceLimitModalOpen(false); }}
+        instant={uploadSwapping}
         product="cashout"
         agentRoster={roster ?? EMPTY_ROSTER}
         accentButtonClassName="bg-indigo-600 hover:bg-indigo-700"
         onImported={refreshData}
+        onTickEstimate={() => { setUploadSwapping(true); setBalanceLimitModalOpen(false); setEstimateOpeningOpen(true); }}
+      />
+
+      <BulkImportModal
+        isOpen={estimateOpeningOpen}
+        onClose={() => { setUploadSwapping(false); setEstimateOpeningOpen(false); }}
+        instant={uploadSwapping}
+        moduleLabel="Opening Balance"
+        templateModule="openingCashout"
+        moduleKind="opening"
+        accentButtonClassName="bg-indigo-600 hover:bg-indigo-700"
+        brandOptions={[]}
+        walletOptions={[]}
+        agentRoster={[]}
+        allowEstimateMode
+        estimateApiBasePath="/api/opening"
+        estimateExtractShopName={extractRealShopName}
+        onImported={refreshData}
+        onUntickEstimate={() => { setUploadSwapping(true); setEstimateOpeningOpen(false); setBalanceLimitModalOpen(true); }}
       />
     </div>
   );

@@ -98,6 +98,10 @@ type BalanceLimitUploadModalProps = {
   // swaps between this and the DP/WD wizard, so the swap looks like one
   // dialog changing content.
   instant?: boolean;
+  // Shows the "Estimate Opening Balance" checkbox (moved here from the
+  // Opening page). Ticking it calls this so the page swaps to the Opening
+  // estimate wizard (BulkImportModal, opened already ticked).
+  onTickEstimate?: () => void;
 };
 
 export default function BalanceLimitUploadModal({
@@ -111,6 +115,7 @@ export default function BalanceLimitUploadModal({
   onPickTxnKind,
   preselectKind = null,
   instant = false,
+  onTickEstimate,
 }: BalanceLimitUploadModalProps) {
   const showKindPicker = onPickTxnKind !== undefined;
   const [pickedKind, setPickedKind] = useState<WizardKind | null>(preselectKind);
@@ -468,6 +473,22 @@ export default function BalanceLimitUploadModal({
         <div key={step} className="dt-step-fade-in min-h-0 flex-1 overflow-y-auto border-t border-border px-6 py-4">
           {step === 'upload' && (
             <>
+              {onTickEstimate && (
+                <label className="mb-2.5 flex cursor-pointer items-start gap-3 rounded-[14px] border border-border bg-muted/20 p-3.5 transition-colors hover:border-muted-foreground/40">
+                  <input
+                    type="checkbox"
+                    checked={false}
+                    onChange={(event) => { if (event.target.checked) onTickEstimate(); }}
+                    className="mt-0.5 h-[18px] w-[18px] shrink-0 rounded-[5px] border-border accent-[color:var(--ui-accent)]"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-bold text-foreground">Estimate Opening Balance</p>
+                    <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                      Upload the Deposit or Payout transaction export — the transactions are added up per wallet to generate the next day&apos;s Opening Balance.
+                    </p>
+                  </div>
+                </label>
+              )}
               {showKindPicker && (
                 <BalanceUploadKindPicker
                   value={pickedKind}

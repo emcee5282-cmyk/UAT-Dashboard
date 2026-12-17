@@ -369,6 +369,11 @@ type BulkImportModalProps = {
   // balanceTotals only — "Balance Limit" or "Manage Accounts" picked; the
   // page swaps back to BalanceLimitUploadModal with that choice selected.
   onPickBalanceLimit?: (kind: 'balancelimit' | 'accounts') => void;
+  // Opening estimate opened from a Balance page's upload dialog (the
+  // "Estimate Opening Balance" checkbox lives there now, not on Opening):
+  // opens already ticked; unticking calls this so the page swaps back to
+  // BalanceLimitUploadModal.
+  onUntickEstimate?: () => void;
   // Open/close without the pop-in / fade-out — set by the page while it
   // swaps between this and BalanceLimitUploadModal, so the swap looks like
   // one dialog changing content.
@@ -397,9 +402,11 @@ export default function BulkImportModal({
   estimateVariant = 'opening',
   initialEstimateKind,
   onPickBalanceLimit,
+  onUntickEstimate,
   instant = false,
 }: BulkImportModalProps) {
   const isBalanceTotals = estimateVariant === 'balanceTotals';
+  const estimateFromBalance = !isBalanceTotals && onUntickEstimate !== undefined;
   // Opening's own route pair vs the balance-totals single endpoint.
   const estimateShopsUrl = isBalanceTotals ? `${estimateApiBasePath}` : `${estimateApiBasePath}/upload-estimated-balance`;
   const estimateLastImportUrl = isBalanceTotals ? `${estimateApiBasePath}` : `${estimateApiBasePath}/estimated-balance`;
@@ -572,11 +579,11 @@ export default function BulkImportModal({
   // Balance totals: Estimate Mode is the whole wizard (no checkbox), opened
   // with the DP/WD choice the page's picker already made.
   useEffect(() => {
-    if (!isOpen || !isBalanceTotals) return;
+    if (!isOpen || !(isBalanceTotals || estimateFromBalance)) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- seeds the wizard's mode/kind each time it opens (same reset-on-open pattern as the scan effect below)
     setEstimateMode(true);
-    setEstimateKind(initialEstimateKind ?? null);
-  }, [isOpen, isBalanceTotals, initialEstimateKind]);
+    setEstimateKind(isBalanceTotals ? initialEstimateKind ?? null : null);
+  }, [isOpen, isBalanceTotals, estimateFromBalance, initialEstimateKind]);
 
   // Balance totals keep a Last Import per kind — show the chosen kind's.
   const shownLastImport = isBalanceTotals ? (estimateKind ? balanceLastImports[estimateKind] : null) : lastImport;
@@ -866,7 +873,7 @@ export default function BulkImportModal({
     }
     // Balance totals is Estimate Mode only — "Import Another File" stays on
     // it (kind cleared so the user picks again).
-    setEstimateMode(isBalanceTotals);
+    setEstimateMode(isBalanceTotals || estimateFromBalance);
     setEstimateKind(null);
     setEstimateShopCount(0);
     setEstimateCountByDate({});
@@ -887,7 +894,7 @@ export default function BulkImportModal({
       clearInterval(estimateProgressTimerRef.current);
       estimateProgressTimerRef.current = null;
     }
-  }, [isBalanceTotals]);
+  }, [isBalanceTotals, estimateFromBalance]);
 
   const requestClose = useCallback(() => {
     cancelImportRef.current();
@@ -1669,7 +1676,7 @@ export default function BulkImportModal({
         // Send Money Balance upload (DP/WD): same indigo as the Balance Limit /
         // Manage Accounts wizard it swaps with (BalanceLimitUploadModal), so
         // the one "What is this file?" dialog never changes color.
-        style={isBalanceTotals ? ({ '--product-accent': '#4f46e5', '--product-accent-soft': 'rgba(79, 70, 229, 0.08)' } as CSSProperties) : undefined}
+        style={isBalanceTotals || estimateFromBalance ? ({ '--product-accent': '#4f46e5', '--product-accent-soft': 'rgba(79, 70, 229, 0.08)' } as CSSProperties) : undefined}
       >
         <div className="flex items-start justify-between gap-3 p-6 pb-0">
           <div className="flex items-center gap-2.5">
@@ -1751,7 +1758,10 @@ export default function BulkImportModal({
                   <input
                     type="checkbox"
                     checked={estimateMode}
-                    onChange={(event) => { setEstimateMode(event.target.checked); setEstimateKind(null); setScanError(null); }}
+                    onChange={(event) => {
+                      if (!event.target.checked && onUntickEstimate) { onUntickEstimate(); return; }
+                      setEstimateMode(event.target.checked); setEstimateKind(null); setScanError(null);
+                    }}
                     className="mt-0.5 h-[18px] w-[18px] shrink-0 rounded-[5px] border-border accent-[color:var(--ui-accent)]"
                   />
                   <div className="min-w-0">
