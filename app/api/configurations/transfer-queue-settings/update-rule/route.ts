@@ -1,12 +1,7 @@
 import { NextResponse } from 'next/server';
-import { updateTransferQueueRule, VALID_OPERATORS, type Operator } from '@/app/lib/transferQueueSettings';
+import { VALID_OPERATORS, type Operator } from '@/app/lib/transferQueueSettings';
 import { updateTransferQueueRulePg } from '@/app/lib/services/transferQueueConfigService';
 import { authorizeApi } from '@/app/lib/auth/guard';
-
-// Same shared flag as the sibling GET route — see its own comment.
-function isPostgresSourceEnabled(): boolean {
-  return process.env.TRANSFER_QUEUE_CONFIG_SOURCE === 'postgres';
-}
 
 export async function POST(request: Request) {
   const auth = await authorizeApi(request);
@@ -40,25 +35,20 @@ export async function POST(request: Request) {
       }
     }
 
-    if (isPostgresSourceEnabled()) {
-      // Postgres rule ids were seeded in DEFAULT_RULES' exact flat order
-      // starting at 1 (scripts/migrate-data.ts's importTransferQueueRules())
-      // — confirmed live against all 46 rows before relying on it, id ===
-      // index + 1 holds universally, so this index (the same one Sheets
-      // mode has always used, unchanged on the client) maps directly, no
-      // separate lookup table needed.
-      const id = index + 1;
-      const { updatedBy, updatedAt } = await updateTransferQueueRulePg(id, {
-        operator,
-        value1,
-        value2: operator === 'Between' ? value2 : null,
-        queueResult,
-        enabled,
-      });
-      return NextResponse.json({ ok: true, updatedBy, updatedAt }, { headers: { 'Cache-Control': 'no-store' } });
-    }
-
-    const { updatedBy, updatedAt } = await updateTransferQueueRule(index, operator, value1, operator === 'Between' ? value2 : null, queueResult, enabled);
+    // Postgres rule ids were seeded in DEFAULT_RULES' exact flat order
+    // starting at 1 (scripts/migrate-data.ts's importTransferQueueRules())
+    // — confirmed live against all 46 rows before relying on it, id ===
+    // index + 1 holds universally, so this index (the one the
+    // Settings page sends) maps directly, no
+    // separate lookup table needed.
+    const id = index + 1;
+    const { updatedBy, updatedAt } = await updateTransferQueueRulePg(id, {
+      operator,
+      value1,
+      value2: operator === 'Between' ? value2 : null,
+      queueResult,
+      enabled,
+    });
     return NextResponse.json({ ok: true, updatedBy, updatedAt }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Error updating Transfer Queue rule';

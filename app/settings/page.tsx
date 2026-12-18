@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { SlidersHorizontal, Check, X, Loader2 } from 'lucide-react';
+import { SlidersHorizontal, Check, Loader2 } from 'lucide-react';
 import SettlementHeader from '../components/SettlementHeader';
 import ConnectionErrorState from '../components/ConnectionErrorState';
 import { classifyFetchError, type ClassifiedError, assertAllOk } from '../lib/errors';
@@ -9,6 +9,7 @@ import DiscrepancyTgTab from './DiscrepancyTgTab';
 import UnreconciledTgTab from './UnreconciledTgTab';
 import AgentAppTab from './AgentAppTab';
 import MissingTimerSection from './MissingTimerSection';
+import EditBar from './EditBar';
 import { useCan } from '../lib/auth/useSession';
 
 // Same pill/badge tab switcher style as Daily Transaction Entry's own
@@ -65,8 +66,6 @@ type BundleField = {
   updatedAt: string;
 };
 
-type TransferQueueMode = 'production' | 'configuration';
-type MetaConfig = { mode: TransferQueueMode; version: number; updatedBy: string; updatedAt: string };
 
 const OPERATORS: Operator[] = ['Greater Than', 'Greater Than or Equal', 'Less Than', 'Less Than or Equal', 'Between', 'Equal'];
 
@@ -80,22 +79,22 @@ const SECTION_META: Record<RuleSection, { emoji: string; title: string; descript
   cashout_sh_day: {
     emoji: '☀️',
     title: 'Day Configuration',
-    description: 'SH — one shared configuration applied to every Cashout shop on the Day schedule. Draft only — not yet applied to the live Transfer Queue.',
+    description: '',
   },
   cashout_sh_early_extended: {
     emoji: '🌅',
     title: 'Early Extended Configuration',
-    description: 'SH — one shared configuration applied to every Cashout shop on the Early Extended schedule. Draft only — not yet applied to the live Transfer Queue.',
+    description: '',
   },
   cashout_sh_extended: {
     emoji: '🌇',
     title: 'Extended Configuration',
-    description: 'SH — one shared configuration applied to every Cashout shop on the Extended schedule. Draft only — not yet applied to the live Transfer Queue.',
+    description: '',
   },
   cashout_sh_247: {
     emoji: '🌙',
     title: '24/7 Configuration',
-    description: 'SH — one shared configuration applied to every Cashout shop on the 24/7 schedule. Draft only — not yet applied to the live Transfer Queue.',
+    description: '',
   },
   // Real, live sections — no longer rendered, kept only for type
   // completeness (same reasoning as the Cashout ones above).
@@ -104,12 +103,12 @@ const SECTION_META: Record<RuleSection, { emoji: string; title: string; descript
   sendmoney_sh_247: {
     emoji: '🌙',
     title: '24/7',
-    description: 'SH — one shared configuration applied to every SH Send Money account on the 24/7 schedule. Bundle rows use the linked Cashout account\'s balance. Draft only — not yet applied to the live Transfer Queue.',
+    description: '',
   },
   sendmoney_sh_day: {
     emoji: '☀️',
     title: 'Day',
-    description: 'SH — one shared configuration applied to every SH Send Money account on the Day schedule. Bundle rows use the linked Cashout account\'s balance. Draft only — not yet applied to the live Transfer Queue.',
+    description: '',
   },
 };
 
@@ -133,306 +132,266 @@ function rowIsDirty(saved: RuleRow, draft: RuleRow): boolean {
 
 const INPUT_CLASS = 'h-8 w-full rounded-md border border-border bg-white px-2 text-[12px] text-foreground outline-none focus:border-[var(--ui-accent)] dark:bg-[#0A0C11]';
 
-function RuleSectionCard({
-  section,
-  rules,
-  drafts,
-  saving,
-  onChangeRow,
-  onSave,
-  onCancel,
-  excludeMetric,
-}: {
+// Every card (Day, Early Extended, Extended, 24/7, Bundle DP Only, …) has its
+// OWN Edit: its toggles and Cancel/Save only show while that card is being
+// edited, and Save stores every change inside that card at once.
+type CardKey = RuleSection | 'bundle_dp' | 'bundle_wd' | 'bundle_config';
+
+const BUNDLE_METRIC = 'Cashout Account Balance';
+const isSendMoneySection = (s: RuleSection) => s === 'sendmoney_sh_247' || s === 'sendmoney_sh_day';
+
+// Rule rows a card owns — decided from the SAVED rows, so editing a row's
+// operator in a draft can never move it to another card mid-edit.
+function cardRuleIndices(key: CardKey, rules: RuleRow[]): number[] {
+  if (key === 'bundle_config') return [];
+  return rules
+    .map((_, i) => i)
+    .filter((i) => {
+      const r = rules[i];
+      if (key === 'bundle_dp' || key === 'bundle_wd') {
+        return isSendMoneySection(r.section) && r.metric === BUNDLE_METRIC && r.operator === (key === 'bundle_dp' ? 'Less Than' : 'Greater Than');
+      }
+      if (r.section !== key) return false;
+      return !(isSendMoneySection(r.section) && r.metric === BUNDLE_METRIC);
+    });
+}
+
+// Same checks the update-rule route makes, run before Save so a bad value
+// is shown on the card instead of failing on the server. Only changed,
+// enabled rows are checked (an Off rule may hold a placeholder).
+function cardValidationError(indices: number[], drafts: RuleRow[], rules: RuleRow[]): string | null {
+  for (const i of indices) {
+    const d = drafts[i];
+    if (!d.enabled || !rowIsDirty(rules[i], d)) continue;
+    if (!Number.isFinite(d.value1)) return `${d.metric}: enter a number.`;
+    if (!d.queueResult.trim()) return `${d.metric}: Queue result is required.`;
+    if (d.operator === 'Between' && (d.value2 === null || !Number.isFinite(d.value2) || d.value2 <= d.value1)) {
+      return `${d.metric}: the second value must be greater than the first.`;
+    }
+  }
+  return null;
+}
+
+type CardEdit = {
+  editing: boolean;
+  saving: boolean;
+  canSave: boolean;
+  err: string | null;
+  onEdit: () => void;
+  onCancel: () => void;
+  onSave: () => void;
+};
+
+// Rule on/off switch — only rendered while its card is in Edit mode. Sized
+// to sit on the same line as the h-8 inputs.
+function RuleSwitch({ on, onToggle, label }: { on: boolean; onToggle: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      title={on ? 'On — click to turn off' : 'Off — click to turn on'}
+      onClick={onToggle}
+      className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease hover:brightness-95 ${on ? 'bg-[#5B5CEB]' : 'bg-[#D1D5DB] dark:bg-[#3a3a3d]'}`}
+    >
+      <span
+        className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-200 ease ${on ? 'translate-x-5' : 'translate-x-0'}`}
+      />
+    </button>
+  );
+}
+
+function OnOffPill({ on }: { on: boolean }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+        on
+          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
+          : 'border-border bg-muted/40 text-muted-foreground'
+      }`}
+    >
+      {on ? 'On' : 'Off'}
+    </span>
+  );
+}
+
+// Right-end slot of a rule line: the switch while editing, otherwise an
+// "Off" tag for a rule that's off. Fixed width so every line's fields stay
+// aligned whether or not it shows anything.
+function ToggleSlot({ editing, on, onToggle, label }: { editing: boolean; on: boolean; onToggle: () => void; label: string }) {
+  return (
+    <div className="flex w-11 shrink-0 justify-end">
+      {editing ? <RuleSwitch on={on} onToggle={onToggle} label={label} /> : !on && <OnOffPill on={false} />}
+    </div>
+  );
+}
+
+function CardShell({ emoji, title, description, edit, children }: { emoji: string; title: string; description?: string; edit: CardEdit; children: React.ReactNode }) {
+  return (
+    <div
+      className={`mb-6 rounded-xl border bg-white p-5 transition-colors dark:bg-[#12151D] ${
+        edit.editing ? 'border-[#C7D2FE] ring-1 ring-[#C7D2FE] dark:border-[#3A3F6B] dark:ring-[#3A3F6B]' : 'border-border'
+      }`}
+    >
+      <div className={`${description ? 'mb-1' : 'mb-4'} flex flex-wrap items-center justify-between gap-3`}>
+        <div className="flex items-center gap-2 text-[15px] font-semibold text-foreground">
+          <span>{emoji}</span> {title}
+        </div>
+        <EditBar {...edit} />
+      </div>
+      {description && <p className="mb-4 text-[12px] text-muted-foreground">{description}</p>}
+      {children}
+    </div>
+  );
+}
+
+// One rule line: metric | operator | value (| and | value2) | queue result | toggle.
+function RuleLine({ index, d, saved, editing, metricSpan, onChangeRow }: {
+  index: number;
+  d: RuleRow;
+  saved: RuleRow;
+  editing: boolean;
+  metricSpan: 'col-span-2' | 'col-span-3';
+  onChangeRow: (index: number, patch: Partial<RuleRow>) => void;
+}) {
+  const isBetween = d.operator === 'Between';
+  const locked = !editing || !d.enabled;
+  const lockClass = editing ? 'disabled:cursor-not-allowed' : 'disabled:cursor-default';
+  const restSpan = metricSpan === 'col-span-3' ? (isBetween ? 'col-span-1' : 'col-span-4') : isBetween ? 'col-span-2' : 'col-span-5';
+  return (
+    <div className="rounded-lg border border-border p-3">
+      <div className="flex items-center gap-3">
+        <div className={`grid min-w-0 flex-1 grid-cols-12 items-center gap-2 transition-opacity duration-150 ease-out ${d.enabled ? '' : 'opacity-50'}`}>
+          <div className={`${metricSpan} text-[12px] font-medium text-foreground`}>{d.metric}</div>
+          <select
+            value={d.operator}
+            onChange={(e) => onChangeRow(index, { operator: e.target.value as Operator })}
+            disabled={locked}
+            className={`${INPUT_CLASS} col-span-3 ${lockClass}`}
+          >
+            {OPERATORS.map((op) => <option key={op} value={op}>{op}</option>)}
+          </select>
+          <input
+            type="number"
+            value={d.value1}
+            onChange={(e) => onChangeRow(index, { value1: Number(e.target.value) })}
+            disabled={locked}
+            className={`${INPUT_CLASS} col-span-2 tabular-nums ${lockClass}`}
+          />
+          {isBetween && (
+            <>
+              <span className="col-span-1 text-center text-[11px] text-muted-foreground">and</span>
+              <input
+                type="number"
+                value={d.value2 ?? 0}
+                onChange={(e) => onChangeRow(index, { value2: Number(e.target.value) })}
+                disabled={locked}
+                className={`${INPUT_CLASS} col-span-2 tabular-nums ${lockClass}`}
+              />
+            </>
+          )}
+          <input
+            type="text"
+            value={d.queueResult}
+            onChange={(e) => onChangeRow(index, { queueResult: e.target.value })}
+            placeholder="Queue result…"
+            title={d.queueResult}
+            disabled={locked}
+            className={`${INPUT_CLASS} ${restSpan} ${lockClass}`}
+          />
+        </div>
+        <ToggleSlot editing={editing} on={d.enabled} onToggle={() => onChangeRow(index, { enabled: !d.enabled })} label={`${d.metric} on/off`} />
+      </div>
+      {/* Per-row so it's clear exactly which rule was last touched. */}
+      <p className="mt-2 text-[10px] text-muted-foreground">
+        {saved.updatedAt ? `Last updated ${formatTimestamp(saved.updatedAt)} by ${saved.updatedBy}` : 'Never updated'}
+      </p>
+    </div>
+  );
+}
+
+function RuleSectionCard({ section, rules, drafts, edit, onChangeRow }: {
   section: RuleSection;
   rules: RuleRow[];
   drafts: RuleRow[];
-  saving: boolean;
+  edit: CardEdit;
   onChangeRow: (index: number, patch: Partial<RuleRow>) => void;
-  onSave: (section: RuleSection) => void;
-  onCancel: (section: RuleSection) => void;
-  // Send Money's Bundle rows (metric "Cashout Account Balance") are pulled
-  // out into their own BundleTypeCard below (per explicit instruction — a
-  // dedicated Bundle DP Only / Bundle WD Only container instead of mixed
-  // in with the Day/24-7 Solo rows) — this keeps them out of the generic
-  // per-section rendering here without needing a second RuleSection value.
-  excludeMetric?: string;
 }) {
   const meta = SECTION_META[section];
-  const indices = drafts.map((_, i) => i).filter((i) => drafts[i].section === section && drafts[i].metric !== excludeMetric);
-  const hasChanges = indices.some((i) => rowIsDirty(rules[i], drafts[i]));
-
   return (
-    <div className="mb-6 rounded-xl border border-border bg-white p-5 dark:bg-[#12151D]">
-      <div className="mb-1 flex items-center gap-2 text-[15px] font-semibold text-foreground">
-        <span>{meta.emoji}</span> {meta.title}
-      </div>
-      <p className="mb-4 text-[12px] text-muted-foreground">{meta.description}</p>
-
+    <CardShell emoji={meta.emoji} title={meta.title} description={meta.description || undefined} edit={edit}>
       <div className="space-y-2.5">
-        {indices.map((i) => {
-          const d = drafts[i];
-          const saved = rules[i];
-          const isBetween = d.operator === 'Between';
-          return (
-            <div key={i} className="overflow-hidden rounded-lg border border-border p-3">
-              <div className="mb-3 flex flex-wrap items-center justify-end gap-2.5 pr-1">
-                <button
-                  type="button"
-                  onClick={() => onChangeRow(i, { enabled: !d.enabled })}
-                  className={`relative h-[30px] w-[52px] shrink-0 cursor-pointer rounded-full border transition-colors duration-200 ease hover:brightness-95 ${d.enabled ? 'border-[#5B5CEB] bg-[#5B5CEB]' : 'border-[#D1D5DB] bg-[#E5E7EB] dark:border-[#4a4a4d] dark:bg-[#3a3a3d]'}`}
-                >
-                  {/* Base position is an explicit left-[3px], never `auto` —
-                      translate is only the incremental shift (22px = track
-                      52 − thumb 24 − 3px inset on each side), so the thumb's
-                      final position is provably always inside the track
-                      regardless of the button's own layout context (the
-                      previous `auto`-based left let the browser's static
-                      positioning push the thumb outside the track). */}
-                  <span
-                    className={`absolute left-[3px] top-[3px] h-6 w-6 rounded-full bg-white transition-transform duration-200 ease ${d.enabled ? 'translate-x-[22px] shadow-[0_2px_6px_rgba(0,0,0,0.15)]' : 'translate-x-0'}`}
-                  />
-                </button>
-              </div>
-              <div className={`grid grid-cols-12 items-center gap-2 transition-opacity duration-150 ease-out ${d.enabled ? '' : 'opacity-50'}`}>
-                <div className="col-span-2 text-[12px] font-medium text-foreground">{d.metric}</div>
-                <select
-                  value={d.operator}
-                  onChange={(e) => onChangeRow(i, { operator: e.target.value as Operator })}
-                  disabled={!d.enabled}
-                  className={`${INPUT_CLASS} col-span-3 disabled:cursor-not-allowed`}
-                >
-                  {OPERATORS.map((op) => <option key={op} value={op}>{op}</option>)}
-                </select>
-                <input
-                  type="number"
-                  value={d.value1}
-                  onChange={(e) => onChangeRow(i, { value1: Number(e.target.value) })}
-                  disabled={!d.enabled}
-                  className={`${INPUT_CLASS} col-span-2 tabular-nums disabled:cursor-not-allowed`}
-                />
-                {isBetween && (
-                  <>
-                    <span className="col-span-1 text-center text-[11px] text-muted-foreground">and</span>
-                    <input
-                      type="number"
-                      value={d.value2 ?? 0}
-                      onChange={(e) => onChangeRow(i, { value2: Number(e.target.value) })}
-                      disabled={!d.enabled}
-                      className={`${INPUT_CLASS} col-span-2 tabular-nums disabled:cursor-not-allowed`}
-                    />
-                  </>
-                )}
-                <input
-                  type="text"
-                  value={d.queueResult}
-                  onChange={(e) => onChangeRow(i, { queueResult: e.target.value })}
-                  placeholder="Queue result…"
-                  disabled={!d.enabled}
-                  className={`${INPUT_CLASS} ${isBetween ? 'col-span-2' : 'col-span-5'} disabled:cursor-not-allowed`}
-                />
-              </div>
-              {/* Per-row (not just per-section) so it's clear exactly which
-                  rule was last touched, per explicit instruction. */}
-              <p className="mt-2 text-[10px] text-muted-foreground">
-                {saved.updatedAt ? `Last updated ${formatTimestamp(saved.updatedAt)} by ${saved.updatedBy}` : 'Never updated'}
-              </p>
-            </div>
-          );
-        })}
+        {cardRuleIndices(section, rules).map((i) => (
+          <RuleLine key={i} index={i} d={drafts[i]} saved={rules[i]} editing={edit.editing} metricSpan="col-span-2" onChangeRow={onChangeRow} />
+        ))}
       </div>
-
-      <div className="mt-3 flex items-center justify-end">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onCancel(section)}
-            disabled={!hasChanges || saving}
-            className="flex h-8 items-center gap-1 rounded-[8px] border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-slate-500 transition-colors duration-150 ease-out hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF] dark:hover:border-rose-900/60 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
-          >
-            <X size={13} /> Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() => onSave(section)}
-            disabled={!hasChanges || saving}
-            className="flex h-8 items-center gap-1 rounded-[8px] bg-[#5B5CEB] px-2.5 text-[12px] font-semibold text-white transition-opacity duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {saving ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Save
-          </button>
-        </div>
-      </div>
-    </div>
+    </CardShell>
   );
 }
 
-// One row per schedule (24/7 + Day), each tagged with a schedule badge so
-// it's identifiable outside its schedule's own card — per explicit
-// instruction: a dedicated container per Bundle type (DP Only / WD Only)
-// instead of mixed in with each schedule's Solo rows. Matched by metric +
-// operator (Cashout Account Balance + Less Than = DP Only, + Greater Than
-// = WD Only) rather than a fixed array position, so it stays correct even
-// if a row's own position in DEFAULT_RULES ever shifts.
-const BUNDLE_SCHEDULE_SECTIONS: { section: RuleSection; scheduleLabel: string }[] = [
-  { section: 'sendmoney_sh_247', scheduleLabel: '24/7' },
-  { section: 'sendmoney_sh_day', scheduleLabel: 'Day' },
-];
-
-function BundleTypeCard({
-  title,
-  operator,
-  rules,
-  drafts,
-  savingRowIndex,
-  onChangeRow,
-  onSaveRow,
-  onCancelRow,
-}: {
+// Bundle DP Only / WD Only: one line per schedule (24/7 + Day), each with a
+// schedule badge so it's identifiable outside its schedule's own card.
+function BundleTypeCard({ cardKey, title, rules, drafts, edit, onChangeRow }: {
+  cardKey: 'bundle_dp' | 'bundle_wd';
   title: string;
-  operator: Operator;
   rules: RuleRow[];
   drafts: RuleRow[];
-  savingRowIndex: number | null;
+  edit: CardEdit;
   onChangeRow: (index: number, patch: Partial<RuleRow>) => void;
-  onSaveRow: (index: number) => void;
-  onCancelRow: (index: number) => void;
 }) {
+  const order: RuleSection[] = ['sendmoney_sh_247', 'sendmoney_sh_day'];
+  const indices = cardRuleIndices(cardKey, rules).sort((a, b) => order.indexOf(rules[a].section) - order.indexOf(rules[b].section));
   return (
-    <div className="mb-6 rounded-xl border border-border bg-white p-5 dark:bg-[#12151D]">
-      <div className="mb-1 flex items-center gap-2 text-[15px] font-semibold text-foreground">
-        <span>📦</span> {title}
-      </div>
-      <p className="mb-4 text-[12px] text-muted-foreground">SH Send Money — determined by the linked Cashout account's balance, not this account's own SDP/Discrepancy/Company Balance.</p>
-
+    <CardShell
+      emoji="📦"
+      title={title}
+      description="SH Send Money — determined by the linked Cashout account's balance, not this account's own SDP/Discrepancy/Company Balance."
+      edit={edit}
+    >
       <div className="space-y-2.5">
-        {BUNDLE_SCHEDULE_SECTIONS.map(({ section, scheduleLabel }) => {
-          const index = drafts.findIndex((r) => r.section === section && r.metric === 'Cashout Account Balance' && r.operator === operator);
-          if (index === -1) return null;
-          const d = drafts[index];
-          const saved = rules[index];
-          const saving = savingRowIndex === index;
-          const hasChanges = rowIsDirty(saved, d);
+        {indices.map((i) => {
+          const label = rules[i].section === 'sendmoney_sh_247' ? '24/7' : 'Day';
           return (
-            <div key={section} className="overflow-hidden rounded-lg border border-border p-3">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
-                {/* Schedule identifier — this is the "way to identify if it's
-                    Day or 24/7" once Bundle rows are pulled out of their own
-                    schedule's card. */}
-                <span className="inline-flex items-center rounded-full border border-[#5B5CEB]/30 bg-[#5B5CEB]/10 px-2.5 py-1 text-[11px] font-semibold text-[#5B5CEB] dark:border-[#5B5CEB]/40 dark:bg-[#5B5CEB]/15">
-                  {scheduleLabel === '24/7' ? '🌙' : '☀️'} {scheduleLabel}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onChangeRow(index, { enabled: !d.enabled })}
-                  className={`relative h-[30px] w-[52px] shrink-0 cursor-pointer rounded-full border transition-colors duration-200 ease hover:brightness-95 ${d.enabled ? 'border-[#5B5CEB] bg-[#5B5CEB]' : 'border-[#D1D5DB] bg-[#E5E7EB] dark:border-[#4a4a4d] dark:bg-[#3a3a3d]'}`}
-                >
-                  <span
-                    className={`absolute left-[3px] top-[3px] h-6 w-6 rounded-full bg-white transition-transform duration-200 ease ${d.enabled ? 'translate-x-[22px] shadow-[0_2px_6px_rgba(0,0,0,0.15)]' : 'translate-x-0'}`}
-                  />
-                </button>
-              </div>
-              <div className={`grid grid-cols-12 items-center gap-2 transition-opacity duration-150 ease-out ${d.enabled ? '' : 'opacity-50'}`}>
-                <div className="col-span-3 text-[12px] font-medium text-foreground">{d.metric}</div>
-                <select
-                  value={d.operator}
-                  onChange={(e) => onChangeRow(index, { operator: e.target.value as Operator })}
-                  disabled={!d.enabled}
-                  className={`${INPUT_CLASS} col-span-3 disabled:cursor-not-allowed`}
-                >
-                  {OPERATORS.map((op) => <option key={op} value={op}>{op}</option>)}
-                </select>
-                <input
-                  type="number"
-                  value={d.value1}
-                  onChange={(e) => onChangeRow(index, { value1: Number(e.target.value) })}
-                  disabled={!d.enabled}
-                  className={`${INPUT_CLASS} col-span-2 tabular-nums disabled:cursor-not-allowed`}
-                />
-                <input
-                  type="text"
-                  value={d.queueResult}
-                  onChange={(e) => onChangeRow(index, { queueResult: e.target.value })}
-                  placeholder="Queue result…"
-                  disabled={!d.enabled}
-                  className={`${INPUT_CLASS} col-span-4 disabled:cursor-not-allowed`}
-                />
-              </div>
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <p className="text-[10px] text-muted-foreground">
-                  {saved.updatedAt ? `Last updated ${formatTimestamp(saved.updatedAt)} by ${saved.updatedBy}` : 'Never updated'}
-                </p>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onCancelRow(index)}
-                    disabled={!hasChanges || saving}
-                    className="flex h-7 items-center gap-1 rounded-[8px] border border-[#E5E7EB] bg-white px-2 text-[11px] font-medium text-slate-500 transition-colors duration-150 ease-out hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF] dark:hover:border-rose-900/60 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
-                  >
-                    <X size={12} /> Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSaveRow(index)}
-                    disabled={!hasChanges || saving}
-                    className="flex h-7 items-center gap-1 rounded-[8px] bg-[#5B5CEB] px-2 text-[11px] font-semibold text-white transition-opacity duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    {saving ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />} Save
-                  </button>
-                </div>
-              </div>
+            <div key={i}>
+              <span className="mb-1.5 inline-flex items-center rounded-full border border-[#5B5CEB]/30 bg-[#5B5CEB]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#5B5CEB] dark:border-[#5B5CEB]/40 dark:bg-[#5B5CEB]/15">
+                {label === '24/7' ? '🌙' : '☀️'} {label}
+              </span>
+              <RuleLine index={i} d={drafts[i]} saved={rules[i]} editing={edit.editing} metricSpan="col-span-3" onChangeRow={onChangeRow} />
             </div>
           );
         })}
       </div>
-    </div>
+    </CardShell>
   );
 }
 
-function BundleSectionCard({
-  saved,
-  drafts,
-  saving,
-  onChangeField,
-  onSave,
-  onCancel,
-}: {
+function BundleSectionCard({ saved, drafts, edit, onChangeField }: {
   saved: BundleField[];
   drafts: BundleField[];
-  saving: boolean;
+  edit: CardEdit;
   onChangeField: (index: number, value: string) => void;
-  onSave: () => void;
-  onCancel: () => void;
 }) {
-  const hasChanges = drafts.some((d, i) => d.value !== saved[i]?.value);
-
   return (
-    <div className="mb-6 rounded-xl border border-border bg-white p-5 dark:bg-[#12151D]">
-      <div className="mb-1 flex items-center gap-2 text-[15px] font-semibold text-foreground">
-        <span>📦</span> Bundle Configuration
-      </div>
-      <p className="mb-4 text-[12px] text-muted-foreground">Future configurable values may be added here.</p>
-
+    <CardShell emoji="📦" title="Bundle Configuration" description="Future configurable values may be added here." edit={edit}>
       <div className="space-y-2.5">
         {drafts.map((f, i) => {
           const isToggle = f.field === 'Bundle Enabled' || f.field === 'Auto Grouping';
           const savedField = saved[i];
+          const on = f.value === 'true';
           return (
             <div key={i} className="rounded-lg border border-border p-3">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex min-h-[32px] items-center justify-between gap-3">
                 <span className="text-[12px] font-medium text-foreground">{f.field}</span>
                 {isToggle ? (
-                  <button
-                    type="button"
-                    onClick={() => onChangeField(i, f.value === 'true' ? 'false' : 'true')}
-                    className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-150 ease-out ${f.value === 'true' ? 'bg-[#5B5CEB]' : 'bg-muted'}`}
-                  >
-                    <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-150 ease-out ${f.value === 'true' ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
-                  </button>
+                  edit.editing ? <RuleSwitch on={on} onToggle={() => onChangeField(i, on ? 'false' : 'true')} label={`${f.field} on/off`} /> : <OnOffPill on={on} />
                 ) : (
                   <input
                     type="text"
                     value={f.value}
                     onChange={(e) => onChangeField(i, e.target.value)}
-                    className={`${INPUT_CLASS} max-w-[220px]`}
+                    disabled={!edit.editing}
+                    className={`${INPUT_CLASS} max-w-[220px] disabled:cursor-default`}
                   />
                 )}
               </div>
@@ -443,28 +402,7 @@ function BundleSectionCard({
           );
         })}
       </div>
-
-      <div className="mt-3 flex items-center justify-end">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={!hasChanges || saving}
-            className="flex h-8 items-center gap-1 rounded-[8px] border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-slate-500 transition-colors duration-150 ease-out hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#9CA3AF] dark:hover:border-rose-900/60 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
-          >
-            <X size={13} /> Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onSave}
-            disabled={!hasChanges || saving}
-            className="flex h-8 items-center gap-1 rounded-[8px] bg-[#5B5CEB] px-2.5 text-[12px] font-semibold text-white transition-opacity duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {saving ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Save
-          </button>
-        </div>
-      </div>
-    </div>
+    </CardShell>
   );
 }
 
@@ -490,63 +428,6 @@ function StaticGroupsCard({ emoji, title, rows }: { emoji: string; title: string
   );
 }
 
-function ModeStatusCard({
-  meta,
-  saving,
-  onToggle,
-}: {
-  meta: MetaConfig | null;
-  saving: boolean;
-  onToggle: () => void;
-}) {
-  if (!meta) return null;
-  const isConfiguration = meta.mode === 'configuration';
-
-  return (
-    <div
-      className={`mb-6 flex items-start justify-between gap-3 rounded-xl border px-4 py-3 ${
-        isConfiguration
-          ? 'border-emerald-200 bg-emerald-50 dark:border-emerald-900/50 dark:bg-emerald-500/10'
-          : 'border-amber-200 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-500/10'
-      }`}
-    >
-      <div className="flex items-start gap-2.5">
-        <span className="text-[14px] leading-none">{isConfiguration ? '🟢' : '🟡'}</span>
-        <div>
-          <p className={`text-[13px] font-semibold ${isConfiguration ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'}`}>
-            {isConfiguration ? 'Live — Configuration Mode' : 'Rollback — Production Mode'}
-          </p>
-          <p className={`mt-0.5 text-[12px] leading-relaxed ${isConfiguration ? 'text-emerald-700 dark:text-emerald-400/90' : 'text-amber-700 dark:text-amber-400/90'}`}>
-            {isConfiguration
-              ? 'These values are actively used by the live Transfer Queue right now.'
-              : 'The original hardcoded logic is active — every saved value below is being ignored until switched back.'}
-          </p>
-          <p className="mt-1.5 text-[11px] text-muted-foreground">
-            Version v{meta.version}
-            {meta.updatedAt && ` · Last applied ${formatTimestamp(meta.updatedAt)}${meta.updatedBy ? ` by ${meta.updatedBy}` : ''}`}
-          </p>
-        </div>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-2.5 pt-0.5">
-        <span className={`text-[12px] font-semibold ${isConfiguration ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
-          {isConfiguration ? 'Configuration' : 'Production'}
-        </span>
-        <button
-          type="button"
-          onClick={onToggle}
-          disabled={saving}
-          className={`relative h-[30px] w-[52px] shrink-0 cursor-pointer rounded-full border transition-colors duration-200 ease hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60 ${isConfiguration ? 'border-[#5B5CEB] bg-[#5B5CEB]' : 'border-[#D1D5DB] bg-[#E5E7EB] dark:border-[#4a4a4d] dark:bg-[#3a3a3d]'}`}
-        >
-          <span
-            className={`absolute left-[3px] top-[3px] h-6 w-6 rounded-full bg-white transition-transform duration-200 ease ${isConfiguration ? 'translate-x-[22px] shadow-[0_2px_6px_rgba(0,0,0,0.15)]' : 'translate-x-0'}`}
-          />
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export default function SettingsPage() {
   const [tab, setTab] = useState<'transfer-queue' | 'discrepancy-tg' | 'unreconciled-tg' | 'agent-app'>('transfer-queue');
   // The Discrepancy TG tab needs settings.manage, both here (visibility) and
@@ -557,12 +438,12 @@ export default function SettingsPage() {
   const [drafts, setDrafts] = useState<RuleRow[]>([]);
   const [bundle, setBundle] = useState<BundleField[]>([]);
   const [bundleDraft, setBundleDraft] = useState<BundleField[]>([]);
-  const [meta, setMeta] = useState<MetaConfig | null>(null);
-  const [savingMode, setSavingMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ClassifiedError | null>(null);
-  const [savingSection, setSavingSection] = useState<RuleSection | 'bundle' | null>(null);
-  const [savingRowIndex, setSavingRowIndex] = useState<number | null>(null);
+  // One Edit per card (keyed by CardKey); several cards may be open at once.
+  const [editing, setEditing] = useState<Partial<Record<CardKey, boolean>>>({});
+  const [savingCard, setSavingCard] = useState<CardKey | null>(null);
+  const [saveErr, setSaveErr] = useState<Partial<Record<CardKey, string | null>>>({});
   const [toast, setToast] = useState<string | null>(null);
 
   const fetchData = useCallback(async () => {
@@ -571,39 +452,20 @@ export default function SettingsPage() {
       setError(null);
       const res = await fetch(`/api/configurations/transfer-queue-settings?t=${Date.now()}`);
       await assertAllOk([res]);
-      const data: { rules: RuleRow[]; bundle: BundleField[]; meta: MetaConfig } = await res.json();
+      const data: { rules: RuleRow[]; bundle: BundleField[] } = await res.json();
       setRules(data.rules);
       setDrafts(data.rules);
       setBundle(data.bundle);
       setBundleDraft(data.bundle);
-      setMeta(data.meta);
+      // A reload replaces every draft, so no card is left in Edit mode.
+      setEditing({});
+      setSaveErr({});
     } catch (err) {
       setError(classifyFetchError(err instanceof Error ? err.message : String(err)));
     } finally {
       setLoading(false);
     }
   }, []);
-
-  const toggleMode = useCallback(async () => {
-    if (!meta) return;
-    const nextMode: TransferQueueMode = meta.mode === 'configuration' ? 'production' : 'configuration';
-    setSavingMode(true);
-    try {
-      const res = await fetch('/api/configurations/transfer-queue-settings/update-mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: nextMode }),
-      });
-      if (!res.ok) throw new Error('Save failed');
-      const data: { updatedBy: string; updatedAt: string } = await res.json();
-      setMeta((current) => (current ? { ...current, mode: nextMode, updatedBy: data.updatedBy, updatedAt: data.updatedAt } : current));
-      setToast(nextMode === 'production' ? 'Switched to Production Mode — live logic reverted to hardcoded defaults.' : 'Switched to Configuration Mode — saved values are now live.');
-    } catch {
-      await fetchData();
-    } finally {
-      setSavingMode(false);
-    }
-  }, [meta, fetchData]);
 
   useEffect(() => {
     fetchData();
@@ -619,136 +481,95 @@ export default function SettingsPage() {
     setDrafts((current) => current.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   }, []);
 
-  // Bundle rows (metric "Cashout Account Balance") within sendmoney_sh_247/
-  // sendmoney_sh_day live in their own BundleTypeCard below with their own
-  // independent saveRow/cancelRow — excluded here too (not just from
-  // RuleSectionCard's display) so this section-wide Save/Cancel can never
-  // silently pick up or discard an edit the admin made in that other card.
-  const isSectionOwnedRow = useCallback((row: RuleRow, section: RuleSection) => {
-    if (row.section !== section) return false;
-    if ((section === 'sendmoney_sh_247' || section === 'sendmoney_sh_day') && row.metric === 'Cashout Account Balance') return false;
-    return true;
-  }, []);
-
-  const cancelSection = useCallback((section: RuleSection) => {
-    setDrafts((current) => current.map((r, i) => (isSectionOwnedRow(rules[i], section) ? rules[i] : r)));
-  }, [rules, isSectionOwnedRow]);
-
-  // Every row's Save only ever POSTs the rows that actually changed within
-  // that section — Cancel just re-renders from the already-fetched saved
-  // state, no refetch needed (single-admin editing, nothing else could
-  // have changed it meanwhile).
-  const saveSection = useCallback(async (section: RuleSection) => {
-    const dirtyIndices = drafts
-      .map((_, i) => i)
-      .filter((i) => isSectionOwnedRow(rules[i], section) && rowIsDirty(rules[i], drafts[i]));
-    if (dirtyIndices.length === 0) return;
-
-    setSavingSection(section);
-    try {
-      const results = await Promise.all(dirtyIndices.map(async (i) => {
-        const d = drafts[i];
-        const res = await fetch('/api/configurations/transfer-queue-settings/update-rule', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ index: i, operator: d.operator, value1: d.value1, value2: d.value2, queueResult: d.queueResult, enabled: d.enabled }),
-        });
-        if (!res.ok) throw new Error('Save failed');
-        const data: { updatedBy: string; updatedAt: string } = await res.json();
-        return { i, updatedBy: data.updatedBy, updatedAt: data.updatedAt };
-      }));
-
-      setRules((current) => current.map((r, i) => {
-        const match = results.find((x) => x.i === i);
-        return match ? { ...drafts[i], updatedBy: match.updatedBy, updatedAt: match.updatedAt } : r;
-      }));
-      setDrafts((current) => current.map((r, i) => {
-        const match = results.find((x) => x.i === i);
-        return match ? { ...r, updatedBy: match.updatedBy, updatedAt: match.updatedAt } : r;
-      }));
-      setToast('Configuration saved successfully.');
-    } catch {
-      await fetchData();
-    } finally {
-      setSavingSection(null);
-    }
-  }, [rules, drafts, fetchData]);
-
-  // Independent per-row Save/Cancel for BundleTypeCard's rows — each of the
-  // 4 Bundle rows (2 schedules × DP Only/WD Only) now lives in its own
-  // dedicated container, not grouped with its schedule's Solo rows, so
-  // saving one must never touch any other row (see isSectionOwnedRow
-  // above, which keeps saveSection from double-handling these same rows).
-  const cancelRow = useCallback((index: number) => {
-    setDrafts((current) => current.map((r, i) => (i === index ? rules[i] : r)));
-  }, [rules]);
-
-  const saveRow = useCallback(async (index: number) => {
-    if (!rowIsDirty(rules[index], drafts[index])) return;
-    const d = drafts[index];
-
-    setSavingRowIndex(index);
-    try {
-      const res = await fetch('/api/configurations/transfer-queue-settings/update-rule', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ index, operator: d.operator, value1: d.value1, value2: d.value2, queueResult: d.queueResult, enabled: d.enabled }),
-      });
-      if (!res.ok) throw new Error('Save failed');
-      const data: { updatedBy: string; updatedAt: string } = await res.json();
-      setRules((current) => current.map((r, i) => (i === index ? { ...drafts[i], updatedBy: data.updatedBy, updatedAt: data.updatedAt } : r)));
-      setDrafts((current) => current.map((r, i) => (i === index ? { ...r, updatedBy: data.updatedBy, updatedAt: data.updatedAt } : r)));
-      setToast('Configuration saved successfully.');
-    } catch {
-      await fetchData();
-    } finally {
-      setSavingRowIndex(null);
-    }
-  }, [rules, drafts, fetchData]);
-
   const updateBundleField = useCallback((index: number, value: string) => {
     setBundleDraft((current) => current.map((f, i) => (i === index ? { ...f, value } : f)));
   }, []);
 
-  const cancelBundle = useCallback(() => {
-    setBundleDraft(bundle);
-  }, [bundle]);
+  const dirtyRuleIndices = (key: CardKey) => cardRuleIndices(key, rules).filter((i) => rowIsDirty(rules[i], drafts[i]));
+  const dirtyBundleIndices = (key: CardKey) =>
+    key === 'bundle_config' ? bundleDraft.map((_, i) => i).filter((i) => bundleDraft[i].value !== bundle[i]?.value) : [];
 
-  const saveBundle = useCallback(async () => {
-    const dirtyIndices = bundleDraft.map((_, i) => i).filter((i) => bundleDraft[i].value !== bundle[i]?.value);
-    if (dirtyIndices.length === 0) return;
+  const setCardErr = (key: CardKey, msg: string | null) => setSaveErr((e) => ({ ...e, [key]: msg }));
+  const setCardEditing = (key: CardKey, on: boolean) => setEditing((e) => ({ ...e, [key]: on }));
 
-    setSavingSection('bundle');
-    try {
-      const results = await Promise.all(dirtyIndices.map(async (i) => {
-        const res = await fetch('/api/configurations/transfer-queue-settings/update-bundle', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ index: i, value: bundleDraft[i].value }),
-        });
-        if (!res.ok) throw new Error('Save failed');
-        const data: { updatedBy: string; updatedAt: string } = await res.json();
-        return { i, updatedBy: data.updatedBy, updatedAt: data.updatedAt };
-      }));
+  // Cancel drops every unsaved change inside that card only.
+  const cancelEdit = (key: CardKey) => {
+    const owned = new Set(cardRuleIndices(key, rules));
+    setDrafts((current) => current.map((r, i) => (owned.has(i) ? rules[i] : r)));
+    if (key === 'bundle_config') setBundleDraft(bundle);
+    setCardErr(key, null);
+    setCardEditing(key, false);
+  };
 
-      setBundle((current) => current.map((f, i) => {
-        const match = results.find((x) => x.i === i);
-        return match ? { ...bundleDraft[i], updatedBy: match.updatedBy, updatedAt: match.updatedAt } : f;
-      }));
-      setBundleDraft((current) => current.map((f, i) => {
-        const match = results.find((x) => x.i === i);
-        return match ? { ...f, updatedBy: match.updatedBy, updatedAt: match.updatedAt } : f;
-      }));
-      setToast('Configuration saved successfully.');
-    } catch {
-      await fetchData();
-    } finally {
-      setSavingSection(null);
+  // Save sends only what changed in the card. Whatever the server accepted
+  // is kept; on any failure the card stays in Edit with the error shown.
+  const saveCard = async (key: CardKey) => {
+    const ruleIdx = dirtyRuleIndices(key);
+    const bundleIdx = dirtyBundleIndices(key);
+    if (ruleIdx.length === 0 && bundleIdx.length === 0) {
+      setCardEditing(key, false);
+      return;
     }
-  }, [bundle, bundleDraft, fetchData]);
+
+    const post = async (url: string, body: unknown) => {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Save failed');
+      return data as { updatedBy: string; updatedAt: string };
+    };
+
+    setSavingCard(key);
+    setCardErr(key, null);
+    try {
+      const [ruleResults, bundleResults] = await Promise.all([
+        Promise.allSettled(ruleIdx.map((i) => {
+          const d = drafts[i];
+          return post('/api/configurations/transfer-queue-settings/update-rule', { index: i, operator: d.operator, value1: d.value1, value2: d.value2, queueResult: d.queueResult, enabled: d.enabled });
+        })),
+        Promise.allSettled(bundleIdx.map((i) => post('/api/configurations/transfer-queue-settings/update-bundle', { index: i, value: bundleDraft[i].value }))),
+      ]);
+
+      const savedRules = new Map<number, { updatedBy: string; updatedAt: string }>();
+      ruleResults.forEach((r, k) => { if (r.status === 'fulfilled') savedRules.set(ruleIdx[k], r.value); });
+      const savedBundle = new Map<number, { updatedBy: string; updatedAt: string }>();
+      bundleResults.forEach((r, k) => { if (r.status === 'fulfilled') savedBundle.set(bundleIdx[k], r.value); });
+
+      setRules((current) => current.map((r, i) => { const m = savedRules.get(i); return m ? { ...drafts[i], ...m } : r; }));
+      setDrafts((current) => current.map((r, i) => { const m = savedRules.get(i); return m ? { ...r, ...m } : r; }));
+      setBundle((current) => current.map((f, i) => { const m = savedBundle.get(i); return m ? { ...bundleDraft[i], ...m } : f; }));
+      setBundleDraft((current) => current.map((f, i) => { const m = savedBundle.get(i); return m ? { ...f, ...m } : f; }));
+
+      const failed = [...ruleResults, ...bundleResults].find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failed) {
+        const msg = failed.reason instanceof Error ? failed.reason.message : 'Save failed';
+        setCardErr(key, savedRules.size + savedBundle.size > 0 ? `Some changes were not saved: ${msg}` : msg);
+        return;
+      }
+      setCardEditing(key, false);
+      setToast('Configuration saved successfully.');
+    } finally {
+      setSavingCard(null);
+    }
+  };
+
+  const cardEdit = (key: CardKey): CardEdit => {
+    const validation = cardValidationError(cardRuleIndices(key, rules), drafts, rules);
+    return {
+      editing: !!editing[key],
+      saving: savingCard === key,
+      canSave: !validation && (dirtyRuleIndices(key).length > 0 || dirtyBundleIndices(key).length > 0),
+      err: validation ?? saveErr[key] ?? null,
+      onEdit: () => {
+        setCardErr(key, null);
+        setCardEditing(key, true);
+      },
+      onCancel: () => cancelEdit(key),
+      onSave: () => void saveCard(key),
+    };
+  };
 
   return (
-    <div className="min-h-screen w-full bg-background pb-24 font-[Inter,sans-serif] text-foreground transition-colors duration-300 dark:bg-[#0A0C11]">
+    <div className="min-h-screen w-full bg-background font-[Inter,sans-serif] text-foreground transition-colors duration-300 dark:bg-[#0A0C11]">
       {toast && (
         <div className="fixed right-5 top-5 z-[100] flex items-center gap-2 rounded-lg border border-emerald-200 bg-white px-3.5 py-2.5 text-[12px] font-medium text-foreground shadow-lg dark:border-emerald-900/50 dark:bg-[#12151D]">
           <Check size={15} className="shrink-0 text-emerald-500" />
@@ -798,7 +619,6 @@ export default function SettingsPage() {
 
         {tab === 'transfer-queue' ? (
           <>
-            <ModeStatusCard meta={meta} saving={savingMode} onToggle={toggleMode} />
 
             {error && <ConnectionErrorState error={error} onRetry={fetchData} />}
 
@@ -811,19 +631,19 @@ export default function SettingsPage() {
             {!error && !loading && (
               <>
                 <p className="mb-3 text-[13px] font-bold text-foreground">🟣 CASHOUT — SSP Transfer Queue Configuration (SH)</p>
-                <RuleSectionCard section="cashout_sh_day" rules={rules} drafts={drafts} saving={savingSection === 'cashout_sh_day'} onChangeRow={updateDraftRow} onSave={saveSection} onCancel={cancelSection} />
-                <RuleSectionCard section="cashout_sh_early_extended" rules={rules} drafts={drafts} saving={savingSection === 'cashout_sh_early_extended'} onChangeRow={updateDraftRow} onSave={saveSection} onCancel={cancelSection} />
-                <RuleSectionCard section="cashout_sh_extended" rules={rules} drafts={drafts} saving={savingSection === 'cashout_sh_extended'} onChangeRow={updateDraftRow} onSave={saveSection} onCancel={cancelSection} />
-                <RuleSectionCard section="cashout_sh_247" rules={rules} drafts={drafts} saving={savingSection === 'cashout_sh_247'} onChangeRow={updateDraftRow} onSave={saveSection} onCancel={cancelSection} />
+                <RuleSectionCard section="cashout_sh_day" rules={rules} drafts={drafts} edit={cardEdit('cashout_sh_day')} onChangeRow={updateDraftRow} />
+                <RuleSectionCard section="cashout_sh_early_extended" rules={rules} drafts={drafts} edit={cardEdit('cashout_sh_early_extended')} onChangeRow={updateDraftRow} />
+                <RuleSectionCard section="cashout_sh_extended" rules={rules} drafts={drafts} edit={cardEdit('cashout_sh_extended')} onChangeRow={updateDraftRow} />
+                <RuleSectionCard section="cashout_sh_247" rules={rules} drafts={drafts} edit={cardEdit('cashout_sh_247')} onChangeRow={updateDraftRow} />
                 <StaticGroupsCard emoji="⚠️" title="Wallet With Issue" rows={['SH Wallet with Issue', 'SH DC Account']} />
 
                 <p className="mb-3 mt-8 text-[13px] font-bold text-foreground">🟢 SEND MONEY — SSP Transfer Queue Configuration (SH)</p>
-                <RuleSectionCard section="sendmoney_sh_247" rules={rules} drafts={drafts} saving={savingSection === 'sendmoney_sh_247'} onChangeRow={updateDraftRow} onSave={saveSection} onCancel={cancelSection} excludeMetric="Cashout Account Balance" />
-                <RuleSectionCard section="sendmoney_sh_day" rules={rules} drafts={drafts} saving={savingSection === 'sendmoney_sh_day'} onChangeRow={updateDraftRow} onSave={saveSection} onCancel={cancelSection} excludeMetric="Cashout Account Balance" />
-                <BundleTypeCard title="Bundle DP Only" operator="Less Than" rules={rules} drafts={drafts} savingRowIndex={savingRowIndex} onChangeRow={updateDraftRow} onSaveRow={saveRow} onCancelRow={cancelRow} />
-                <BundleTypeCard title="Bundle WD Only" operator="Greater Than" rules={rules} drafts={drafts} savingRowIndex={savingRowIndex} onChangeRow={updateDraftRow} onSaveRow={saveRow} onCancelRow={cancelRow} />
+                <RuleSectionCard section="sendmoney_sh_247" rules={rules} drafts={drafts} edit={cardEdit('sendmoney_sh_247')} onChangeRow={updateDraftRow} />
+                <RuleSectionCard section="sendmoney_sh_day" rules={rules} drafts={drafts} edit={cardEdit('sendmoney_sh_day')} onChangeRow={updateDraftRow} />
+                <BundleTypeCard cardKey="bundle_dp" title="Bundle DP Only" rules={rules} drafts={drafts} edit={cardEdit('bundle_dp')} onChangeRow={updateDraftRow} />
+                <BundleTypeCard cardKey="bundle_wd" title="Bundle WD Only" rules={rules} drafts={drafts} edit={cardEdit('bundle_wd')} onChangeRow={updateDraftRow} />
                 <StaticGroupsCard emoji="⚠️" title="Special Groups" rows={['SH - DC Account', 'SH - Wallet with Issue']} />
-                <BundleSectionCard saved={bundle} drafts={bundleDraft} saving={savingSection === 'bundle'} onChangeField={updateBundleField} onSave={saveBundle} onCancel={cancelBundle} />
+                <BundleSectionCard saved={bundle} drafts={bundleDraft} edit={cardEdit('bundle_config')} onChangeField={updateBundleField} />
               </>
             )}
           </>
@@ -838,12 +658,6 @@ export default function SettingsPage() {
           </>
         )}
       </main>
-
-      {tab === 'transfer-queue' && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-white px-4 py-2.5 text-center text-[12px] text-muted-foreground dark:bg-[#12151D]">
-          <span className="font-semibold text-foreground">Live Configuration</span> — Saved changes take effect on the real Transfer Queue (Cashout, Send Money, and the Sidebar badge counts) within about a minute. Use the Production/Configuration switch above for an instant rollback.
-        </div>
-      )}
     </div>
   );
 }

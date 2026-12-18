@@ -3,14 +3,16 @@
 // Settings → Agent App → "Ticket open hours" (PH time, Asia/Manila).
 // One compact row per agent ticket type — the list comes from the server
 // (app/lib/agentTicketTypes.ts), never hardcoded here. Row: icon + name |
-// days | hours | now status | enable switch. Click a row → inline editor
-// (open days, daily open/close time, live preview, last updated). The
-// switch saves at once: OFF = under maintenance now, no reopen time.
+// days | hours | now status | enable switch. In Edit, click a row → inline editor
+// (open days, daily open/close time, live preview, last updated). One Edit
+// for the whole list: switches and row editors only show while editing and
+// nothing is saved until Save. Switch OFF = under maintenance, no reopen time.
 // Rules + wording: app/lib/ticketHours.ts (same code the server uses).
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { I, Svg } from '@/app/components/agent/icons';
 import ConnectionErrorState from '../components/ConnectionErrorState';
+import EditBar from './EditBar';
 import { classifyFetchError, type ClassifiedError } from '../lib/errors';
 import {
   AGENT_TZ_LABEL,
@@ -77,18 +79,19 @@ function Switch({ on, disabled, onChange, label }: { on: boolean; disabled?: boo
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
+const sameSchedule = (a: HoursSchedule, b: HoursSchedule) =>
+  a.enabled === b.enabled && a.open === b.open && a.close === b.close && [...a.days].sort().join() === [...b.days].sort().join();
+
 export default function AgentAppTab() {
   const [data, setData] = useState<TypeRow[] | null>(null);
   const [error, setError] = useState<ClassifiedError | null>(null);
   // Server clock offset, so previews use server (Manila) time, not this PC's.
   const [skewMs, setSkewMs] = useState(0);
+  // null = view mode. In Edit mode: one draft per ticket type; switches and
+  // the row editors only exist while editing, and nothing is saved until Save.
+  const [drafts, setDrafts] = useState<Record<string, HoursSchedule> | null>(null);
   const [openCode, setOpenCode] = useState<string | null>(null);
-  const openRef = useRef<string | null>(null);
-  useEffect(() => {
-    openRef.current = openCode;
-  }, [openCode]);
-  const [draft, setDraft] = useState<HoursSchedule | null>(null);
-  const [saving, setSaving] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
   const apply = (d: Resp) => {
@@ -110,23 +113,6 @@ export default function AgentAppTab() {
     void load();
   }, [load]);
 
-  const save = async (code: string, s: HoursSchedule): Promise<boolean> => {
-    setSaving(code);
-    setSaveErr(null);
-    try {
-      const r = await fetch(API, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, ...s }) });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error || 'Could not save.');
-      apply(d as Resp);
-      return true;
-    } catch (e) {
-      setSaveErr(e instanceof Error ? e.message : 'Could not save.');
-      return false;
-    } finally {
-      setSaving(null);
-    }
-  };
-
   // Preview clock: server time, re-read every 30 s (no Date.now() in render).
   const [tick, setTick] = useState(() => Date.now());
   useEffect(() => {
@@ -143,42 +129,93 @@ export default function AgentAppTab() {
       </div>
     );
 
+  const editing = drafts !== null;
+  const changed = editing ? data.filter((row) => drafts[row.code] && !sameSchedule(drafts[row.code], row.schedule)) : [];
+  const firstInvalid = changed.map((row) => ({ row, err: validateSchedule(drafts![row.code]) })).find((x) => x.err);
+  const validation = firstInvalid ? `${firstInvalid.row.name}: ${firstInvalid.err}` : null;
+
+  const setDraft = (code: string, patch: Partial<HoursSchedule>) =>
+    setDrafts((dr) => (dr && dr[code] ? { ...dr, [code]: { ...dr[code], ...patch } } : dr));
+
+  const startEdit = () => {
+    setSaveErr(null);
+    setOpenCode(null);
+    setDrafts(Object.fromEntries(data.map((row) => [row.code, { ...row.schedule, days: [...row.schedule.days] }])));
+  };
+  const cancelEdit = () => {
+    setDrafts(null);
+    setOpenCode(null);
+    setSaveErr(null);
+  };
+
+  // Saves only the changed ticket types, one PUT each. On a failure the
+  // container stays in Edit with the error; what already saved is reloaded.
+  const saveAll = async () => {
+    if (!drafts || validation) return;
+    setSaving(true);
+    setSaveErr(null);
+    try {
+      for (const row of changed) {
+        const r = await fetch(API, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: row.code, ...drafts[row.code] }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(`${row.name}: ${d.error || 'Could not save.'}`);
+        apply(d as Resp);
+      }
+      setDrafts(null);
+      setOpenCode(null);
+    } catch (e) {
+      setSaveErr(e instanceof Error ? e.message : 'Could not save.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="mb-6 rounded-xl border border-border bg-white p-5 dark:bg-[#12151D]">
-      <div className="mb-1 text-[15px] font-semibold text-foreground">Ticket open hours</div>
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-[15px] font-semibold text-foreground">Ticket open hours</div>
+        <EditBar
+          editing={editing}
+          saving={saving}
+          canSave={!validation && changed.length > 0}
+          err={validation ?? saveErr}
+          onEdit={startEdit}
+          onCancel={cancelEdit}
+          onSave={() => void saveAll()}
+        />
+      </div>
       <p className="mb-4 text-[12px] text-muted-foreground">
         PH time (Asia/Manila, UTC+8). Agents can only submit a ticket type while it&apos;s open; outside its hours the agent app shows it locked with
-        when it reopens. New ticket types start open 24/7.
+        when it reopens. New ticket types start open 24/7.{editing && ' Click a ticket type to change its days and hours.'}
       </p>
 
       <div className="overflow-hidden rounded-lg border border-border">
         {data.map((row, i) => {
-          const isOpen = openCode === row.code;
-          const d = isOpen && draft ? draft : row.schedule;
-          const err = isOpen && draft ? validateSchedule(draft) : null;
+          const draft = drafts?.[row.code];
+          const d = draft ?? row.schedule;
+          const isOpen = editing && openCode === row.code;
+          const err = draft ? validateSchedule(draft) : null;
+          const toggleOpen = () => setOpenCode(isOpen ? null : row.code);
           return (
             <div key={row.code} className={i > 0 ? 'border-t border-border' : ''}>
               <div
-                role="button"
-                tabIndex={0}
-                aria-expanded={isOpen}
-                onClick={() => {
-                  setSaveErr(null);
-                  if (isOpen) {
-                    setOpenCode(null);
-                    setDraft(null);
-                  } else {
-                    setOpenCode(row.code);
-                    setDraft({ ...row.schedule, days: [...row.schedule.days] });
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    (e.currentTarget as HTMLDivElement).click();
-                  }
-                }}
-                className={`grid cursor-pointer grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.3fr)_64px_40px] items-center gap-3 px-4 py-3 text-[12.5px] transition-colors hover:bg-muted/20 ${isOpen ? 'bg-muted/20' : ''}`}
+                role={editing ? 'button' : undefined}
+                tabIndex={editing ? 0 : undefined}
+                aria-expanded={editing ? isOpen : undefined}
+                onClick={editing ? toggleOpen : undefined}
+                onKeyDown={
+                  editing
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleOpen();
+                        }
+                      }
+                    : undefined
+                }
+                className={`grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.3fr)_64px_40px] items-center gap-3 px-4 py-3 text-[12.5px] transition-colors ${
+                  editing ? 'cursor-pointer hover:bg-muted/20' : ''
+                } ${isOpen ? 'bg-muted/20' : ''}`}
               >
                 <span className="flex min-w-0 items-center gap-2.5">
                   <span className="grid h-7 w-7 flex-none place-items-center rounded-lg bg-[#EEF2FF] text-[#4F46E5] dark:bg-[#1E2140] dark:text-[#A5B4FC]">
@@ -191,20 +228,16 @@ export default function AgentAppTab() {
                     </span>
                   )}
                 </span>
-                <span className="truncate text-muted-foreground">{daysSummary(row.schedule.days)}</span>
-                <span className="truncate text-muted-foreground">{hoursSummary(row.schedule)}</span>
+                <span className="truncate text-muted-foreground">{daysSummary(d.days)}</span>
+                <span className="truncate text-muted-foreground">{hoursSummary(d)}</span>
                 <span>
                   <StatusPill st={row.status} />
                 </span>
-                <Switch
-                  on={row.schedule.enabled}
-                  disabled={saving === row.code}
-                  label={`${row.name} enabled`}
-                  onChange={() => {
-                    const next = { ...row.schedule, enabled: !row.schedule.enabled };
-                    void save(row.code, next).then((ok) => ok && isOpen && setDraft((dr) => (dr ? { ...dr, enabled: next.enabled } : dr)));
-                  }}
-                />
+                {draft ? (
+                  <Switch on={draft.enabled} disabled={saving} label={`${row.name} enabled`} onChange={() => setDraft(row.code, { enabled: !draft.enabled })} />
+                ) : (
+                  <span />
+                )}
               </div>
 
               {isOpen && draft && (
@@ -218,7 +251,7 @@ export default function AgentAppTab() {
                           key={dow}
                           type="button"
                           aria-pressed={on}
-                          onClick={() => setDraft((dr) => (dr ? { ...dr, days: on ? dr.days.filter((x) => x !== dow) : [...dr.days, dow] } : dr))}
+                          onClick={() => setDraft(row.code, { days: on ? d.days.filter((x) => x !== dow) : [...d.days, dow] })}
                           className={`rounded-full border px-3 py-1 text-[12px] font-medium transition-colors ${
                             on
                               ? 'border-[#C7D2FE] bg-[#EEF2FF] text-[#4F46E5] dark:border-[#3A3F6B] dark:bg-[#1E2140] dark:text-[#A5B4FC]'
@@ -238,7 +271,7 @@ export default function AgentAppTab() {
                       <input
                         type="time"
                         value={d.open}
-                        onChange={(e) => setDraft((dr) => (dr ? { ...dr, open: e.target.value } : dr))}
+                        onChange={(e) => setDraft(row.code, { open: e.target.value })}
                         className="rounded-lg border border-border bg-white px-2 py-1 text-[12.5px] text-foreground dark:bg-[#12151D]"
                       />
                     </label>
@@ -248,7 +281,7 @@ export default function AgentAppTab() {
                       <input
                         type="time"
                         value={d.close}
-                        onChange={(e) => setDraft((dr) => (dr ? { ...dr, close: e.target.value } : dr))}
+                        onChange={(e) => setDraft(row.code, { close: e.target.value })}
                         className="rounded-lg border border-border bg-white px-2 py-1 text-[12.5px] text-foreground dark:bg-[#12151D]"
                       />
                     </label>
@@ -261,41 +294,10 @@ export default function AgentAppTab() {
                     <span className="font-semibold text-foreground">{err ? '—' : previewLine(hoursStatus(d, now()), now())}</span>
                     <span className="ml-1.5 text-[11px] text-muted-foreground">(agent app time, {AGENT_TZ_LABEL})</span>
                   </div>
-                  <p className="mb-4 text-[11px] text-muted-foreground">
+                  {err && <p className="mb-1 text-[12px] font-medium text-rose-600 dark:text-rose-400">{err}</p>}
+                  <p className="text-[11px] text-muted-foreground">
                     {row.updatedAt ? `Last updated ${fmtUpdated(row.updatedAt)}${row.updatedByName ? ` by ${row.updatedByName}` : ''}` : 'Not saved yet — open every day, 24 hours by default.'}
                   </p>
-
-                  <div className="flex items-center justify-end gap-2">
-                    {(err || saveErr) && <span className="mr-auto text-[12px] font-medium text-rose-600 dark:text-rose-400">{err ?? saveErr}</span>}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenCode(null);
-                        setDraft(null);
-                        setSaveErr(null);
-                      }}
-                      className="rounded-lg border border-border bg-white px-3.5 py-1.5 text-[12px] font-medium text-foreground hover:bg-muted/30 dark:bg-[#12151D]"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!!err || saving === row.code}
-                      onClick={() =>
-                        void save(row.code, draft).then((ok) => {
-                          // Close only this row's editor — another may have been opened meanwhile.
-                          if (!ok) return;
-                          if (openRef.current !== row.code) return;
-                          setOpenCode(null);
-                          setDraft(null);
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#4338CA] disabled:opacity-50"
-                    >
-                      {saving === row.code && <Loader2 size={13} className="animate-spin" />}
-                      Save
-                    </button>
-                  </div>
                 </div>
               )}
             </div>

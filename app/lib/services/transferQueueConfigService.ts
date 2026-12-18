@@ -119,17 +119,3 @@ export async function updateBundleFieldPg(fieldName: string, value: string): Pro
 
   return { updatedBy: UPDATED_BY, updatedAt: updatedAt.toISOString() };
 }
-
-export type TransferQueueMode = 'production' | 'configuration';
-
-// Does NOT bump version — matches setTransferQueueMode()'s own Sheets
-// behavior exactly (it writes the Mode field's own updatedAt but never
-// calls bumpVersion; only rule/bundle saves do).
-export async function setTransferQueueModePg(mode: TransferQueueMode): Promise<{ updatedBy: string; updatedAt: string }> {
-  const db = getDb();
-  const updatedAt = new Date();
-
-  await db.update(schema.transferQueueMetaConfig).set({ mode, updatedBy: UPDATED_BY, updatedAt });
-
-  return { updatedBy: UPDATED_BY, updatedAt: updatedAt.toISOString() };
-}

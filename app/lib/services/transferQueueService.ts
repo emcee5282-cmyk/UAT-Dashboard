@@ -46,8 +46,7 @@ import {
   type RuleRow,
 } from '../transferQueueRules';
 import { getAgentBalances, type Product } from './balanceService';
-import { readTransferQueueRulesPg, readLinkedAccountsPg, readMetaConfigPg } from '../db/read/transferQueue';
-import { DEFAULT_RULES } from '../transferQueueSettings';
+import { readTransferQueueRulesPg, readLinkedAccountsPg } from '../db/read/transferQueue';
 
 // raw_account stores the Balance Limit upload's "Account" cell verbatim,
 // phone number and all (e.g. "01402636932 - N-M1AG-M1-JETT013-NG") — the
@@ -93,18 +92,9 @@ const EXCLUDED_WALLET_STATUSES = ['Wallet With Issue', 'Disconnected', 'No Recor
 // same literal unions when the rows were written by scripts/migrate-data.ts's
 // importTransferQueueRules().
 //
-// Mode kill-switch — matches transferQueueSettings.ts's own
-// readEffectiveTransferQueueRules() exactly: in 'production' mode, ignore
-// whatever's saved and evaluate against the hardcoded DEFAULT_RULES instead
-// (the instant-rollback lever). Missing here until now — found while
-// scoping Phase 4 (the admin Settings UI would have flipped a switch this
-// path silently ignored). DEFAULT_RULES itself stays the single source
-// (exported from transferQueueSettings.ts, not duplicated).
+// The rules saved on Settings → Transfer Queue Settings are the ONLY source
+// (no Google Sheet, no Production/Configuration fallback to defaults).
 async function loadRules(): Promise<RuleRow[]> {
-  const meta = await readMetaConfigPg();
-  if (meta.mode === 'production') {
-    return DEFAULT_RULES.map((r) => ({ ...r, updatedBy: '', updatedAt: '' }));
-  }
   const rows = await readTransferQueueRulesPg();
   return rows as unknown as RuleRow[];
 }

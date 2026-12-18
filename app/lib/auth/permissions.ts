@@ -301,8 +301,6 @@ export const API_RULES: ApiRule[] = [
   // Settings (settings.manage), except Transfer Queue's read-only pieces and the
   // Pending Balance TG send/preview endpoints.
   { prefix: '/api/configurations', read: ['settings.manage'], write: ['settings.manage'] },
-  { prefix: '/api/configurations/transfer-queue-settings/effective', read: [v('transferQueue')], write: ['settings.manage'] },
-  { prefix: '/api/configurations/transfer-queue-settings/linked-accounts', read: [v('transferQueue')], write: ['settings.manage'] },
   { prefix: '/api/configurations/discrepancy-tg/preview', read: [act('pendingBalance', 'telegram')], write: [act('pendingBalance', 'telegram')] },
   { prefix: '/api/configurations/discrepancy-tg/send', read: [act('pendingBalance', 'telegram')], write: [act('pendingBalance', 'telegram')] },
   { prefix: '/api/configurations/unreconciled-tg/preview', read: [act('pendingBalance', 'telegram')], write: [act('pendingBalance', 'telegram')] },

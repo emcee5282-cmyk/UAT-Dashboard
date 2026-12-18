@@ -1,8 +1,8 @@
 'use client';
 
 // Settings → Agent App → "Missing countdown & wallet maintenance".
-// Countdown and Wallet maintenance each have their own Edit / Save / Cancel;
-// read-only until Edit, nothing takes effect until Save.
+// One Edit for the whole container (Countdown + Wallet maintenance); read-only
+// until Edit, switches only show while editing, nothing takes effect until Save.
 // Countdown: one select per case type (Missing / Video Case), 30 min – 24 h in
 // 30-minute steps; applies to NEW cases only.
 // Wallet maintenance: one row per wallet (Nagad / bKash / Rocket / Upay) —
@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import ConnectionErrorState from '../components/ConnectionErrorState';
+import EditBar from './EditBar';
 import { classifyFetchError, type ClassifiedError } from '../lib/errors';
 import {
   MISSING_WALLET_LABEL,
@@ -87,50 +88,18 @@ const toWalDraft = (d: Resp): WalDraft =>
 const scheduleError = (start: string, end: string) =>
   !start && !end ? null : !start || !end ? 'Set both the start and the end, or neither.' : end <= start ? 'The end must be after the start.' : null;
 
-const btn = 'rounded-lg border border-border bg-white px-3.5 py-1.5 text-[12px] font-medium text-foreground hover:bg-muted/30 disabled:opacity-50 dark:bg-[#12151D]';
-const btnPrimary = 'inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#4338CA] disabled:opacity-50';
 const ctl = 'rounded-lg border border-border bg-white px-2 py-1 text-[12.5px] text-foreground disabled:opacity-60 dark:bg-[#12151D]';
 const heading = 'text-[11px] font-semibold uppercase tracking-wide text-muted-foreground';
 
-function EditBar({ editing, saving, err, canSave, onEdit, onCancel, onSave }: {
-  editing: boolean;
-  saving: boolean;
-  err: string | null;
-  canSave: boolean;
-  onEdit: () => void;
-  onCancel: () => void;
-  onSave: () => void;
-}) {
-  if (!editing)
-    return (
-      <button type="button" onClick={onEdit} className={btn}>
-        Edit
-      </button>
-    );
-  return (
-    <div className="flex items-center gap-2">
-      {err && <span className="text-[12px] font-medium text-rose-600 dark:text-rose-400">{err}</span>}
-      <button type="button" disabled={saving} onClick={onCancel} className={btn}>
-        Cancel
-      </button>
-      <button type="button" disabled={!canSave || saving} onClick={onSave} className={btnPrimary}>
-        {saving && <Loader2 size={13} className="animate-spin" />}
-        Save
-      </button>
-    </div>
-  );
-}
-
-// Two parts, each read-only until its own "Edit"; nothing takes effect until
-// that part's "Save" (Cancel drops the draft). Save sends only what changed.
+// Two parts under ONE Edit; nothing takes effect until Save (Cancel drops the
+// draft). Save sends only what changed, in both parts.
 export default function MissingTimerSection() {
   const [data, setData] = useState<Resp | null>(null);
   const [error, setError] = useState<ClassifiedError | null>(null);
   const [winDraft, setWinDraft] = useState<WinDraft | null>(null); // null = view mode
   const [walDraft, setWalDraft] = useState<WalDraft | null>(null);
-  const [saving, setSaving] = useState<'win' | 'wal' | null>(null);
-  const [winErr, setWinErr] = useState<string | null>(null);
-  const [walErr, setWalErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveErr, setSaveErr] = useState<string | null>(null);
 
   const load = useCallback(() => {
     return fetch(API, { cache: 'no-store' })
@@ -154,9 +123,9 @@ export default function MissingTimerSection() {
     );
 
   // Sends the PUTs in order; on a failure shows the error and reloads (to show what did save).
-  const send = async (part: 'win' | 'wal', bodies: Record<string, unknown>[], setErr: (e: string | null) => void): Promise<boolean> => {
-    setSaving(part);
-    setErr(null);
+  const send = async (bodies: Record<string, unknown>[]): Promise<boolean> => {
+    setSaving(true);
+    setSaveErr(null);
     try {
       let last: Resp | null = null;
       for (const body of bodies) {
@@ -168,25 +137,22 @@ export default function MissingTimerSection() {
       if (last) setData(last);
       return true;
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not save.');
+      setSaveErr(e instanceof Error ? e.message : 'Could not save.');
       void load();
       return false;
     } finally {
-      setSaving(null);
+      setSaving(false);
     }
-  };
-
-  const saveWindows = async () => {
-    if (!winDraft) return;
-    const bodies = data.windows.filter((w) => winDraft[w.kind] !== w.minutes).map((w) => ({ type: 'window', kind: w.kind, minutes: winDraft[w.kind] }));
-    if (await send('win', bodies, setWinErr)) setWinDraft(null);
   };
 
   const walErrs = walDraft ? data.wallets.map((w) => scheduleError(walDraft[w.walletType].start, walDraft[w.walletType].end)) : [];
   const walFirstErr = walErrs.find(Boolean) ?? null;
-  const saveWallets = async () => {
-    if (!walDraft || walFirstErr) return;
-    const bodies: Record<string, unknown>[] = [];
+  const editing = winDraft !== null && walDraft !== null;
+  const changedBodies = (): Record<string, unknown>[] => {
+    if (!winDraft || !walDraft) return [];
+    const bodies: Record<string, unknown>[] = data.windows
+      .filter((w) => winDraft[w.kind] !== w.minutes)
+      .map((w) => ({ type: 'window', kind: w.kind, minutes: winDraft[w.kind] }));
     for (const w of data.wallets) {
       const d = walDraft[w.walletType];
       const schedStart = fromBdInput(d.start);
@@ -195,30 +161,43 @@ export default function MissingTimerSection() {
         bodies.push({ type: 'maintenance', wallet: w.walletType, manualOn: d.manualOn, schedStart, schedEnd });
       }
     }
-    if (await send('wal', bodies, setWalErr)) setWalDraft(null);
+    return bodies;
+  };
+  const saveAll = async () => {
+    if (!editing || walFirstErr) return;
+    if (await send(changedBodies())) {
+      setWinDraft(null);
+      setWalDraft(null);
+    }
+  };
+  const startEdit = () => {
+    setSaveErr(null);
+    setWinDraft(toWinDraft(data));
+    setWalDraft(toWalDraft(data));
+  };
+  const cancelEdit = () => {
+    setWinDraft(null);
+    setWalDraft(null);
+    setSaveErr(null);
   };
 
   return (
     <div className="mb-6 rounded-xl border border-border bg-white p-5 dark:bg-[#12151D]">
-      <div className="mb-4 text-[15px] font-semibold text-foreground">Missing countdown &amp; wallet maintenance</div>
-
-      <div className="mb-1.5 flex min-h-[30px] items-center justify-between gap-3">
-        <span className={heading}>Countdown</span>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-[15px] font-semibold text-foreground">Missing countdown &amp; wallet maintenance</div>
         <EditBar
-          editing={winDraft !== null}
-          saving={saving === 'win'}
-          err={winErr}
-          canSave
-          onEdit={() => {
-            setWinErr(null);
-            setWinDraft(toWinDraft(data));
-          }}
-          onCancel={() => {
-            setWinDraft(null);
-            setWinErr(null);
-          }}
-          onSave={() => void saveWindows()}
+          editing={editing}
+          saving={saving}
+          canSave={!walFirstErr && changedBodies().length > 0}
+          err={saveErr}
+          onEdit={startEdit}
+          onCancel={cancelEdit}
+          onSave={() => void saveAll()}
         />
+      </div>
+
+      <div className="mb-1.5">
+        <span className={heading}>Countdown</span>
       </div>
       <div className="mb-5 overflow-hidden rounded-lg border border-border">
         {data.windows.map((w, i) => (
@@ -228,7 +207,7 @@ export default function MissingTimerSection() {
               <select
                 aria-label={`${KIND_LABEL[w.kind]} countdown`}
                 value={winDraft[w.kind]}
-                disabled={saving === 'win'}
+                disabled={saving}
                 onChange={(e) => setWinDraft((d) => (d ? { ...d, [w.kind]: Number(e.target.value) } : d))}
                 className={ctl}
               >
@@ -248,23 +227,8 @@ export default function MissingTimerSection() {
         ))}
       </div>
 
-      <div className="mb-1.5 flex min-h-[30px] items-center justify-between gap-3">
+      <div className="mb-1.5">
         <span className={heading}>Wallet maintenance</span>
-        <EditBar
-          editing={walDraft !== null}
-          saving={saving === 'wal'}
-          err={walErr}
-          canSave={!walFirstErr}
-          onEdit={() => {
-            setWalErr(null);
-            setWalDraft(toWalDraft(data));
-          }}
-          onCancel={() => {
-            setWalDraft(null);
-            setWalErr(null);
-          }}
-          onSave={() => void saveWallets()}
-        />
       </div>
       <div className="overflow-hidden rounded-lg border border-border">
         {data.wallets.map((w, i) => {
@@ -273,7 +237,7 @@ export default function MissingTimerSection() {
           const sched = w.schedStart && w.schedEnd ? `${fmtBd(w.schedStart)} → ${fmtBd(w.schedEnd)}` : 'No schedule';
           const setW = (patch: Partial<WalDraft[MissingWalletType]>) =>
             setWalDraft((dr) => (dr ? { ...dr, [w.walletType]: { ...dr[w.walletType], ...patch } } : dr));
-          const busy = saving === 'wal';
+          const busy = saving;
           return (
             <div key={w.walletType} className={`px-4 py-3 text-[12.5px] ${i > 0 ? 'border-t border-border' : ''}`}>
               <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.8fr)_minmax(0,1fr)_40px] items-center gap-3">
@@ -290,7 +254,7 @@ export default function MissingTimerSection() {
                     {w.active ? 'Maintenance · paused' : 'Normal'}
                   </span>
                 </span>
-                <Switch on={d ? d.manualOn : w.manualOn} disabled={!d || busy} label={`${label} maintenance`} onChange={() => d && setW({ manualOn: !d.manualOn })} />
+                {d ? <Switch on={d.manualOn} disabled={busy} label={`${label} maintenance`} onChange={() => setW({ manualOn: !d.manualOn })} /> : <span />}
               </div>
               {d && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
