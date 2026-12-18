@@ -1755,6 +1755,7 @@ export default function SendMoneyOpeningPage() {
         moduleKind="opening"
         accentButtonClassName="bg-[color:var(--ui-accent)] hover:opacity-90"
         dataProduct="sendmoney"
+        openingProduct="sendmoney"
         brandOptions={[...SETTLEMENT_BRAND_OPTIONS, 'SH']}
         walletOptions={[]}
         agentRoster={roster ?? EMPTY_STRINGS}

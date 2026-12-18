@@ -354,6 +354,10 @@ type BulkImportModalProps = {
   // explicitly opts in — fully backward compatible.
   importApiBasePath?: string;
   product?: 'cashout' | 'sendmoney';
+  // Opening pages only: which product the Opening import writes to. Kept
+  // separate from `product` on purpose — `product` also changes the preview's
+  // name parsing/validation, which the Opening preview has never used.
+  openingProduct?: 'cashout' | 'sendmoney';
   // Called after a successful REAL Estimate import (not the mock path) so
   // the caller can refetch its own table data — mirrors UploadExcelModal's
   // own onImported contract.
@@ -398,6 +402,7 @@ export default function BulkImportModal({
   estimateExtractShopName,
   importApiBasePath,
   product,
+  openingProduct,
   onImported,
   estimateVariant = 'opening',
   initialEstimateKind,
@@ -1291,11 +1296,19 @@ export default function BulkImportModal({
   // Settlement/Top Up are unchanged — still the mock path, out of scope
   // for this phase.
   const handleOpeningImportStart = useCallback(async () => {
-    if (!file || !estimateApiBasePath) return;
+    if (!file) return;
+    // The Opening pages pass `openingProduct` directly. (This used to be
+    // derived from estimateApiBasePath, which the Opening pages stopped
+    // passing when the Estimate upload moved to the Balance pages — the
+    // import then silently did nothing.)
+    if (!openingProduct) {
+      setImportError('Import failed: product not set for this page.');
+      return;
+    }
+    const product = openingProduct;
     setStep('importing');
     setImportDone(0);
     setImportError(null);
-    const product = estimateApiBasePath.includes('sendmoney') ? 'sendmoney' : 'cashout';
     startImportProgress(readyRows.length);
     try {
       const formData = new FormData();
@@ -1332,7 +1345,7 @@ export default function BulkImportModal({
       setImportError(err instanceof Error ? err.message : 'Import failed.');
       setStep('validation');
     }
-  }, [file, estimateApiBasePath, onImported, skippedRows, newShopDecisions, readyRows.length, startImportProgress, finishImportProgress, stopImportProgress]);
+  }, [file, openingProduct, onImported, skippedRows, newShopDecisions, readyRows.length, startImportProgress, finishImportProgress, stopImportProgress]);
 
   // Phase 7 — Settlement/Top Up's real write, generalized from
   // handleOpeningImportStart above rather than duplicating it: same

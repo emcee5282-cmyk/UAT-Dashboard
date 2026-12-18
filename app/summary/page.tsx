@@ -1845,6 +1845,7 @@ export default function Summary() {
         moduleLabel="Opening Balance Accounts"
         templateModule="openingCashout"
         moduleKind="opening"
+        openingProduct="cashout"
         accentButtonClassName="bg-indigo-600 hover:bg-indigo-700"
         brandOptions={SETTLEMENT_BRAND_OPTIONS}
         walletOptions={[]}
