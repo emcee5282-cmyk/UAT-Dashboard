@@ -217,12 +217,12 @@ function OnOffPill({ on }: { on: boolean }) {
 }
 
 // Right-end slot of a rule line: the switch while editing, otherwise an
-// "Off" tag for a rule that's off. Fixed width so every line's fields stay
+// "On" / "Off" tag. Fixed width so every line's fields stay
 // aligned whether or not it shows anything.
 function ToggleSlot({ editing, on, onToggle, label }: { editing: boolean; on: boolean; onToggle: () => void; label: string }) {
   return (
     <div className="flex w-11 shrink-0 justify-end">
-      {editing ? <RuleSwitch on={on} onToggle={onToggle} label={label} /> : !on && <OnOffPill on={false} />}
+      {editing ? <RuleSwitch on={on} onToggle={onToggle} label={label} /> : <OnOffPill on={on} />}
     </div>
   );
 }
