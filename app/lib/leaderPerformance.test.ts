@@ -1,0 +1,89 @@
+// Run: npx tsx --test app/lib/leaderPerformance.test.ts
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  EMPTY_COUNTS,
+  OVERALL,
+  filterRows,
+  gradeCounts,
+  gradeOf,
+  leaderPerformanceCsv,
+  leaderRows,
+  periodLabel,
+  scoreOf,
+  type CaseCounts,
+  type LeaderPerformanceData,
+} from './leaderPerformance';
+
+const c = (missing: number, video: number, received: number, notReceived: number, noResponse: number, pendingMissing = 0, pendingVideo = 0): CaseCounts => ({
+  missing,
+  video,
+  received,
+  notReceived,
+  noResponse,
+  pendingMissing,
+  pendingVideo,
+});
+
+test('score: 100 with no cases, pending never lowers it, 2 decimals', () => {
+  assert.equal(scoreOf(EMPTY_COUNTS), 100);
+  assert.equal(scoreOf(c(10, 0, 0, 0, 0, 10)), 100);
+  assert.equal(scoreOf(c(20, 6, 10, 1, 9, 2, 4)), 65.38); // 100 − 9/26×100 = 65.3846…
+  assert.equal(scoreOf(c(3, 0, 0, 0, 3)), 0);
+});
+
+test('grade boundaries', () => {
+  assert.equal(gradeOf(100), 'Best');
+  assert.equal(gradeOf(90), 'Best');
+  assert.equal(gradeOf(89.99), 'Good');
+  assert.equal(gradeOf(80), 'Good');
+  assert.equal(gradeOf(79.99), 'Bad');
+  assert.equal(gradeOf(60), 'Bad');
+  assert.equal(gradeOf(59.99), 'Very Bad');
+});
+
+const data: LeaderPerformanceData = {
+  currentMonth: '2026-12',
+  months: ['2026-12', '2026-11', '2026-10'],
+  leaders: [
+    { leader: 'TANVIR', months: { '2026-12': c(10, 0, 10, 0, 0), '2026-11': c(10, 0, 5, 0, 5), '2026-10': c(0, 0, 0, 0, 0) } },
+    { leader: 'JAVED', months: { '2026-11': c(4, 1, 4, 0, 1) } },
+  ],
+  topShops: {},
+};
+
+test('month view lists only leaders with cases in that month', () => {
+  const dec = leaderRows(data, '2026-12');
+  assert.deepEqual(dec.map((r) => r.leader), ['TANVIR']);
+  assert.equal(dec[0].score, 100);
+  assert.deepEqual(leaderRows(data, '2026-10'), []);
+});
+
+test('overall: counts summed, score = average of monthly scores (months with cases only)', () => {
+  const rows = leaderRows(data, OVERALL);
+  const t = rows.find((r) => r.leader === 'TANVIR')!;
+  assert.equal(t.counts.missing, 20);
+  assert.equal(t.counts.noResponse, 5);
+  assert.equal(t.score, 75); // (100 + 50) / 2 — October (0 cases) is not averaged in
+  assert.equal(t.grade, 'Bad');
+  assert.deepEqual(t.months.map((m) => m.month), ['2026-12', '2026-11']);
+  // Worst first.
+  assert.deepEqual(rows.map((r) => r.leader), ['TANVIR', 'JAVED']);
+  assert.deepEqual(gradeCounts(rows), { Best: 0, Good: 1, Bad: 1, 'Very Bad': 0 });
+});
+
+test('filter by grade and search', () => {
+  const rows = leaderRows(data, OVERALL);
+  assert.deepEqual(filterRows(rows, 'Good', '').map((r) => r.leader), ['JAVED']);
+  assert.deepEqual(filterRows(rows, 'All', 'tan').map((r) => r.leader), ['TANVIR']);
+});
+
+test('labels and CSV', () => {
+  assert.equal(periodLabel('2026-12', '2026-12'), 'This month (December 2026)');
+  assert.equal(periodLabel('2026-11', '2026-12'), 'November 2026');
+  assert.equal(periodLabel(OVERALL, '2026-12'), 'Overall average');
+  const csv = leaderPerformanceCsv(leaderRows(data, OVERALL), OVERALL).split('\r\n');
+  assert.equal(csv.length, 1 + 3 + 2); // header + TANVIR (+2 months) + JAVED (+1 month)
+  assert.equal(csv[1], '"Overall average","TANVIR","All months","20","0","15","0","5","20","0","75.00","Bad"');
+  assert.equal(csv[2].split(',')[2], '"December 2026"');
+});

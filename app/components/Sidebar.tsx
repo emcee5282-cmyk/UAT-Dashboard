@@ -20,6 +20,7 @@ import {
   Ticket as IconTickets,
   Hourglass,
   FileMagnifyingGlass,
+  Trophy,
   UsersThree,
   type IconWeight,
 } from '@phosphor-icons/react';
@@ -197,6 +198,7 @@ const PENDING_BALANCE_ITEM = { href: '/monitoring/pending-balance', label: 'Pend
 const SUPPORT_ITEMS = [
   { href: '/staff/tickets', label: 'Tickets', icon: IconTickets },
   { href: '/missing', label: 'Missing', icon: FileMagnifyingGlass },
+  { href: '/missing/leader-performance', label: 'Leader Performance', icon: Trophy },
 ];
 
 export default function Sidebar() {
@@ -230,6 +232,11 @@ export default function Sidebar() {
   // Users → Roles, so this list is never hardcoded per role).
   const canSee = (href: string) => canOpenPage(permissions, href);
   const supportItems = SUPPORT_ITEMS.filter((item) => canSee(item.href));
+  // Longest matching link wins, so /missing/leader-performance lights only
+  // Leader Performance (not Missing too), while /staff/tickets/123 still lights Tickets.
+  const isSupportActive = (href: string) =>
+    (pathname === href || pathname.startsWith(href + '/')) &&
+    !SUPPORT_ITEMS.some((o) => o.href.length > href.length && (pathname === o.href || pathname.startsWith(o.href + '/')));
   const canSeeDailyEntry = canSee(DAILY_ENTRY_ITEM.href);
   const canSeePending = canSee(PENDING_BALANCE_ITEM.href);
   const canSeeSettings = canSee('/settings');
@@ -405,7 +412,7 @@ export default function Sidebar() {
                       href={item.href}
                       icon={item.icon}
                       label={item.label}
-                      active={pathname.startsWith(item.href)}
+                      active={isSupportActive(item.href)}
                       expanded
                       tooltip={false}
                       onClick={() => setMobileOpen(false)}
@@ -552,7 +559,7 @@ export default function Sidebar() {
                       href={item.href}
                       icon={item.icon}
                       label={item.label}
-                      active={pathname.startsWith(item.href)}
+                      active={isSupportActive(item.href)}
                       expanded={panelOpen}
                     />
                   ))}

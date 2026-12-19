@@ -52,3 +52,76 @@ export function SearchPill({
     </div>
   );
 }
+
+// Rounded dropdown — same look as the Missing page's filter selects.
+export const PILL_SELECT_CLASS =
+  'h-8 shrink-0 appearance-none rounded-full border border-[#E5E7EB] bg-white pl-[13px] pr-8 text-[11px] text-[#111827] outline-none transition-colors focus:border-[var(--ui-accent)] focus:ring-2 focus:ring-[var(--ui-accent)]/20 dark:border-[#262B38] dark:bg-[#12151D] dark:text-[#E5E7EB]';
+
+export function PillSelect<V extends string>({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: V;
+  onChange: (v: V) => void;
+  options: [V, string][];
+}) {
+  return (
+    <div className="relative shrink-0">
+      <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value as V)} className={PILL_SELECT_CLASS}>
+        {options.map(([v, l]) => (
+          <option key={v} value={v}>
+            {l}
+          </option>
+        ))}
+      </select>
+      <svg viewBox="0 0 16 16" width="10" height="10" fill="none" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#6B7280]" aria-hidden>
+        <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </div>
+  );
+}
+
+// Filter chips with a count badge — same look as the Missing page's status chips.
+export function CountChips<K extends string>({
+  chips,
+  active,
+  onSelect,
+}: {
+  chips: { key: K; label: string; count: number | null; dot?: string }[];
+  active: K;
+  onSelect: (k: K) => void;
+}) {
+  return (
+    <div className="flex shrink-0 flex-nowrap items-center gap-1">
+      {chips.map((c) => {
+        const selected = c.key === active;
+        return (
+          <button
+            key={c.key}
+            type="button"
+            onClick={() => onSelect(c.key)}
+            aria-pressed={selected}
+            className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[12px] transition-colors ${
+              selected
+                ? 'bg-[color-mix(in_srgb,var(--ui-accent)_10%,transparent)] font-semibold text-[var(--ui-accent)]'
+                : 'font-medium text-muted-foreground hover:bg-muted hover:text-foreground'
+            }`}
+          >
+            {c.dot && <span className={`h-1.5 w-1.5 rounded-full ${c.dot}`} aria-hidden />}
+            {c.label}
+            <span
+              className={`rounded-md px-1.5 text-[10.5px] font-medium tabular-nums ${
+                selected ? 'bg-white/70 text-[var(--ui-accent)] dark:bg-white/10' : 'bg-[#F1F2F5] text-muted-foreground dark:bg-[#1A1E29]'
+              }`}
+            >
+              {c.count == null ? '−' : c.count.toLocaleString('en-US')}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
