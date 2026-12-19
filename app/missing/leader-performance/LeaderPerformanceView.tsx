@@ -16,6 +16,7 @@ import { saveBlob } from '@/app/lib/saveBlob';
 import {
   GRADES,
   OVERALL,
+  SHOP_RANK_LABEL,
   filterRows,
   fmtScore,
   gradeCounts,
@@ -29,6 +30,7 @@ import {
   type Grade,
   type LeaderPerformanceData,
   type Period,
+  type ShopRank,
 } from '@/app/lib/leaderPerformance';
 
 type Loaded = { key: number; data: LeaderPerformanceData | null; error: unknown };
@@ -100,6 +102,7 @@ export default function LeaderPerformanceView({ refreshKey }: { refreshKey: numb
   const [grade, setGrade] = useState<Grade | 'All'>('All');
   const [search, setSearch] = useState('');
   const [openLeader, setOpenLeader] = useState<string | null>(null);
+  const [shopRank, setShopRank] = useState<ShopRank>('total');
 
   const rows = useMemo(() => (data && period ? leaderRows(data, period) : []), [data, period]);
   const counts = useMemo(() => gradeCounts(rows), [rows]);
@@ -141,6 +144,15 @@ export default function LeaderPerformanceView({ refreshKey }: { refreshKey: numb
           <div className="dt-skeleton h-8 w-[200px] shrink-0 rounded-full" />
         ) : (
           <PillSelect label="Period" value={period} onChange={changePeriod} options={periodOptions} />
+        )}
+        {/* How the shops under an opened leader are ranked; month view only (Overall lists months). */}
+        {!loading && !overall && (
+          <PillSelect
+            label="Top 10 shops"
+            value={shopRank}
+            onChange={setShopRank}
+            options={(Object.keys(SHOP_RANK_LABEL) as ShopRank[]).map((k): [ShopRank, string] => [k, SHOP_RANK_LABEL[k]])}
+          />
         )}
         <SearchPill value={search} onChange={setSearch} loading={loading} placeholder="Search leader" />
         <CountChips
@@ -192,7 +204,7 @@ export default function LeaderPerformanceView({ refreshKey }: { refreshKey: numb
               )}
               {shown.map((r) => {
                 const open = openLeader === r.leader;
-                const shops = !overall && data ? data.topShops[r.leader]?.[period] ?? [] : [];
+                const shops = !overall && data ? data.topShops[r.leader]?.[period]?.[shopRank] ?? [] : [];
                 return (
                   <Fragment key={r.leader}>
                     <tr
@@ -212,6 +224,13 @@ export default function LeaderPerformanceView({ refreshKey }: { refreshKey: numb
                         <GradePill grade={r.grade} />
                       </td>
                     </tr>
+                    {open && !overall && shops.length === 0 && (
+                      <tr className={`${TR_CLASS} bg-[#FAFBFC] dark:bg-[#0E1119]`}>
+                        <td colSpan={HEADERS.length + 1} className={`${TD_CLASS} pl-[42px] text-[11px] text-muted-foreground`}>
+                          No shop with a pending case right now.
+                        </td>
+                      </tr>
+                    )}
                     {open &&
                       !overall &&
                       shops.map((s, i) => (

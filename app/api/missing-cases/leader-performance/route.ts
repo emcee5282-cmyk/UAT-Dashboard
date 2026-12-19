@@ -11,9 +11,7 @@ import { sql } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
 import { authorizeApi } from '@/app/lib/auth/guard';
 import { missingOpenSql, syncMissingMaintenance } from '@/app/lib/services/missingTimerService';
-import { EMPTY_COUNTS, sumCounts, totalOf, pendingOf, type CaseCounts, type LeaderPerformanceData, type ShopCounts } from '@/app/lib/leaderPerformance';
-
-const TOP_SHOPS = 10;
+import { EMPTY_COUNTS, rankShops, sumCounts, type CaseCounts, type LeaderPerformanceData, type ShopCounts, type ShopRank } from '@/app/lib/leaderPerformance';
 
 type Row = {
   leader: string;
@@ -90,12 +88,11 @@ export async function GET(request: NextRequest) {
   const data: LeaderPerformanceData = { currentMonth, months, leaders: [], topShops: {} };
   for (const [leader, leaderMonths] of byLeader) {
     const counts: Record<string, CaseCounts> = {};
-    const top: Record<string, ShopCounts[]> = {};
+    const top: Record<string, Record<ShopRank, ShopCounts[]>> = {};
     for (const [month, shops] of leaderMonths) {
       counts[month] = shops.length ? sumCounts(shops) : { ...EMPTY_COUNTS };
-      top[month] = shops
-        .sort((a, b) => totalOf(b) - totalOf(a) || pendingOf(b) - pendingOf(a) || a.shop.localeCompare(b.shop))
-        .slice(0, TOP_SHOPS);
+      // Both rankings, so the page's "Top 10" select switches without a reload.
+      top[month] = { total: rankShops(shops, 'total'), pending: rankShops(shops, 'pending') };
     }
     data.leaders.push({ leader, months: counts });
     data.topShops[leader] = top;

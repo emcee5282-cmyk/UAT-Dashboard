@@ -123,7 +123,7 @@
 
 ## Staff → Missing → Leader Performance (/missing/leader-performance)
 - Sidebar Support, under Missing; same permission (page.missing.view — path + API live under /missing and /api/missing-cases). Read-only, fetch on open + Refresh only.
-- GET /api/missing-cases/leader-performance → counts per leader per Created month (BDT, `to_char(created_at at time zone 'Asia/Dhaka')`) + top 10 shops per leader-month; status uses missingOpenSql (pauses count as Pending). Cases with no leader skipped.
+- GET /api/missing-cases/leader-performance → counts per leader per Created month (BDT, `to_char(created_at at time zone 'Asia/Dhaka')`) + top 10 shops per leader-month in BOTH rankings (rankShops: "Most cases" = total desc, tie more pending; "Most pending" = pending desc, only shops with pending, tie more cases) — toolbar "Top 10" select, month view only, default Most cases; status uses missingOpenSql (pauses count as Pending). Cases with no leader skipped.
 - Rules in app/lib/leaderPerformance.ts (+ test): Score = 100 − NR/Total×100 (2 dp, 100 with 0 cases, Pending never lowers it); grade on the ROUNDED score; Overall = summed counts + average of monthly scores (months with cases only). Only leaders with cases in the period are listed, worst score first. Pending KPIs follow the period. Export = CSV of the current view.
 - Reusable pieces made for it — use them on new staff pages: app/components/StaffPageShell.tsx (dd-page shell + header Refresh/theme/account; /missing uses it, Pending Balance still has its own copy), app/components/KpiCard.tsx (KpiRow never wraps, shimmer while loading), ListToolbar `PillSelect` + `CountChips`.
 - Sidebar Support items: longest matching href is the active one (isSupportActive).

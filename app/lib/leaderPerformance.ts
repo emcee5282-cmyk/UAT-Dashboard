@@ -33,9 +33,28 @@ export type LeaderPerformanceData = {
   currentMonth: MonthKey;
   months: MonthKey[]; // newest first, always starts with currentMonth
   leaders: { leader: string; months: Record<MonthKey, CaseCounts> }[];
-  // Top 10 shops per leader per month (Total desc, then Pending desc).
-  topShops: Record<string, Record<MonthKey, ShopCounts[]>>;
+  // Top 10 shops per leader per month, one list per ranking (rankShops).
+  topShops: Record<string, Record<MonthKey, Record<ShopRank, ShopCounts[]>>>;
 };
+
+// How the top-10 shop list under a leader is ranked (toolbar "Top 10" select):
+// - total:   most cases (Missing + Video), tie → more Pending first.
+// - pending: most cases still pending right now; shops with none are left out.
+//   Tie → more cases first.
+export type ShopRank = 'total' | 'pending';
+export const SHOP_RANK_LABEL: Record<ShopRank, string> = { total: 'Top 10: Most cases', pending: 'Top 10: Most pending' };
+export const TOP_SHOPS = 10;
+
+export function rankShops(shops: ShopCounts[], rank: ShopRank, n = TOP_SHOPS): ShopCounts[] {
+  const byName = (a: ShopCounts, b: ShopCounts) => a.shop.localeCompare(b.shop);
+  if (rank === 'pending') {
+    return shops
+      .filter((s) => pendingOf(s) > 0)
+      .sort((a, b) => pendingOf(b) - pendingOf(a) || totalOf(b) - totalOf(a) || byName(a, b))
+      .slice(0, n);
+  }
+  return [...shops].sort((a, b) => totalOf(b) - totalOf(a) || pendingOf(b) - pendingOf(a) || byName(a, b)).slice(0, n);
+}
 
 export const GRADES = ['Best', 'Good', 'Bad', 'Very Bad'] as const;
 export type Grade = (typeof GRADES)[number];

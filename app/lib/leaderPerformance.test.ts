@@ -10,6 +10,7 @@ import {
   leaderPerformanceCsv,
   leaderRows,
   periodLabel,
+  rankShops,
   scoreOf,
   type CaseCounts,
   type LeaderPerformanceData,
@@ -86,4 +87,16 @@ test('labels and CSV', () => {
   assert.equal(csv.length, 1 + 3 + 2); // header + TANVIR (+2 months) + JAVED (+1 month)
   assert.equal(csv[1], '"Overall average","TANVIR","All months","20","0","15","0","5","20","0","75.00","Bad"');
   assert.equal(csv[2].split(',')[2], '"December 2026"');
+});
+
+test('top 10 shops: most cases vs most pending', () => {
+  const s = (shop: string, missing: number, pendingMissing: number) => ({ shop, ...c(missing, 0, 0, 0, 0, pendingMissing) });
+  const shops = [s('A', 9, 0), s('B', 1, 1), s('C', 1, 0), s('D', 3, 2), s('E', 3, 2)];
+  // Most cases: total desc, tie → more pending, then name.
+  assert.deepEqual(rankShops(shops, 'total').map((x) => x.shop), ['A', 'D', 'E', 'B', 'C']);
+  // Most pending: only shops with pending, pending desc, tie → more cases, then name.
+  assert.deepEqual(rankShops(shops, 'pending').map((x) => x.shop), ['D', 'E', 'B']);
+  const many = Array.from({ length: 15 }, (_, i) => s(`S${String(i).padStart(2, '0')}`, i + 1, 1));
+  assert.equal(rankShops(many, 'total').length, 10);
+  assert.equal(rankShops(many, 'pending')[0].shop, 'S14');
 });
