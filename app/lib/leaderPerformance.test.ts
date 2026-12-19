@@ -117,6 +117,6 @@ test('export: leader row, then its months (overall) or top-10 shops in the chose
   const byTotal = leaderPerformanceExport(withShops, rows, '2026-12', 'total');
   assert.equal(byTotal.title, 'December 2026');
   assert.equal(byTotal.childHeader, 'Shop Name');
-  assert.deepEqual(byTotal.sections[0].children.map((c) => [c.label, c.score, c.grade]), [['1. A', null, null], ['2. B', null, null]]);
-  assert.deepEqual(leaderPerformanceExport(withShops, rows, '2026-12', 'pending').sections[0].children.map((c) => c.label), ['1. B']);
+  assert.deepEqual(byTotal.sections[0].children.map((c) => [c.label, c.score, c.grade]), [['A', null, null], ['B', null, null]]);
+  assert.deepEqual(leaderPerformanceExport(withShops, rows, '2026-12', 'pending').sections[0].children.map((c) => c.label), ['B']);
 });

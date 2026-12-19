@@ -151,7 +151,7 @@ export function leaderPerformanceExport(data: LeaderPerformanceData, rows: Leade
     row: { label: '', counts: r.counts, score: r.score, grade: r.grade },
     children: overall
       ? r.months.map((m) => ({ label: monthLabel(m.month), counts: m.counts, score: m.score, grade: m.grade }))
-      : (data.topShops[r.leader]?.[period]?.[shopRank] ?? []).map((s, i) => ({ label: `${i + 1}. ${s.shop}`, counts: s, score: null, grade: null })),
+      : (data.topShops[r.leader]?.[period]?.[shopRank] ?? []).map((s) => ({ label: s.shop, counts: s, score: null, grade: null })),
   }));
   return {
     title: overall ? 'Overall average' : monthLabel(period),

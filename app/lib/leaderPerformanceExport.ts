@@ -14,6 +14,7 @@ const COUNT_HEADERS = ['Missing', 'Video Case', 'Received', 'Not Received', 'No 
 const NUMERIC_COLS = [3, 4, 5, 6, 7, 8, 9];
 const SCORE_COL = 10;
 const LEADER_COL = 1;
+const CHILD_COL = 2;
 
 const counts = (c: CaseCounts) => [c.missing, c.video, c.received, c.notReceived, c.noResponse, totalOf(c), pendingOf(c)];
 const tail = (l: ExportLine) => [l.score == null ? null : Number(fmtScore(l.score)), l.grade];
@@ -32,6 +33,7 @@ export async function buildLeaderPerformanceWorkbook(x: LeaderPerformanceExport)
     for (const child of s.children) {
       const row = ws.addRow([s.leader, child.label, ...counts(child.counts), ...tail(child)]);
       styleShopRow(row, LEADER_COL, NUMERIC_COLS);
+      row.getCell(CHILD_COL).alignment = { horizontal: 'left', vertical: 'middle' }; // shop / month name reads left
       row.getCell(SCORE_COL).numFmt = '0.00';
     }
   }
