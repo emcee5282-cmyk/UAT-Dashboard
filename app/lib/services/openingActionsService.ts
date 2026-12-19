@@ -60,13 +60,24 @@ export async function resolveOrCreateLeaderId(
   tx: Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0],
   name: string
 ): Promise<number | null> {
-  const trimmed = name.trim();
-  if (!trimmed || trimmed === '-') return null;
-  const [existing] = await tx.select({ id: schema.leaders.id }).from(schema.leaders).where(eq(schema.leaders.name, trimmed));
+  // One leader per name regardless of letter case or spaces ("Daraz" =
+  // "DARAZ" = "DA RAZ"); new leaders are stored ALL CAPS, single spaces.
+  // Same rule as scripts/_merge-duplicate-leaders.ts.
+  const display = name.trim().replace(/\s+/g, ' ').toUpperCase();
+  if (!display || display === '-') return null;
+  const key = display.replace(/ /g, '');
+  const find = () =>
+    tx
+      .select({ id: schema.leaders.id })
+      .from(schema.leaders)
+      .where(sql`regexp_replace(upper(${schema.leaders.name}), '\\s', '', 'g') = ${key}`)
+      .orderBy(schema.leaders.id)
+      .limit(1);
+  const [existing] = await find();
   if (existing) return existing.id;
-  const [inserted] = await tx.insert(schema.leaders).values({ name: trimmed }).onConflictDoNothing({ target: schema.leaders.name }).returning({ id: schema.leaders.id });
+  const [inserted] = await tx.insert(schema.leaders).values({ name: display }).onConflictDoNothing({ target: schema.leaders.name }).returning({ id: schema.leaders.id });
   if (inserted) return inserted.id;
-  const [raced] = await tx.select({ id: schema.leaders.id }).from(schema.leaders).where(eq(schema.leaders.name, trimmed));
+  const [raced] = await find();
   return raced?.id ?? null;
 }
 
