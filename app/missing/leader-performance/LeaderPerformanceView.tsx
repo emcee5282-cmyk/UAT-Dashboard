@@ -9,7 +9,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Download, Loader2 } from 'lucide-react';
 import KpiCard, { KpiRow } from '@/app/components/KpiCard';
-import { CountChips, EXPORT_BUTTON_CLASS, PillSelect, SearchPill, TABLE_WRAPPER_CLASS, TD_CLASS, TH_CLASS, TR_CLASS } from '@/app/components/ListToolbar';
+import { CountChips, EXPORT_BUTTON_CLASS, PillSelect, SearchPill, TABLE_WRAPPER_CLASS, TIX_TD_CLASS as TD_CLASS, TIX_TH_CLASS as TH_CLASS, TIX_TR_CLASS as TR_CLASS } from '@/app/components/ListToolbar';
 import TableLoadingSpinner from '@/app/components/TableLoadingSpinner';
 import ConnectionErrorState from '@/app/components/ConnectionErrorState';
 import { classifyFetchError } from '@/app/lib/errors';

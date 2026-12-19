@@ -10,13 +10,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { formatTicketId, parseTicketNumber } from '@/app/lib/ticketId';
 import { getCachedQueue, setCachedQueue, consumeReturningFromThread, getListScroll, isFreshListEntry, markListMounted, setListQuery, setListScroll, setOpenedFromList } from './queueCache';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ChevronDown, Loader2, Megaphone, Moon, RefreshCw, Search, Sun } from 'lucide-react';
+import { ChevronDown, Download, Loader2, Megaphone, Moon, RefreshCw, Search, Sun } from 'lucide-react';
 import { useVisibilityPolling } from '@/app/lib/useVisibilityPolling';
 import { BACKGROUND_POLL_HEADERS } from '@/app/lib/auth/backgroundPoll';
 import { useTheme } from '@/app/components/ThemeProvider';
 import AccountMenu from '@/app/components/AccountMenu';
 import { useCan } from '@/app/lib/auth/useSession';
 import AnnouncementsDialog from './AnnouncementsDialog';
+import { EXPORT_BUTTON_CLASS } from '@/app/components/ListToolbar';
 
 const POLL_INTERVAL_MS = 9000;
 const MINUTE = 60_000;
@@ -82,9 +83,50 @@ type Team = 'OPS' | 'ACC';
 const TEAM_LABEL: Record<Team, string> = { OPS: 'Operations Team', ACC: 'Account Team' };
 const teamOf = (t: StaffTicketRow): Team => (t.title === 'agent_concern' ? 'OPS' : 'ACC');
 
+// Export = exactly the rows the list shows (status, team, priority, type,
+// search, KPI card, All / My tickets), in on-screen order. Times in PH time.
+const PH_FULL = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Manila', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true });
+const phWhen = (iso: string | null) => (iso ? PH_FULL.format(new Date(iso)).replace(',', ' ·') : '−');
+async function exportTickets(rows: StaffTicketRow[], statusLabel: string) {
+  const { downloadStaffTableExport } = await import('@/app/lib/staffTableExport');
+  await downloadStaffTableExport({
+    sheet: 'Tickets',
+    filename: `Tickets_${statusLabel}`,
+    columns: [
+      { header: 'No.', width: 7 },
+      { header: 'Ticket', width: 10 },
+      { header: 'Created (PH)', width: 22 },
+      { header: 'Leader', width: 16, bold: true },
+      { header: 'Team', width: 12 },
+      { header: 'Concern', width: 20 },
+      { header: 'Issue', width: 22 },
+      { header: 'Shops', width: 28, left: true },
+      { header: 'Priority', width: 10 },
+      { header: 'Assignee', width: 16 },
+      { header: 'Status', width: 20 },
+      { header: 'Last activity (PH)', width: 22 },
+    ],
+    rows: rows.map((t, i) => [
+      i + 1,
+      formatTicketId(t.id),
+      phWhen(t.createdAt),
+      t.leaderName || '−',
+      TEAM_LABEL[teamOf(t)],
+      TYPE_LABEL[t.title],
+      t.issueType || '−',
+      [...t.agentCodes, ...(t.requestShopCode ? [t.requestShopCode] : [])].join(', ') || '−',
+      t.priority.charAt(0).toUpperCase() + t.priority.slice(1),
+      t.assigneeName || 'Unassigned',
+      STATUS_META[t.status].label,
+      phWhen(t.lastActivity?.at ?? t.lastMessageAt),
+    ]),
+  });
+}
+
 // 'unread' = open tickets with a leader reply the team hasn't opened yet.
-type ChipValue = 'open' | 'unread' | Status;
+type ChipValue = 'all' | 'open' | 'unread' | Status;
 const CHIPS: { value: ChipValue; label: string }[] = [
+  { value: 'all', label: 'All' }, // every status (open + closed)
   { value: 'open', label: 'Open' },
   { value: 'unread', label: 'Unread' },
   { value: 'pending', label: 'Pending' },
@@ -92,7 +134,7 @@ const CHIPS: { value: ChipValue; label: string }[] = [
   { value: 'waiting_on_leader', label: 'Waiting on leader' },
   { value: 'settled', label: 'Settled' },
   { value: 'rejected', label: 'Rejected' },
-  { value: 'closed_no_response', label: 'Closed – No response' },
+  { value: 'closed_no_response', label: 'No response' },
 ];
 
 const EMPTY_IDS: Set<number> = new Set();
@@ -237,7 +279,8 @@ function FilterSelect<T extends string>({ value, onChange, options, ariaLabel }:
         aria-label={ariaLabel}
         value={value}
         onChange={(e) => onChange(e.target.value as T)}
-        className="cursor-pointer appearance-none rounded-lg border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] py-1.5 pl-3 pr-7 text-[12px] font-medium text-foreground hover:bg-muted/30 dark:hover:bg-[#1A1E29] focus:border-foreground focus:outline-none"
+        // field-sizing:content = as wide as the CHOSEN option (not the longest), so the whole filter row fits one line
+        className="cursor-pointer appearance-none [field-sizing:content] rounded-lg border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] py-1.5 pl-3 pr-7 text-[12px] font-medium text-foreground hover:bg-muted/30 dark:hover:bg-[#1A1E29] focus:border-foreground focus:outline-none"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -308,6 +351,8 @@ export default function StaffTicketsIndexPage() {
   const [urlSearch, setUrlSearch] = useState(initial.q);
   const [messageMatchState, setMessageMatchState] = useState<{ q: string; ids: Set<number> }>({ q: '', ids: EMPTY_IDS });
   const [chip, setChip] = useState<ChipValue>(initial.chip);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState(false);
   const [activeKpi, setActiveKpi] = useState<Kpi | null>(initial.kpi);
   const [team, setTeam] = useState<'all' | Team>(initial.team);
   const [priority, setPriority] = useState<'all' | Priority>(initial.priority);
@@ -469,7 +514,7 @@ export default function StaffTicketsIndexPage() {
   );
 
   const chipCounts = useMemo(() => {
-    const c: Record<ChipValue, number> = { open: 0, unread: 0, pending: 0, ongoing: 0, waiting_on_leader: 0, settled: 0, rejected: 0, closed_no_response: 0 };
+    const c: Record<ChipValue, number> = { all: base.length, open: 0, unread: 0, pending: 0, ongoing: 0, waiting_on_leader: 0, settled: 0, rejected: 0, closed_no_response: 0 };
     for (const t of base) {
       c[t.status]++;
       if (isOpen(t)) c.open++;
@@ -478,10 +523,11 @@ export default function StaffTicketsIndexPage() {
     return c;
   }, [base]);
 
-  const closedView = chip === 'settled' || chip === 'rejected' || chip === 'closed_no_response';
+  // All includes closed tickets too, so it defaults to newest first like the closed statuses.
+  const closedView = chip === 'all' || chip === 'settled' || chip === 'rejected' || chip === 'closed_no_response';
 
   const rows = useMemo(() => {
-    let r = base.filter((t) => (chip === 'open' ? isOpen(t) : chip === 'unread' ? isOpen(t) && t.hasUnread : t.status === chip));
+    let r = chip === 'all' ? base : base.filter((t) => (chip === 'open' ? isOpen(t) : chip === 'unread' ? isOpen(t) && t.hasUnread : t.status === chip));
     if (activeKpi === 'unassigned') r = r.filter((t) => !t.assignedTo);
     if (activeKpi === 'unread') r = r.filter((t) => t.hasUnread);
     if (activeKpi === 'overdue') r = r.filter((t) => slaMinutes(t, now) > AGE_OVERDUE_MIN);
@@ -643,9 +689,9 @@ export default function StaffTicketsIndexPage() {
           })}
         </div>
 
-        {/* Search + status chips */}
-        <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
-          <div className="relative min-w-[220px] flex-1">
+        {/* One row: search + Status / Team / Priority / Type / Sort dropdowns + Announcement + All / My tickets */}
+        <div className="mb-4 flex shrink-0 flex-wrap items-center gap-2">
+          <div className="relative min-w-[180px] flex-1">
             <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
@@ -656,32 +702,22 @@ export default function StaffTicketsIndexPage() {
               }}
               placeholder="Search"
               aria-label="Search leader, ticket, agent ID or TXN ID"
-              className="w-full rounded-lg border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] py-2 pl-9 pr-3 text-[12.5px] text-foreground placeholder:text-muted-foreground/70 focus:border-foreground focus:outline-none"
+              className="w-full rounded-lg border border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] py-1.5 pl-9 pr-3 text-[12.5px] text-foreground placeholder:text-muted-foreground/70 focus:border-foreground focus:outline-none"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {CHIPS.map((c) => (
-              <button
-                key={c.value}
-                type="button"
-                onClick={() => {
-                  setChip(c.value);
-                  clearKpi();
-                }}
-                aria-pressed={chip === c.value}
-                className={`whitespace-nowrap rounded-full border px-3 py-1.5 text-[12px] font-medium ${
-                  chip === c.value ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300' : 'border-border dark:border-[#262B38] bg-card dark:bg-[#12151D] text-foreground hover:bg-muted/30 dark:hover:bg-[#1A1E29]'
-                }`}
-              >
-                {c.label}
-                {c.value !== 'settled' && c.value !== 'rejected' && c.value !== 'closed_no_response' && <span className="ml-1 text-muted-foreground">{chipCounts[c.value]}</span>}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Dropdown filters + All / My tickets */}
-        <div className="mb-4 flex shrink-0 flex-wrap items-center gap-2">
+          {/* Status (was a row of chips): default Open; counts as before, none for the closed statuses */}
+          <FilterSelect
+            ariaLabel="Status"
+            value={chip}
+            onChange={(v) => {
+              setChip(v);
+              clearKpi();
+            }}
+            options={CHIPS.map((c) => ({
+              value: c.value,
+              label: `Status: ${c.label}${c.value !== 'all' && c.value !== 'settled' && c.value !== 'rejected' && c.value !== 'closed_no_response' ? ` (${chipCounts[c.value]})` : ''}`,
+            }))}
+          />
           <FilterSelect
             ariaLabel="Team"
             value={team}
@@ -757,6 +793,23 @@ export default function StaffTicketsIndexPage() {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            disabled={exporting || tickets === null || !rows.length}
+            onClick={() => {
+              setExporting(true);
+              setExportError(false);
+              exportTickets(rows, CHIPS.find((c) => c.value === chip)?.label ?? 'All')
+                .catch(() => setExportError(true))
+                .finally(() => setExporting(false));
+            }}
+            aria-label="Export to Excel"
+            title={exportError ? 'Export failed — try again' : 'Export what the filters show'}
+            // Icon only (tooltip says Export) so the one-line filter row keeps its room.
+            className={`${EXPORT_BUTTON_CLASS.replace(/\bxl:\S+/g, '')} ${exportError ? 'border-rose-300 text-rose-600' : ''}`}
+          >
+            {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+          </button>
         </div>
 
         {error && <div className="mb-4 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">{error}</div>}

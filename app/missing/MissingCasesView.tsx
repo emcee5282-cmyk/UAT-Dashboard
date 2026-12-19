@@ -8,8 +8,8 @@
 // Slip / video: tap "View" → pop-up that loads the file straight from its link
 // (never stored on our server), with the case details beside it.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, Image as ImageIcon, Play, X } from 'lucide-react';
-import { SearchPill, TD_CLASS, TH_CLASS, TR_CLASS } from '@/app/components/ListToolbar';
+import { Download, ExternalLink, Image as ImageIcon, Loader2, Play, X } from 'lucide-react';
+import { EXPORT_BUTTON_CLASS, SearchPill, TIX_TD_CLASS as TD_CLASS, TIX_TH_CLASS as TH_CLASS, TIX_TR_CLASS as TR_CLASS } from '@/app/components/ListToolbar';
 import TableLoadingSpinner from '@/app/components/TableLoadingSpinner';
 import ConnectionErrorState from '@/app/components/ConnectionErrorState';
 import { classifyFetchError } from '@/app/lib/errors';
@@ -47,6 +47,61 @@ const BDT = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dhaka', day: 'num
 const when = (iso: string | null) => (iso ? BDT.format(new Date(iso)).replace(',', ' ·') : '−');
 const num = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 const methodLabel = (m: StaffMissingCase['method']) => (m === 'cashout' ? 'Cashout' : 'Send Money');
+// Export: full date with year, Bangladesh time.
+const BDT_FULL = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dhaka', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true });
+const whenFull = (iso: string | null) => (iso ? BDT_FULL.format(new Date(iso)).replace(',', ' ·') : '−');
+const dash = (s: string) => s || '−';
+
+// Export = every case matching the current status / method / type / wallet /
+// search (not only the rows loaded so far), newest first like the table.
+async function exportCases(f: Filters) {
+  const url = query(f).replace(/limit=\d+/, 'export=1');
+  const r = await fetch(url, { cache: 'no-store' });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const { cases } = (await r.json()) as { cases: StaffMissingCase[] };
+  const { downloadStaffTableExport } = await import('@/app/lib/staffTableExport');
+  const statusName = f.status === 'all' ? 'All' : STATUS_LABEL[f.status];
+  await downloadStaffTableExport({
+    sheet: 'Missing',
+    filename: `Missing_${statusName}`,
+    columns: [
+      { header: 'No.', width: 7 },
+      { header: 'Created (BDT)', width: 22 },
+      { header: 'Leader', width: 16, bold: true },
+      { header: 'Shop', width: 24 },
+      { header: 'Reference', width: 24 },
+      { header: 'Amount', width: 12, numeric: true },
+      { header: 'Method', width: 13 },
+      { header: 'Wallet', width: 11 },
+      { header: 'Type', width: 12 },
+      { header: 'Status', width: 14 },
+      { header: 'Answered By', width: 16 },
+      { header: 'Answered (BDT)', width: 22 },
+      { header: 'Reason', width: 26, left: true },
+      { header: 'Correct Reference', width: 20 },
+      { header: 'Remark', width: 30, left: true },
+      { header: 'Slip Link', width: 44, left: true },
+    ],
+    rows: cases.map((c, i) => [
+      i + 1,
+      whenFull(c.createdAt),
+      dash(c.leader),
+      c.shopName,
+      c.reference,
+      c.amount,
+      methodLabel(c.method),
+      missingWalletLabel(c.walletType),
+      c.kind === 'video' ? 'Video Case' : 'Missing',
+      STATUS_LABEL[c.status],
+      dash(c.answeredBy),
+      whenFull(c.answeredAt),
+      dash(c.reason),
+      dash(c.correctReference),
+      dash(c.remark),
+      dash(c.proofUrl),
+    ]),
+  });
+}
 
 function query(f: Filters, beforeId?: number) {
   const p = new URLSearchParams({ limit: String(PAGE) });
@@ -77,6 +132,8 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
   const [list, setList] = useState<List | null>(null);
   const [moreBusy, setMoreBusy] = useState(false);
   const [viewing, setViewing] = useState<StaffMissingCase | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState(false);
   // Chip counts stay from the last first-page load (status filter doesn't change them).
   const [counts, setCounts] = useState<Counts | null>(null);
 
@@ -169,6 +226,23 @@ export default function MissingCasesView({ refreshKey }: { refreshKey: number })
             <Select label="Filter by method" value={method} onChange={setMethod} options={[['all', 'All methods'], ['cashout', 'Cashout'], ['sendmoney', 'Send Money']]} />
             <Select label="Filter by type" value={kind} onChange={setKind} options={[['all', 'All types'], ['missing', 'Missing'], ['video', 'Video Case']]} />
             <Select label="Filter by wallet" value={wallet} onChange={setWallet} options={[['all', 'All wallets'], ...MISSING_WALLET_TYPES.map((w): [string, string] => [w, MISSING_WALLET_LABEL[w]])]} />
+            <button
+              type="button"
+              disabled={exporting || !current || !!current.error || !rows.length}
+              onClick={() => {
+                setExporting(true);
+                setExportError(false);
+                exportCases(filters)
+                  .catch(() => setExportError(true))
+                  .finally(() => setExporting(false));
+              }}
+              aria-label="Export to Excel"
+              title={exportError ? 'Export failed — try again' : 'Export what the filters show'}
+              className={`${EXPORT_BUTTON_CLASS} ${exportError ? 'border-rose-300 text-rose-600' : ''}`}
+            >
+              {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+              <span className="hidden xl:inline">{exportError ? 'Retry export' : 'Export'}</span>
+            </button>
           </div>
         </div>
 

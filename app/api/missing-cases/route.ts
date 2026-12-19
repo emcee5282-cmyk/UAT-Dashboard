@@ -2,6 +2,7 @@
 // (/api/integrations/missing-cases), all leaders, newest first — read-only.
 // Paged by id cursor so the page only ever loads 30 at a time:
 //   ?limit=30&before_id=<smallest id shown>  → the next (older) 30
+//   ?export=1 → every match (≤10,000) for the Export button
 // Filters: ?q= (shop / reference / leader / wallet), ?status= pending | nr |
 // received | not_received, ?method= cashout | sendmoney, ?kind= missing | video,
 // ?wallet= nagad | bkash | rocket | upay.
@@ -16,6 +17,7 @@ import { MISSING_ANSWER_WINDOW_MS, parseMissingWalletType, type MissingWalletTyp
 import { missingOpenSql, syncMissingMaintenance } from '@/app/lib/services/missingTimerService';
 
 const MAX_LIMIT = 100;
+const EXPORT_MAX = 10000;
 const STATUSES = ['pending', 'nr', 'received', 'not_received'] as const;
 type Status = (typeof STATUSES)[number];
 
@@ -68,8 +70,10 @@ export async function GET(request: NextRequest) {
   if (auth instanceof NextResponse) return auth;
 
   const p = request.nextUrl.searchParams;
-  const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(p.get('limit')) || 30)));
-  const beforeId = Math.floor(Number(p.get('before_id')) || 0);
+  // ?export=1 → every case matching the filters (Export button), no paging / counts.
+  const isExport = p.get('export') === '1';
+  const limit = isExport ? EXPORT_MAX : Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(p.get('limit')) || 30)));
+  const beforeId = isExport ? 0 : Math.floor(Number(p.get('before_id')) || 0);
   const q = (p.get('q') ?? '').trim().slice(0, 100);
   const statusRaw = p.get('status') ?? '';
   const status = (STATUSES as readonly string[]).includes(statusRaw) ? (statusRaw as Status) : null;
@@ -114,7 +118,7 @@ export async function GET(request: NextRequest) {
       ${from} ${where(listFilters)}
       order by m.id desc
       limit ${limit + 1}`),
-    beforeId > 0
+    beforeId > 0 || isExport
       ? Promise.resolve(null)
       : db.execute(sql`select ${statusExpr} as status, count(*)::int as n ${from} ${where([])} group by 1`),
   ]);

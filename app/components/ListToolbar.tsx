@@ -22,6 +22,15 @@ export const TH_CLASS =
 export const TR_CLASS = 'dt-row-stagger-in border-b border-[#ECEFF3] dark:border-[#1A1E29]';
 export const TD_CLASS = 'px-5 py-2';
 
+// Staff Tickets queue look (Missing + Leader Performance): white header with
+// normal-case labels, roomier rows, a line under every row, row hover. The
+// line is drawn on the CELLS — those tables use border-separate (sticky
+// header / pinned column), where a border on <tr> is never painted.
+export const TIX_TH_CLASS =
+  'sticky top-0 z-[2] border-b border-border bg-card px-4 py-3 text-[11px] font-semibold text-muted-foreground dark:border-[#262B38] dark:bg-[#12151D]';
+export const TIX_TR_CLASS = 'dt-row-stagger-in transition-colors hover:bg-muted/30 dark:hover:bg-[#1A1E29]';
+export const TIX_TD_CLASS = 'border-b border-border px-4 py-4 dark:border-[#262B38] [tr:last-child>&]:border-b-0';
+
 export function SearchPill({
   value,
   onChange,
