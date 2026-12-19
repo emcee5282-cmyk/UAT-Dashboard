@@ -379,6 +379,22 @@
 .agent-app .profile b{display:block;font-size:17px;font-weight:700}
 .agent-app .profile span{display:block;font-size:13px;color:var(--muted);margin-top:2px}
 .agent-app .profile span span{display:inline;margin:0}
+/* Missing response rate (AccountDropdown ResponseRate): under the profile row, divider, label + grade pill, % , bar with the 80% target mark. */
+.agent-app .profile.pf-card{flex-direction:column;align-items:stretch;gap:0}
+.agent-app .pf-row{display:flex;align-items:center;gap:14px;min-width:0}
+.agent-app .profile .pf-txt{min-width:0;flex:1}
+.agent-app .profile .pf-txt b,.agent-app .profile .pf-txt>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-app .pf-rate{--rc-l:38%;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+[data-theme="dark"] .agent-app .pf-rate{--rc-l:62%}
+.agent-app .pf-rate-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.agent-app .profile .pf-rate-top>span{margin:0;font-size:13px;color:var(--muted)}
+.agent-app .pf-rate-top em{font-style:normal;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid}
+.agent-app .profile .pf-rate>b{display:block;font-size:22px;font-weight:700;line-height:1.2;margin:6px 0 8px;font-variant-numeric:tabular-nums}
+.agent-app .pf-bar{position:relative;height:6px;border-radius:999px;background:var(--line)}
+.agent-app .pf-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:999px;transition:width .4s ease}
+.agent-app .pf-bar s{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;border-radius:1px;background:var(--ink)}
+.agent-app .pf-rate small{display:block;position:relative;height:16px;margin-top:4px}
+.agent-app .profile .pf-rate small span{position:absolute;top:0;margin:0;transform:translateX(-50%);font-size:11px;color:var(--muted);white-space:nowrap}
 .agent-app .grp-lbl{font-size:12px;font-weight:600;color:var(--muted);margin:20px 4px 8px}
 .agent-app .grp{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--surface)}
 .agent-app .row{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 14px;border:0;background:var(--surface);

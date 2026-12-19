@@ -36,16 +36,18 @@ import {
 type Loaded = { key: number; data: LeaderPerformanceData | null; error: unknown };
 
 const GRADE_TONE: Record<Grade, { pill: string; dot: string }> = {
-  Best: { pill: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300', dot: 'bg-emerald-500' },
+  Excellent: { pill: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300', dot: 'bg-emerald-500' },
   Good: { pill: 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-300', dot: 'bg-blue-500' },
-  Bad: { pill: 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300', dot: 'bg-amber-500' },
-  'Very Bad': { pill: 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300', dot: 'bg-rose-500' },
+  Fair: { pill: 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300', dot: 'bg-amber-500' },
+  Poor: { pill: 'border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-900/50 dark:bg-orange-950/40 dark:text-orange-300', dot: 'bg-orange-500' },
+  'Very Poor': { pill: 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300', dot: 'bg-rose-500' },
 };
 const LEGEND: [Grade, string][] = [
-  ['Best', 'Best 90+'],
-  ['Good', 'Good 80–89.99'],
-  ['Bad', 'Bad 60–79.99'],
-  ['Very Bad', 'Very Bad <60'],
+  ['Excellent', 'Excellent 90–100%'],
+  ['Good', 'Good 80–89%'],
+  ['Fair', 'Fair 70–79%'],
+  ['Poor', 'Poor 60–69%'],
+  ['Very Poor', 'Very Poor <60%'],
 ];
 const HEADERS = ['Missing', 'Video Case', 'Received', 'Not Received', 'No Response', 'Total', 'Pending', 'Score', 'Status'];
 const num = (n: number) => n.toLocaleString('en-US');
@@ -135,14 +137,15 @@ export default function LeaderPerformanceView({ refreshKey }: { refreshKey: numb
       <KpiRow>
         <KpiCard loading={loading} label="Pending Missing" value={num(pendingMissing)} sub="Still pending" />
         <KpiCard loading={loading} label="Pending Video Case" value={num(pendingVideo)} sub="Still pending" />
-        <KpiCard loading={loading} label="Best" value={num(counts.Best)} sub="90 and above" />
-        <KpiCard loading={loading} label="Good" value={num(counts.Good)} sub="80 to 89.99" />
+        <KpiCard loading={loading} label="Excellent" value={num(counts.Excellent)} sub="90–100%" />
+        <KpiCard loading={loading} label="Good" value={num(counts.Good)} sub="80–89%" />
+        {/* Everything below the 80% target in one red card (keeps 5 cards on one row). */}
         <KpiCard
           loading={loading}
           tone="danger"
-          label="Bad / Very Bad"
-          value={num(counts.Bad + counts['Very Bad'])}
-          sub={`Bad ${num(counts.Bad)} · Very Bad ${num(counts['Very Bad'])}`}
+          label="Fair / Poor / Very Poor"
+          value={num(counts.Fair + counts.Poor + counts['Very Poor'])}
+          sub={`Fair ${num(counts.Fair)} · Poor ${num(counts.Poor)} · Very Poor ${num(counts['Very Poor'])}`}
         />
       </KpiRow>
 

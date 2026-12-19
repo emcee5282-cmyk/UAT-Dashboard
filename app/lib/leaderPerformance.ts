@@ -8,8 +8,9 @@
 // - Total = Missing + Video Case (every status).
 // - Score = 100 − (No Response ÷ Total) × 100, rounded to 2 decimals; 100 with
 //   0 cases. Pending never lowers it — only No Response does.
-// - Grade: Best ≥ 90 · Good 80–89.99 · Bad 60–79.99 · Very Bad < 60 (on the
-//   rounded score, so the grade always matches the number shown).
+// - Grade: Excellent ≥ 90 · Good 80–89.99 · Fair 70–79.99 · Poor 60–69.99 ·
+//   Very Poor < 60 (on the rounded score, so the grade always matches the
+//   number shown).
 // - Overall average: counts = sum of every month; score = average of that
 //   leader's monthly scores, only months where the leader has cases.
 
@@ -56,7 +57,7 @@ export function rankShops(shops: ShopCounts[], rank: ShopRank, n = TOP_SHOPS): S
   return [...shops].sort((a, b) => totalOf(b) - totalOf(a) || pendingOf(b) - pendingOf(a) || byName(a, b)).slice(0, n);
 }
 
-export const GRADES = ['Best', 'Good', 'Bad', 'Very Bad'] as const;
+export const GRADES = ['Excellent', 'Good', 'Fair', 'Poor', 'Very Poor'] as const;
 export type Grade = (typeof GRADES)[number];
 
 export const EMPTY_COUNTS: CaseCounts = { missing: 0, video: 0, received: 0, notReceived: 0, noResponse: 0, pendingMissing: 0, pendingVideo: 0 };
@@ -71,10 +72,11 @@ export function scoreOf(c: CaseCounts): number {
 }
 
 export function gradeOf(score: number): Grade {
-  if (score >= 90) return 'Best';
+  if (score >= 90) return 'Excellent';
   if (score >= 80) return 'Good';
-  if (score >= 60) return 'Bad';
-  return 'Very Bad';
+  if (score >= 70) return 'Fair';
+  if (score >= 60) return 'Poor';
+  return 'Very Poor';
 }
 
 export function sumCounts(list: CaseCounts[]): CaseCounts {
@@ -114,7 +116,7 @@ export function leaderRows(data: LeaderPerformanceData, period: Period): LeaderR
 }
 
 export function gradeCounts(rows: LeaderRow[]): Record<Grade, number> {
-  const c: Record<Grade, number> = { Best: 0, Good: 0, Bad: 0, 'Very Bad': 0 };
+  const c: Record<Grade, number> = { Excellent: 0, Good: 0, Fair: 0, Poor: 0, 'Very Poor': 0 };
   for (const r of rows) c[r.grade]++;
   return c;
 }
@@ -160,3 +162,6 @@ export function leaderPerformanceExport(data: LeaderPerformanceData, rows: Leade
     total: sumCounts(rows.map((r) => r.counts)),
   };
 }
+
+// Agent app grade card (GET /api/leader/performance): this month, own scope.
+export type LeaderGrade = { month: MonthKey; score: number; grade: Grade; total: number };

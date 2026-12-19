@@ -34,13 +34,15 @@ test('score: 100 with no cases, pending never lowers it, 2 decimals', () => {
 });
 
 test('grade boundaries', () => {
-  assert.equal(gradeOf(100), 'Best');
-  assert.equal(gradeOf(90), 'Best');
+  assert.equal(gradeOf(100), 'Excellent');
+  assert.equal(gradeOf(90), 'Excellent');
   assert.equal(gradeOf(89.99), 'Good');
   assert.equal(gradeOf(80), 'Good');
-  assert.equal(gradeOf(79.99), 'Bad');
-  assert.equal(gradeOf(60), 'Bad');
-  assert.equal(gradeOf(59.99), 'Very Bad');
+  assert.equal(gradeOf(79.99), 'Fair');
+  assert.equal(gradeOf(70), 'Fair');
+  assert.equal(gradeOf(69.99), 'Poor');
+  assert.equal(gradeOf(60), 'Poor');
+  assert.equal(gradeOf(59.99), 'Very Poor');
 });
 
 const data: LeaderPerformanceData = {
@@ -66,11 +68,11 @@ test('overall: counts summed, score = average of monthly scores (months with cas
   assert.equal(t.counts.missing, 20);
   assert.equal(t.counts.noResponse, 5);
   assert.equal(t.score, 75); // (100 + 50) / 2 — October (0 cases) is not averaged in
-  assert.equal(t.grade, 'Bad');
+  assert.equal(t.grade, 'Fair');
   assert.deepEqual(t.months.map((m) => m.month), ['2026-12', '2026-11']);
   // Worst first.
   assert.deepEqual(rows.map((r) => r.leader), ['TANVIR', 'JAVED']);
-  assert.deepEqual(gradeCounts(rows), { Best: 0, Good: 1, Bad: 1, 'Very Bad': 0 });
+  assert.deepEqual(gradeCounts(rows), { Excellent: 0, Good: 1, Fair: 1, Poor: 0, 'Very Poor': 0 });
 });
 
 test('filter by grade and search', () => {
