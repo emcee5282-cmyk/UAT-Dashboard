@@ -2,17 +2,17 @@
 
 // Leader Performance: one row per leader graded by the No Response share of
 // the Missing / Video cases posted to them (rules: app/lib/leaderPerformance.ts).
+// Export = Excel (Stagnant template), see app/lib/leaderPerformanceExport.ts.
 // Loads once on open and on the header Refresh (no auto-refresh); switching
 // period / grade / search works on the loaded data. Loading = the app's own
 // KPI shimmer + table spinner, rows fade in (dt-row-stagger-in).
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Download } from 'lucide-react';
+import { ChevronRight, Download, Loader2 } from 'lucide-react';
 import KpiCard, { KpiRow } from '@/app/components/KpiCard';
 import { CountChips, EXPORT_BUTTON_CLASS, PillSelect, SearchPill, TABLE_WRAPPER_CLASS, TD_CLASS, TH_CLASS, TR_CLASS } from '@/app/components/ListToolbar';
 import TableLoadingSpinner from '@/app/components/TableLoadingSpinner';
 import ConnectionErrorState from '@/app/components/ConnectionErrorState';
 import { classifyFetchError } from '@/app/lib/errors';
-import { saveBlob } from '@/app/lib/saveBlob';
 import {
   GRADES,
   OVERALL,
@@ -20,7 +20,7 @@ import {
   filterRows,
   fmtScore,
   gradeCounts,
-  leaderPerformanceCsv,
+  leaderPerformanceExport,
   leaderRows,
   monthLabel,
   pendingOf,
@@ -115,10 +115,17 @@ export default function LeaderPerformanceView({ refreshKey }: { refreshKey: numb
     setOpenLeader(null);
   }
 
-  async function exportCsv() {
-    if (!data || !period) return;
-    const name = (overall ? 'overall-average' : monthLabel(period)).toLowerCase().replace(/\s+/g, '-');
-    await saveBlob(new Blob(['﻿' + leaderPerformanceCsv(shown, period)], { type: 'text/csv;charset=utf-8' }), `leader-performance-${name}.csv`);
+  // Excel, Stagnant template: each leader with what opens under it on screen.
+  const [exporting, setExporting] = useState(false);
+  async function exportXlsx() {
+    if (!data || !period || exporting) return;
+    setExporting(true);
+    try {
+      const { downloadLeaderPerformanceExport } = await import('@/app/lib/leaderPerformanceExport');
+      await downloadLeaderPerformanceExport(leaderPerformanceExport(data, shown, period, shopRank));
+    } finally {
+      setExporting(false);
+    }
   }
 
   const periodOptions: [Period, string][] = data ? [...data.months.map((m): [Period, string] => [m, periodLabel(m, data.currentMonth)]), [OVERALL, 'Overall average']] : [];
@@ -163,8 +170,8 @@ export default function LeaderPerformanceView({ refreshKey }: { refreshKey: numb
             ...GRADES.map((g) => ({ key: g, label: g, count: loading ? null : counts[g], dot: GRADE_TONE[g].dot })),
           ]}
         />
-        <button type="button" onClick={exportCsv} disabled={loading || !shown.length} aria-label="Export CSV" title="Export" className={`${EXPORT_BUTTON_CLASS} ml-auto`}>
-          <Download size={13} />
+        <button type="button" onClick={exportXlsx} disabled={loading || exporting || !shown.length} aria-label="Export to Excel" title="Export" className={`${EXPORT_BUTTON_CLASS} ml-auto`}>
+          {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
           <span className="hidden xl:inline">Export</span>
         </button>
       </div>

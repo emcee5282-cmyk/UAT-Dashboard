@@ -136,17 +136,27 @@ export function periodLabel(p: Period, currentMonth: MonthKey): string {
 
 export const fmtScore = (s: number) => s.toFixed(2);
 
-// CSV of the current view. Overall adds each leader's month rows under it.
-export function leaderPerformanceCsv(rows: LeaderRow[], period: Period): string {
-  const label = period === OVERALL ? 'Overall average' : monthLabel(period);
-  const lines: (string | number)[][] = [
-    ['Period', 'Leader', 'Month', 'Missing', 'Video Case', 'Received', 'Not Received', 'No Response', 'Total', 'Pending', 'Score', 'Status'],
-  ];
-  const line = (leader: string, month: string, c: CaseCounts, score: number, grade: Grade) =>
-    lines.push([label, leader, month, c.missing, c.video, c.received, c.notReceived, c.noResponse, totalOf(c), pendingOf(c), fmtScore(score), grade]);
-  for (const r of rows) {
-    line(r.leader, period === OVERALL ? 'All months' : label, r.counts, r.score, r.grade);
-    if (period === OVERALL) for (const m of r.months) line(r.leader, monthLabel(m.month), m.counts, m.score, m.grade);
-  }
-  return lines.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+// Export = the current view, leader by leader like the Stagnant Balances
+// export: a leader row, then what opens under it on screen — its top 10 shops
+// in the selected Top 10 ranking (month), or one row per month (Overall) —
+// then one TOTAL over every exported leader. Styled by leaderPerformanceExport.ts.
+export type ExportLine = { label: string; counts: CaseCounts; score: number | null; grade: Grade | null };
+export type ExportSection = { leader: string; row: ExportLine; children: ExportLine[] };
+export type LeaderPerformanceExport = { title: string; childHeader: 'Shop Name' | 'Month'; sections: ExportSection[]; total: CaseCounts };
+
+export function leaderPerformanceExport(data: LeaderPerformanceData, rows: LeaderRow[], period: Period, shopRank: ShopRank): LeaderPerformanceExport {
+  const overall = period === OVERALL;
+  const sections = rows.map((r): ExportSection => ({
+    leader: r.leader,
+    row: { label: '', counts: r.counts, score: r.score, grade: r.grade },
+    children: overall
+      ? r.months.map((m) => ({ label: monthLabel(m.month), counts: m.counts, score: m.score, grade: m.grade }))
+      : (data.topShops[r.leader]?.[period]?.[shopRank] ?? []).map((s, i) => ({ label: `${i + 1}. ${s.shop}`, counts: s, score: null, grade: null })),
+  }));
+  return {
+    title: overall ? 'Overall average' : monthLabel(period),
+    childHeader: overall ? 'Month' : 'Shop Name',
+    sections,
+    total: sumCounts(rows.map((r) => r.counts)),
+  };
 }

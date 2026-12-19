@@ -7,7 +7,7 @@ import {
   filterRows,
   gradeCounts,
   gradeOf,
-  leaderPerformanceCsv,
+  leaderPerformanceExport,
   leaderRows,
   periodLabel,
   rankShops,
@@ -79,15 +79,6 @@ test('filter by grade and search', () => {
   assert.deepEqual(filterRows(rows, 'All', 'tan').map((r) => r.leader), ['TANVIR']);
 });
 
-test('labels and CSV', () => {
-  assert.equal(periodLabel('2026-12', '2026-12'), 'This month (December 2026)');
-  assert.equal(periodLabel('2026-11', '2026-12'), 'November 2026');
-  assert.equal(periodLabel(OVERALL, '2026-12'), 'Overall average');
-  const csv = leaderPerformanceCsv(leaderRows(data, OVERALL), OVERALL).split('\r\n');
-  assert.equal(csv.length, 1 + 3 + 2); // header + TANVIR (+2 months) + JAVED (+1 month)
-  assert.equal(csv[1], '"Overall average","TANVIR","All months","20","0","15","0","5","20","0","75.00","Bad"');
-  assert.equal(csv[2].split(',')[2], '"December 2026"');
-});
 
 test('top 10 shops: most cases vs most pending', () => {
   const s = (shop: string, missing: number, pendingMissing: number) => ({ shop, ...c(missing, 0, 0, 0, 0, pendingMissing) });
@@ -99,4 +90,33 @@ test('top 10 shops: most cases vs most pending', () => {
   const many = Array.from({ length: 15 }, (_, i) => s(`S${String(i).padStart(2, '0')}`, i + 1, 1));
   assert.equal(rankShops(many, 'total').length, 10);
   assert.equal(rankShops(many, 'pending')[0].shop, 'S14');
+});
+
+test('labels', () => {
+  assert.equal(periodLabel('2026-12', '2026-12'), 'This month (December 2026)');
+  assert.equal(periodLabel('2026-11', '2026-12'), 'November 2026');
+  assert.equal(periodLabel(OVERALL, '2026-12'), 'Overall average');
+});
+
+test('export: leader row, then its months (overall) or top-10 shops in the chosen ranking (month)', () => {
+  const ov = leaderPerformanceExport(data, leaderRows(data, OVERALL), OVERALL, 'total');
+  assert.equal(ov.title, 'Overall average');
+  assert.equal(ov.childHeader, 'Month');
+  assert.deepEqual(ov.sections.map((s) => [s.leader, s.row.score, s.children.map((c) => c.label)]), [
+    ['TANVIR', 75, ['December 2026', 'November 2026']],
+    ['JAVED', 80, ['November 2026']],
+  ]);
+  assert.equal(ov.total.missing, 24);
+
+  const shop = (s: string, missing: number, pendingMissing: number) => ({ shop: s, ...c(missing, 0, 0, 0, 0, pendingMissing) });
+  const withShops: LeaderPerformanceData = {
+    ...data,
+    topShops: { TANVIR: { '2026-12': { total: [shop('A', 7, 0), shop('B', 3, 1)], pending: [shop('B', 3, 1)] } } },
+  };
+  const rows = leaderRows(withShops, '2026-12');
+  const byTotal = leaderPerformanceExport(withShops, rows, '2026-12', 'total');
+  assert.equal(byTotal.title, 'December 2026');
+  assert.equal(byTotal.childHeader, 'Shop Name');
+  assert.deepEqual(byTotal.sections[0].children.map((c) => [c.label, c.score, c.grade]), [['1. A', null, null], ['2. B', null, null]]);
+  assert.deepEqual(leaderPerformanceExport(withShops, rows, '2026-12', 'pending').sections[0].children.map((c) => c.label), ['1. B']);
 });
