@@ -5,6 +5,7 @@
 // no leader/shop id is ever read from the request, so a leader can never
 // see another leader's shops. SDP, frozen amount and the other internal
 // columns are deliberately never sent.
+// Terms & conditions: 403 tnc_required until the active version is accepted.
 import { NextRequest, NextResponse } from 'next/server';
 import { and, eq, inArray, max } from 'drizzle-orm';
 import { getDb } from '@/app/lib/db/client';
@@ -15,6 +16,7 @@ import { authorizeApi } from '@/app/lib/auth/guard';
 import { filterByScope, getAgentScope } from '@/app/lib/auth/agentScope';
 import { getAgentBalances, type Product } from '@/app/lib/services/balanceService';
 import { MISSING_WALLET_TYPES } from '@/app/lib/missingCases';
+import { requireTncAccepted } from '@/app/lib/services/tncService';
 
 type LeaderBalanceRow = {
   agentId: number;
@@ -59,6 +61,10 @@ export async function GET(request: NextRequest) {
   if (!scope) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
+  // Terms & conditions gate (server side): 403 {"error":"tnc_required"} until this
+  // account accepted the active version; the page then shows the blocking modal.
+  const tncGate = await requireTncAccepted(session.userId);
+  if (tncGate) return tncGate;
 
   const roster = await getDb().select({ id: agents.id, code: agents.agentCode }).from(agents).where(eq(agents.leaderId, scope.leaderId));
   const own = filterByScope(scope, roster, (a) => a.code);

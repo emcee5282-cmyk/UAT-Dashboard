@@ -21,6 +21,8 @@ import FilterDropdown from '@/app/components/agent/FilterDropdown';
 import { MISSING_WALLET_LABEL, MISSING_WALLET_TYPES } from '@/app/lib/missingCases';
 import type { AgentShopStatus } from '@/app/lib/agentShopStatus';
 import { bdTodayYmd, formatLastActiveLabel } from '@/app/lib/lastActiveLabel';
+import TncSheet from '@/app/components/agent/TncSheet';
+import { TNC_REQUIRED } from '@/app/lib/tnc';
 
 type Row = {
   agentId: number;
@@ -39,6 +41,8 @@ type St = 'all' | AgentShopStatus;
 type Item = { row: Row; key: string; line: Exclude<Line, 'all'> };
 type Derived = {
   items: Item[]; // sorted by Agent WD, highest first
+  itemsAz: Item[]; // same rows, shop name A – Z (numbers in order: 2 before 12)
+  itemsBal: Item[]; // same rows, Company balance highest first
   // Summary tiles per Status filter × line chip (All / Cashout / Send Money)
   summary: Record<St, Record<Line, Summary>>;
   lastUpdate: string | null;
@@ -73,7 +77,10 @@ function derive(d: Data): Derived {
       }
     }
   }
-  return { items, summary, lastUpdate: d.lastUpdate };
+  const az = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+  const itemsAz = [...items].sort((a, b) => az.compare(a.row.agentCode, b.row.agentCode));
+  const itemsBal = [...items].sort((a, b) => b.row.companyBalance - a.row.companyBalance);
+  return { items, itemsAz, itemsBal, summary, lastUpdate: d.lastUpdate };
 }
 
 // Module-level: survives switching tabs (client navigation).
@@ -88,19 +95,39 @@ export default function LeaderBalancePage() {
   const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
   const [wallet, setWallet] = useState('all');
+  // 'all' = default "Discrep." (discrepancy high to low) so the pill stays
+  // un-highlighted; 'bal' = H – L (Company balance high to low); 'az' = shop name A – Z.
+  const [sort, setSort] = useState<'all' | 'bal' | 'az'>('all');
 
   // Fetch on open (with a cache this is a background refresh) and on
   // pull-to-refresh. A failed refresh keeps the list already shown.
   const alive = useRef(true);
+  // Terms & conditions gate: the API answers 403 tnc_required until this
+  // account accepted the active version (server-side). Then no balances are
+  // shown — not even an earlier cached list — only the blocking modal.
+  const [tncGate, setTncGate] = useState(false);
   const reload = useCallback(
     () =>
       fetch('/api/leader/balances', { cache: 'no-store' })
-        .then((r) => (r.ok ? (r.json() as Promise<Data>) : Promise.reject()))
+        .then(async (r) => {
+          if (r.ok) return r.json() as Promise<Data>;
+          if (r.status === 403 && ((await r.json().catch(() => null)) as { error?: string } | null)?.error === TNC_REQUIRED) {
+            cache = null;
+            if (alive.current) {
+              setData(null);
+              setTncGate(true);
+            }
+            return null;
+          }
+          return Promise.reject();
+        })
         .then((d) => {
+          if (!d) return;
           cache = derive(d);
           if (!alive.current) return;
           setData(cache);
           setError(false);
+          setTncGate(false);
         })
         .catch(() => {
           if (alive.current) setError(true);
@@ -120,19 +147,20 @@ export default function LeaderBalancePage() {
     return () => clearTimeout(t);
   }, [qInput]);
 
-  // Status + Wallet + search over the full list (already sorted, so no
-  // re-sort). Wallet: a shop with several wallets shows if ANY matches.
+  // Status + Wallet + search over the full list (both orders are pre-sorted,
+  // so no re-sort). Wallet: a shop with several wallets shows if ANY matches.
   const hasWallet = useCallback((it: Item) => wallet === 'all' || (it.row.wallets ?? []).includes(wallet), [wallet]);
   const matched = useMemo(() => {
     if (!data) return [];
-    if (status === 'all' && wallet === 'all' && !q) return data.items;
-    return data.items.filter((it) => (status === 'all' || it.row.status === status) && hasWallet(it) && (!q || it.key.includes(q)));
-  }, [data, status, wallet, hasWallet, q]);
+    const base = sort === 'az' ? data.itemsAz : sort === 'bal' ? data.itemsBal : data.items;
+    if (status === 'all' && wallet === 'all' && !q) return base;
+    return base.filter((it) => (status === 'all' || it.row.status === status) && hasWallet(it) && (!q || it.key.includes(q)));
+  }, [data, sort, status, wallet, hasWallet, q]);
   const list = useMemo(() => (line === 'all' ? matched : matched.filter((it) => it.line === line)), [matched, line]);
 
   // Back to the first 30 whenever the result set's filters change (not on
   // a background refresh, which keeps the user's place).
-  const filterKey = `${line}|${status}|${wallet}|${q}`;
+  const filterKey = `${line}|${status}|${wallet}|${q}|${sort}`;
   const [shown, setShown] = useState({ key: filterKey, n: PAGE });
   if (shown.key !== filterKey) setShown({ key: filterKey, n: PAGE });
   const n = shown.key === filterKey ? shown.n : PAGE;
@@ -193,6 +221,17 @@ export default function LeaderBalancePage() {
           options={STATUSES.map((st) => [st, st === 'all' ? g('allStatus') : g(st)] as const)}
           onChange={(v) => setStatus(v as St)}
         />
+        <FilterDropdown
+          id="dd-sort"
+          value={sort}
+          placeholder={g('sortDisc')}
+          options={[
+            ['bal', g('sortBal')],
+            ['az', g('sortAz')],
+            ['all', g('sortDiscFull')], // menu: full word; the pill shows the short placeholder
+          ]}
+          onChange={(v) => setSort(v as 'all' | 'bal' | 'az')}
+        />
       </div>
     </>
   );
@@ -236,6 +275,7 @@ export default function LeaderBalancePage() {
           <div className="empty">{g('noShops')}</div>
         )}
       </div>
+      {tncGate && <TncSheet mode="gate" onAccepted={() => void reload()} />}
     </AgentShell>
   );
 }

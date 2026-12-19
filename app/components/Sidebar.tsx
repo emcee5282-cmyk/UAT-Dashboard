@@ -22,6 +22,7 @@ import {
   FileMagnifyingGlass,
   Trophy,
   UsersThree,
+  FileText as IconTerms,
   type IconWeight,
 } from '@phosphor-icons/react';
 import { Badge } from '@/components/ui/badge';
@@ -241,6 +242,7 @@ export default function Sidebar() {
   const canSeePending = canSee(PENDING_BALANCE_ITEM.href);
   const canSeeSettings = canSee('/settings');
   const canManageUsers = canSee('/admin/users');
+  const canManageTnc = canSee('/admin/terms');
 
   const resolveHref = (canonicalCashoutHref: string) =>
     activeProduct === 'cashout' ? canonicalCashoutHref : getCounterpartPath(canonicalCashoutHref, 'sendmoney');
@@ -421,7 +423,7 @@ export default function Sidebar() {
                 </>
               )}
 
-              {(canSeeSettings || canManageUsers) && <NavSection label="Settings" expanded />}
+              {(canSeeSettings || canManageUsers || canManageTnc) && <NavSection label="Settings" expanded />}
               {canSeeSettings && (
                 <DockRow
                   href="/settings"
@@ -439,6 +441,17 @@ export default function Sidebar() {
                   icon={UsersThree}
                   label="Users"
                   active={pathname.startsWith('/admin/users')}
+                  expanded
+                  tooltip={false}
+                  onClick={() => setMobileOpen(false)}
+                />
+              )}
+              {canManageTnc && (
+                <DockRow
+                  href="/admin/terms"
+                  icon={IconTerms}
+                  label="Terms & conditions"
+                  active={pathname.startsWith('/admin/terms')}
                   expanded
                   tooltip={false}
                   onClick={() => setMobileOpen(false)}
@@ -568,7 +581,7 @@ export default function Sidebar() {
             </>
           )}
 
-          {(canSeeSettings || canManageUsers) && <NavSection label="Settings" expanded={panelOpen} />}
+          {(canSeeSettings || canManageUsers || canManageTnc) && <NavSection label="Settings" expanded={panelOpen} />}
           {canSeeSettings && (
             <DockRow
               href="/settings"
@@ -584,6 +597,15 @@ export default function Sidebar() {
               icon={UsersThree}
               label="Users"
               active={pathname.startsWith('/admin/users')}
+              expanded={panelOpen}
+            />
+          )}
+          {canManageTnc && (
+            <DockRow
+              href="/admin/terms"
+              icon={IconTerms}
+              label="Terms & conditions"
+              active={pathname.startsWith('/admin/terms')}
               expanded={panelOpen}
             />
           )}

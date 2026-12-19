@@ -1706,3 +1706,33 @@ export const announcementReads = pgTable(
   },
   (t) => [primaryKey({ columns: [t.announcementId, t.userId] })]
 );
+
+// Agent app → Terms & conditions (migration 0072). Published rows (version set)
+// are never edited; the single draft has version NULL. One active row at most.
+export const tncVersions = pgTable('tnc_versions', {
+  id: serial('id').primaryKey(),
+  version: integer('version'),
+  content: text('content').notNull(),
+  contentBn: text('content_bn'), // Bangla text; NULL = English shown
+  summary: text('summary'), // "What's new" note (EN)
+  summaryBn: text('summary_bn'), // "What's new" note (BN)
+  active: boolean('active').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdBy: integer('created_by')
+    .notNull()
+    .references(() => users.id),
+  publishedAt: timestamp('published_at', { withTimezone: true }),
+});
+
+// One row per (account, version) once accepted; no row for the active version = must accept.
+export const tncAcceptances = pgTable(
+  'tnc_acceptances',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    version: integer('version').notNull(),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.version] })]
+);

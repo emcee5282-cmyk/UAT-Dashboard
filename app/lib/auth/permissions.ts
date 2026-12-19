@@ -77,6 +77,7 @@ export const SETTINGS_PERMISSIONS = {
   'roles.manage': 'Roles & permissions',
   'tickets.leaderView': 'Open the leader ticket pages (support view)',
   'announcements.send': 'Send announcements to leaders (agent app bell)',
+  'tnc.manage': 'Terms & conditions (agent app): edit and publish',
   'sandbox.view': 'Demo / sandbox pages',
 } as const;
 export type SettingsKey = keyof typeof SETTINGS_PERMISSIONS;
@@ -217,6 +218,7 @@ export const PAGE_RULES: Rule[] = [
   { prefix: '/internal', anyOf: ANY_TELEGRAM },
   { prefix: '/settings', anyOf: ['settings.manage'] },
   { prefix: '/admin/users', anyOf: ['users.manage'] },
+  { prefix: '/admin/terms', anyOf: ['tnc.manage'] },
   { prefix: '/dashboard-demo', anyOf: ['sandbox.view'] },
   { prefix: '/shadcn-demo', anyOf: ['sandbox.view'] },
   { prefix: '/mockup', anyOf: ['sandbox.view'] },
@@ -316,6 +318,7 @@ export const API_RULES: ApiRule[] = [
   { prefix: '/api/admin/users', read: ['users.manage'], write: ['users.manage'] },
   { prefix: '/api/admin/roles', read: ['roles.manage'], write: ['roles.manage'] },
   { prefix: '/api/admin/announcements', read: ['announcements.send'], write: ['announcements.send'] },
+  { prefix: '/api/admin/tnc', read: ['tnc.manage'], write: ['tnc.manage'] },
   // Scheduler (session path; the Bearer-secret path is handled in proxy.ts)
   { prefix: '/api/admin/sync-postgres', read: ['system.sync'], write: ['system.sync'] },
   { prefix: '/api/admin/daily-txn-rollover', read: ['system.sync'], write: ['system.sync'] },

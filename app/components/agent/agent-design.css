@@ -168,7 +168,7 @@
 .agent-app .bal-tools .exp-btn{width:42px;padding:0}
 .agent-app .chip-row .chips{margin-top:0;flex:1;min-width:0}
 /* Balance + Missing: "Provider" row under the search bar — label + outlined pill dropdowns (Wallet, Status) */
-.agent-app .prov-row{display:flex;align-items:center;gap:8px;margin-top:10px;min-width:0}
+.agent-app .prov-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;min-width:0}
 .agent-app .prov-lbl{font:500 14px var(--ag-ff);color:var(--muted);flex:none}
 .agent-app .prov-row .dd-btn{height:32px;padding:0 10px 0 14px;border-radius:999px;border:1px solid var(--line);color:var(--ink);font-size:13px}
 .agent-app .prov-row .dd-btn svg{color:var(--muted)}
@@ -379,22 +379,40 @@
 .agent-app .profile b{display:block;font-size:17px;font-weight:700}
 .agent-app .profile span{display:block;font-size:13px;color:var(--muted);margin-top:2px}
 .agent-app .profile span span{display:inline;margin:0}
-/* Missing response rate (AccountDropdown ResponseRate): under the profile row, divider, label + grade pill, % , bar with the 80% target mark. */
+/* Missing response rate block (ResponseRate.tsx RateBlock) — account card (under the
+   profile row, tappable → Performance page) and the Performance page cards.
+   `.profile` qualifiers beat the generic `.profile span{display:block…}` rules. */
 .agent-app .profile.pf-card{flex-direction:column;align-items:stretch;gap:0}
 .agent-app .pf-row{display:flex;align-items:center;gap:14px;min-width:0}
 .agent-app .profile .pf-txt{min-width:0;flex:1}
 .agent-app .profile .pf-txt b,.agent-app .profile .pf-txt>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.agent-app .pf-rate{--rc-l:38%;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.agent-app .pf-rate{--rc-l:38%}
 [data-theme="dark"] .agent-app .pf-rate{--rc-l:62%}
-.agent-app .pf-rate-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.agent-app .profile .pf-rate-top>span{margin:0;font-size:13px;color:var(--muted)}
-.agent-app .pf-rate-top em{font-style:normal;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid}
-.agent-app .profile .pf-rate>b{display:block;font-size:22px;font-weight:700;line-height:1.2;margin:6px 0 8px;font-variant-numeric:tabular-nums}
+.agent-app .pf-rate-tap{display:block;width:100%;margin-top:14px;padding:14px 0 0;border:0;border-top:1px solid var(--line);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.agent-app .pf-rate-tap:active{opacity:.7}
+.agent-app .pf-rate-top{display:flex;align-items:center;gap:8px}
+.agent-app .pf-rate-top>span,.agent-app .profile .pf-rate-top>span{margin:0;font-size:13px;color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-app .pf-rate-top em{margin-left:auto;font-style:normal;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid;white-space:nowrap}
+.agent-app .pf-rate-top .chev{flex:none;color:var(--muted)}
+.agent-app .pf-rate>b,.agent-app .profile .pf-rate>b{display:block;font-size:22px;font-weight:700;line-height:1.2;margin:6px 0 8px;font-variant-numeric:tabular-nums}
 .agent-app .pf-bar{position:relative;height:6px;border-radius:999px;background:var(--line)}
 .agent-app .pf-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:999px;transition:width .4s ease}
 .agent-app .pf-bar s{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;border-radius:1px;background:var(--ink)}
 .agent-app .pf-rate small{display:block;position:relative;height:16px;margin-top:4px}
-.agent-app .profile .pf-rate small span{position:absolute;top:0;margin:0;transform:translateX(-50%);font-size:11px;color:var(--muted);white-space:nowrap}
+.agent-app .pf-rate small .pf-target,.agent-app .profile .pf-rate small .pf-target{position:absolute;top:0;margin:0;transform:translateX(-50%);font-size:11px;color:var(--muted);white-space:nowrap}
+.agent-app .pf-sub{margin:4px 0 0;font-size:12px;color:var(--muted)}
+/* Performance page (/leader/performance): overall card, then one card per month. */
+.agent-app .tk-title-row{display:flex;align-items:center;gap:8px;min-width:0}
+.agent-app .tk-back{flex:none}
+.agent-app .perf{display:flex;flex-direction:column;gap:12px;padding:4px 16px 28px}
+.agent-app .perf-list{display:flex;flex-direction:column;gap:10px}
+.agent-app .perf-card{padding:16px;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
+.agent-app .perf-overall{padding:18px 16px}
+.agent-app .perf-overall .pf-rate>b{font-size:26px}
+.agent-app .perf-month{font-size:14px;font-weight:700;color:var(--ink)}
+.agent-app .perf-sk{display:inline-block;width:110px;height:12px;border-radius:6px;background:var(--line)}
+.agent-app .perf-note{margin:4px 2px 0;font-size:11px;color:var(--faint);text-align:center}
+.agent-app .perf-fail{margin:40px 16px;font-size:13px;color:var(--muted);text-align:center}
 .agent-app .grp-lbl{font-size:12px;font-weight:600;color:var(--muted);margin:20px 4px 8px}
 .agent-app .grp{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--surface)}
 .agent-app .row{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 14px;border:0;background:var(--surface);
@@ -417,7 +435,7 @@
     color:var(--tx-red);font:600 15px var(--ag-ff)}
 .agent-app .logout:active{background:var(--t-red)}
 .agent-app #cfm .dlg-ic{background:var(--t-red);color:var(--tx-red)}
-[data-theme="dark"] .agent-app{--brand:#7C6CFF; --brand-2:#9F7BFF;
+[data-theme="dark"] .agent-app{--bg-highlight:rgba(250,204,21,.3); --brand:#7C6CFF; --brand-2:#9F7BFF;
     --ink:#EEF0F5; --ink-2:#C5CBD6; --muted:#8C95A5; --faint:#636B7A;
     --line:#22262F; --bg:#0E1015; --card:#0E1015; --surface:#0E1015;
     --fill:#1C1F27; --fill-2:#16191F; --border:#2E3340; --brand-soft:rgba(124,108,255,.16);
@@ -576,3 +594,57 @@
     background:linear-gradient(rgba(15,23,42,.10),rgba(15,23,42,0));opacity:0;transition:opacity .2s;pointer-events:none}
 .agent-app .tk-header.scrolled::after{opacity:1}
 [data-theme="dark"] .agent-app .tk-header::after{background:linear-gradient(rgba(0,0,0,.6),rgba(0,0,0,0))}
+/* Terms & conditions (TncReader / TncGate / /leader/terms). Weights 400/500 only;
+   the only new colour is --bg-highlight (==highlight== marks, globals.css). */
+.agent-app .icon-btn.av{position:relative}
+.agent-app .av-new{position:absolute;top:-5px;right:-9px;height:16px;padding:0 5px;border-radius:8px;background:var(--brand);color:#fff;
+    font-size:9.5px;font-weight:500;line-height:16px;letter-spacing:.02em;box-shadow:0 0 0 2px var(--bg);pointer-events:none}
+.agent-app .new-tag{margin-left:auto;padding:2px 7px;border-radius:6px;background:var(--brand-soft);color:var(--brand);font-size:11px;font-weight:500}
+.agent-app .new-tag + svg{margin-left:6px}
+.agent-app .tnc-reader{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1}
+.agent-app .tnc-ver{font-size:12.5px;font-weight:400;color:var(--muted)}
+.agent-app .tnc-box{overflow-y:auto;overscroll-behavior:contain;padding:14px 16px;border:1px solid var(--line);border-radius:14px;background:var(--fill-2);
+    color:var(--ink-2);font-size:14px;scrollbar-width:thin;outline:none}
+.agent-app .tnc-box:focus-visible{border-color:var(--brand)}
+.agent-app .tnc-box .tnc-text p + p{margin-top:12px}
+.agent-app .tnc-loading{background:linear-gradient(90deg,var(--fill-2),var(--fill),var(--fill-2));background-size:200% 100%;animation:tnc-shim 1.2s linear infinite}
+@keyframes tnc-shim{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.agent-app .tnc-loading{animation:none}}
+.agent-app .tnc-empty{color:var(--muted);font-size:13.5px}
+.agent-app .tnc-act{display:flex;flex-direction:column;gap:8px}
+.agent-app .tnc-note{font-size:12.5px;font-weight:400;color:var(--muted);text-align:center}
+.agent-app .tnc-err{font-size:12.5px;font-weight:400;color:var(--tx-red);text-align:center}
+.agent-app .tnc-agree{height:46px;border:0;border-radius:14px;background:var(--brand);color:#fff;font:inherit;font-size:15px;font-weight:500;cursor:pointer}
+.agent-app .tnc-agree:disabled{background:var(--fill);color:var(--faint);cursor:not-allowed}
+.agent-app .tnc-agree:not(:disabled):active{opacity:.85}
+.agent-app .tnc-done{font-size:12.5px;font-weight:400;color:var(--tx-green);text-align:center}
+.agent-app .tnc-box{flex:1;min-height:120px}
+/* Bottom sheet (TncSheet): light blur behind (page text stays readable), nav bar hidden while open. */
+.agent-app .tnc-scrim{position:fixed;inset:0;z-index:200;display:flex;align-items:flex-end;justify-content:center;
+    background:rgba(15,23,42,.14);-webkit-backdrop-filter:blur(1.5px);backdrop-filter:blur(1.5px);animation:tnc-fade .2s ease-out}
+.agent-app:has(.tnc-scrim) .nav{display:none}
+.agent-app .tnc-sheet{display:flex;flex-direction:column;gap:10px;width:100%;max-width:480px;max-height:88dvh;
+    padding:8px 18px calc(16px + env(safe-area-inset-bottom));border-radius:22px 22px 0 0;background:var(--card);
+    box-shadow:0 -12px 40px rgba(15,23,42,.18);outline:none;animation:tnc-up .28s cubic-bezier(.32,.72,0,1)}
+.agent-app .tnc-grab{align-self:center;width:38px;height:4px;border-radius:2px;background:var(--border);margin-bottom:2px}
+.agent-app .tnc-head{display:flex;align-items:flex-start;gap:8px}
+.agent-app .tnc-head-txt{flex:1;min-width:0}
+.agent-app .tnc-head h2{font-size:17px;font-weight:500;color:var(--ink)}
+.agent-app .tnc-head-sub{font-size:13px;font-weight:400;color:var(--muted);margin-top:2px}
+.agent-app .tnc-x{margin:-4px -8px 0 0;flex:none}
+/* What's new (admin's note) at the top of the text */
+.agent-app .tnc-new{margin-bottom:14px;padding:12px 14px;border-radius:12px;background:var(--brand-soft);border-left:3px solid var(--brand)}
+.agent-app .tnc-new-head{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.agent-app .tnc-new-title{font-size:13px;font-weight:500;color:var(--brand)}
+.agent-app .tnc-new .new-tag{margin-left:0}
+.agent-app .tnc-new .tnc-text{color:var(--ink-2)}
+@keyframes tnc-up{from{transform:translateY(100%)}to{transform:none}}
+@keyframes tnc-fade{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.agent-app .tnc-scrim,.agent-app .tnc-sheet{animation:none}}
+[data-theme="dark"] .agent-app .tnc-scrim{background:rgba(0,0,0,.3)}
+[data-theme="dark"] .agent-app .tnc-sheet{border:1px solid var(--line);border-bottom:0;box-shadow:0 -12px 40px rgba(0,0,0,.5)}
+/* T&C text language switch (TncReader) — the text only, not the app language */
+.agent-app .tnc-ver-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.agent-app .tnc-lang{display:inline-flex;padding:2px;border-radius:10px;background:var(--fill)}
+.agent-app .tnc-lang button{height:28px;padding:0 12px;border:0;border-radius:8px;background:none;color:var(--muted);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer}
+.agent-app .tnc-lang button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 2px rgba(15,23,42,.12)}

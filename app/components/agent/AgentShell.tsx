@@ -20,6 +20,8 @@ import { loadShops, loadTickets, pendingAction, useTickets } from './store';
 import { popLayer, pushLayer } from './backStack';
 import NotificationDropdown from './NotificationDropdown';
 import { loadAnnouncements, useAnnouncements } from './announcements';
+import { closeTncSheet, loadTnc, useTncNew, useTncSheetOpen } from './tnc';
+import TncSheet from './TncSheet';
 import AccountDropdown from './AccountDropdown';
 import { useSession } from '@/app/lib/auth/useSession';
 import TicketDetail from './TicketDetail';
@@ -27,7 +29,8 @@ import NewTicket from './NewTicket';
 import { usePullToRefresh } from './usePullToRefresh';
 import { useKeyboardOpen } from './useKeyboardOpen';
 
-export type AgentTab = 'tickets' | 'balance' | 'reports' | 'missing';
+// 'performance' = page opened from the account dropdown (no tab in the bar is lit).
+export type AgentTab = 'tickets' | 'balance' | 'reports' | 'missing' | 'performance';
 
 type Ctx = {
   tab: AgentTab;
@@ -49,7 +52,7 @@ const POLL_INTERVAL_MS = 9000;
 // Bell = staff announcements: rarely new, so a slower background poll.
 const ANNOUNCE_POLL_MS = 30000;
 
-const TAB_HREF: Record<AgentTab, string> = { tickets: '/tickets', balance: '/leader/balance', reports: '/leader/reports', missing: '/leader/missing' };
+const TAB_HREF: Record<AgentTab, string> = { tickets: '/tickets', balance: '/leader/balance', reports: '/leader/reports', missing: '/leader/missing', performance: '/leader/performance' };
 
 export default function AgentShell({
   tab,
@@ -59,6 +62,7 @@ export default function AgentShell({
   initialTicketId,
   initialNew,
   onRefresh,
+  onBack,
 }: {
   tab: AgentTab;
   title: string;
@@ -68,10 +72,14 @@ export default function AgentShell({
   initialNew?: boolean;
   // Pull-to-refresh: what this tab reloads (the bell badge is always refreshed too).
   onRefresh?: () => Promise<unknown>;
+  // Shows a back arrow before the title (pages opened from elsewhere, e.g. Performance).
+  onBack?: () => void;
 }) {
   const router = useRouter();
   const { g } = useI18n();
   const canRaise = useCan('tickets.raise');
+  const tncNew = useTncNew();
+  const tncSheetOpen = useTncSheetOpen();
   const { rows } = useTickets();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -109,6 +117,7 @@ export default function AgentShell({
     loadTickets();
     loadShops();
     void loadAnnouncements();
+    void loadTnc(); // Terms & conditions NEW badge (server state, once per page open)
     // PWA service worker (public/sw.js) — registered here for every agent screen
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   }, []);
@@ -218,7 +227,12 @@ export default function AgentShell({
         <div className="agent-page">
           <header className={`tk-header${scrolled ? ' scrolled' : ''}`}>
             <div className="tk-top">
-              <div>
+              <div className="tk-title-row">
+                {onBack && (
+                  <button className="icon-btn tk-back" aria-label={g('back')} onClick={onBack}>
+                    <Svg inner={I.back} />
+                  </button>
+                )}
                 <h1 className="tk-title">{title}</h1>
               </div>
               <div className="tk-actions">
@@ -230,6 +244,7 @@ export default function AgentShell({
                 {/* Account: avatar in the top-right corner opens the account dropdown (replaces the Account tab) */}
                 <button className="icon-btn av" aria-label="Account" aria-expanded={dd === 'acc'} onClick={(e) => toggleDd('acc', e)}>
                   {initials}
+                  {tncNew && <span className="av-new">{g('tncNew')}</span>}
                 </button>
               </div>
             </div>
@@ -272,6 +287,7 @@ export default function AgentShell({
 
         <NotificationDropdown open={dd === 'np'} onClose={(then) => closeDd('np', then)} />
         <AccountDropdown open={dd === 'acc'} onClose={(then) => closeDd('acc', then)} />
+        {tncSheetOpen && <TncSheet mode="view" onClose={closeTncSheet} />}
 
         <TicketDetail
           id={tdId}

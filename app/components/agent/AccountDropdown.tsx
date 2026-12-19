@@ -14,7 +14,9 @@ import { useAgentMeta } from './AgentMeta';
 import { I, Svg } from './icons';
 import { setLang, useI18n } from './i18n';
 import { applyAgentTheme, useAgentTheme } from './theme';
-import { gradeOf, type LeaderGrade } from '@/app/lib/leaderPerformance';
+import type { LeaderGrade } from '@/app/lib/leaderPerformance';
+import { RateBlock } from './ResponseRate';
+import { openTncSheet, useTncNew } from './tnc';
 
 const noSubscribe = () => () => {};
 const notesAppVersion = () => /\bNotesApp\/(\d+(?:\.\d+){0,3})/.exec(navigator.userAgent)?.[1] ?? null;
@@ -27,6 +29,7 @@ export default function AccountDropdown({ open, onClose }: { open: boolean; onCl
   const router = useRouter();
   const session = useSession();
   const theme = useAgentTheme();
+  const tncNew = useTncNew();
   const [notif, setNotif] = useState(true);
   const [cfm, setCfm] = useState(false);
 
@@ -61,7 +64,7 @@ export default function AccountDropdown({ open, onClose }: { open: boolean; onCl
                 <span>{session ? `@${session.username} · ${session.roleLabel}` : ''}</span>
               </div>
             </div>
-            <ResponseRate open={open} />
+            <ResponseRate open={open} onOpenPage={() => onClose(() => router.push('/leader/performance'))} />
           </div>
 
           <div className="grp-lbl">{g('settings')}</div>
@@ -102,6 +105,13 @@ export default function AccountDropdown({ open, onClose }: { open: boolean; onCl
 
           <div className="grp-lbl">{g('help')}</div>
           <div className="grp">
+            {/* Terms & conditions: NEW until this account accepts the active version (server state). */}
+            <button className="row tap" onClick={() => onClose(openTncSheet)}>
+              <Svg inner={I.doc} size={19} sw={1.9} join />
+              <span className="rl">{g('tncTitle')}</span>
+              {tncNew && <span className="new-tag">{g('tncNew')}</span>}
+              {chev}
+            </button>
             <div className="row">
               <Svg inner={I.info} size={19} sw={1.9} join />
               <span className="rl">{g('appVersion')}</span>
@@ -136,33 +146,11 @@ export default function AccountDropdown({ open, onClose }: { open: boolean; onCl
   );
 }
 
-// This month's Missing response grade (GET /api/leader/performance), under
-// the profile row: "Response rate" + grade pill, the % (score rounded DOWN, so
-// it never shows a threshold not reached: 89.99 → 89%, Good), and a bar with
-// the Good line (80%) marked as the target. Loaded each time the dropdown
+// This month's Missing response rate (GET /api/leader/performance) under the
+// profile row, drawn by the shared RateBlock. Loaded each time the dropdown
 // opens (no polling); hidden for an account with no leader scope (403).
-const GRADE_KEY: Record<LeaderGrade['grade'], string> = { Excellent: 'gradeExcellent', Good: 'gradeGood', Fair: 'gradeFair', Poor: 'gradePoor', 'Very Poor': 'gradeVeryPoor' };
-// Colour slides with the score (not one colour per grade): green at 100 →
-// yellow-green in the 80s → amber 70s → orange 60s → red-orange 50 → red ≤30.
-// Hue stops, linear in between; lightness from --rc-l (lighter in dark mode,
-// agent-design.css) so the % stays readable on both themes.
-const HUE_STOPS: [number, number][] = [[100, 142], [90, 118], [80, 82], [70, 42], [60, 26], [50, 14], [30, 2]];
-function rateColor(score: number): string {
-  const s = Math.max(0, Math.min(100, score));
-  let hue = HUE_STOPS[HUE_STOPS.length - 1][1];
-  for (let i = 0; i < HUE_STOPS.length - 1; i++) {
-    const [hi, hHi] = HUE_STOPS[i];
-    const [lo, hLo] = HUE_STOPS[i + 1];
-    if (s >= lo) {
-      hue = hLo + ((s - lo) / (hi - lo)) * (hHi - hLo);
-      break;
-    }
-  }
-  return `hsl(${Math.round(hue)} 78% var(--rc-l))`;
-}
-const TARGET = 80;
-
-function ResponseRate({ open }: { open: boolean }) {
+// Tapping it opens the Performance page (grade per month, /leader/performance).
+function ResponseRate({ open, onOpenPage }: { open: boolean; onOpenPage: () => void }) {
   const { g } = useI18n();
   const [data, setData] = useState<LeaderGrade | null | 'none'>(null);
   useEffect(() => {
@@ -176,29 +164,9 @@ function ResponseRate({ open }: { open: boolean }) {
   }, [open]);
 
   if (data === 'none') return null;
-  const pct = data ? Math.floor(data.score) : 0;
-  // Grade from the score with the shared rule — never a name sent by the server, so a
-  // stale server build can't leave a label / colour this card doesn't know.
-  const grade = data ? gradeOf(data.score) : null;
-  const color = data ? rateColor(data.score) : 'var(--line)';
   return (
-    <div className="pf-rate" title={g('respRateTip')}>
-      <div className="pf-rate-top">
-        <span>{g('respRate')}</span>
-        {data && (
-          <em style={{ color, borderColor: `color-mix(in srgb, ${color} 35%, transparent)`, background: `color-mix(in srgb, ${color} 10%, transparent)` }}>
-            {grade && g(GRADE_KEY[grade])}
-          </em>
-        )}
-      </div>
-      <b style={{ color: data ? color : undefined }}>{data ? `${pct}%` : '−'}</b>
-      <div className="pf-bar" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label={g('respRate')}>
-        <i style={{ width: `${pct}%`, background: color }} />
-        <s style={{ left: `${TARGET}%` }} />
-      </div>
-      <small>
-        <span style={{ left: `${TARGET}%` }}>{g('respTarget', TARGET)}</span>
-      </small>
-    </div>
+    <button type="button" className="pf-rate-tap" title={g('respRateTip')} aria-label={g('perfOpen')} onClick={onOpenPage}>
+      <RateBlock score={data ? data.score : null} label={g('respRate')} after={<Svg inner={I.chevRight} size={16} sw={2.2} className="chev" />} />
+    </button>
   );
 }

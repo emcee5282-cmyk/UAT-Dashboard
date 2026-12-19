@@ -8,6 +8,8 @@ import {
   gradeCounts,
   gradeOf,
   leaderPerformanceExport,
+  leaderHistory,
+  lastMonths,
   leaderRows,
   periodLabel,
   rankShops,
@@ -121,4 +123,13 @@ test('export: leader row, then its months (overall) or top-10 shops in the chose
   assert.equal(byTotal.childHeader, 'Shop Name');
   assert.deepEqual(byTotal.sections[0].children.map((c) => [c.label, c.score, c.grade]), [['A', null, null], ['B', null, null]]);
   assert.deepEqual(leaderPerformanceExport(withShops, rows, '2026-12', 'pending').sections[0].children.map((c) => c.label), ['B']);
+});
+
+test('leader history: this month always, past months only with cases, overall = mean of months with cases', () => {
+  assert.deepEqual(lastMonths('2026-02', 4), ['2026-02', '2026-01', '2025-12', '2025-11']);
+  const months = lastMonths('2026-12', 12);
+  const h = leaderHistory({ '2026-11': c(10, 0, 5, 0, 5), '2026-10': c(4, 0, 4, 0, 0) }, months, '2026-12');
+  assert.deepEqual(h.months.map((m) => [m.month, m.score]), [['2026-12', 100], ['2026-11', 50], ['2026-10', 100]]);
+  assert.deepEqual(h.overall, { score: 75, months: 2 }); // empty December not averaged in
+  assert.deepEqual(leaderHistory({}, months, '2026-12').overall, { score: 100, months: 0 });
 });

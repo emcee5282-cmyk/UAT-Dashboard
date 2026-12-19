@@ -22,7 +22,10 @@ export type AuditEvent =
   | 'missing_pin_unlocked'
   | 'missing_pin_wrong'
   | 'missing_pin_locked'
-  | 'missing_pin_reset';
+  | 'missing_pin_reset'
+  // Agent app → Terms & conditions (details: { version }).
+  | 'tnc_published'
+  | 'tnc_accepted';
 
 export type RequestMeta = { ip: string | null; userAgent: string | null };
 

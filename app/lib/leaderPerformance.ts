@@ -165,3 +165,32 @@ export function leaderPerformanceExport(data: LeaderPerformanceData, rows: Leade
 
 // Agent app grade card (GET /api/leader/performance): this month, own scope.
 export type LeaderGrade = { month: MonthKey; score: number; grade: Grade; total: number };
+
+// Agent app → Performance page (GET /api/leader/performance?history=1): one
+// row per month, newest first — this month always (0 cases = 100), earlier
+// months only when they had cases — plus the overall average = mean of the
+// listed months' scores, counting this month only if it has cases (same rule
+// as the staff page's Overall average). No months with cases at all = 100.
+export type MonthGrade = { month: MonthKey; counts: CaseCounts; score: number };
+export type LeaderHistory = { months: MonthGrade[]; overall: { score: number; months: number } };
+
+export function leaderHistory(byMonth: Record<MonthKey, CaseCounts>, months: MonthKey[], currentMonth: MonthKey): LeaderHistory {
+  const list: MonthGrade[] = [];
+  for (const m of months) {
+    const counts = byMonth[m] ?? { ...EMPTY_COUNTS };
+    if (m !== currentMonth && totalOf(counts) === 0) continue;
+    list.push({ month: m, counts, score: scoreOf(counts) });
+  }
+  const scored = list.filter((m) => totalOf(m.counts) > 0);
+  const score = scored.length ? round2(scored.reduce((a, m) => a + m.score, 0) / scored.length) : 100;
+  return { months: list, overall: { score, months: scored.length } };
+}
+
+// The `n` month keys ending at `month`, newest first ('2026-12', 3 → 12, 11, 10).
+export function lastMonths(month: MonthKey, n: number): MonthKey[] {
+  const [y, m] = month.split('-').map(Number);
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(Date.UTC(y, m - 1 - i, 1));
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  });
+}

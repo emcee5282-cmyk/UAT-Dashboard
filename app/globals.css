@@ -6,6 +6,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  /* Terms & conditions ==highlight== (TncText, admin preview + agent app). */
+  --bg-highlight: #FEF08A;
   /* Synced from Sidebar.tsx's own panelOpen state (72px collapsed / 250px
      expanded — matches its w-[60px]/w-[216px] exactly) so the main content
      area can offset itself without prop-drilling into a component that's
@@ -77,6 +79,7 @@
 }
 
 .dark {
+  --bg-highlight: rgba(250, 204, 21, 0.3);
   --background: #020617;
   --foreground: #f8fafc;
   --border: #27272a;
@@ -505,3 +508,12 @@ html.theme-switching *::before,
 html.theme-switching *::after {
   transition: none !important;
 }
+
+/* Terms & conditions text (app/components/TncText.tsx). Regular body; the
+   admin's **bold** markup is the one place 700 is used (agreed exception). */
+.tnc-text { font-weight: 400; line-height: 1.7; overflow-wrap: anywhere; }
+.tnc-text p { margin: 0 0 0.9em; }
+.tnc-text p:last-child { margin-bottom: 0; }
+.tnc-text .tnc-b { font-weight: 700; }
+.tnc-text .tnc-u { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.tnc-text .tnc-mark { background: var(--bg-highlight); color: inherit; border-radius: 3px; padding: 0 2px; }
